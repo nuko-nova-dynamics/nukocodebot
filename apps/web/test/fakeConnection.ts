@@ -5,7 +5,7 @@
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import * as Scope from "effect/Scope";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";

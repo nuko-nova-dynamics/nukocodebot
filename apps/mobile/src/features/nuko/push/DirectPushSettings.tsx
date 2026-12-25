@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { Linking } from "react-native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";

@@ -1,4 +1,6 @@
-import { nukoIsBot, type OrchestrationV2AppThread, type ProjectId } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 
 /** A thread the move would carry, and whether it still has unfinished runs or open requests. */
 export interface ThreadProjectMoveMember {

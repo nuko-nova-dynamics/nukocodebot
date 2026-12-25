@@ -1,4 +1,4 @@
-import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts";
+import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts/nuko/routines";
 import { assert, describe, expect, it } from "vite-plus/test";
 
 import { swapNukoOwner } from "../owner.ts";

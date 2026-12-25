@@ -1,10 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_BUDGET_VALUES,
   DEFAULT_RSI_DREAM_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { describe, expect, it } from "vite-plus/test";
 
 import { evaluateBehaviorPolicyQuality, runRsiSuiteEvaluation } from "./evaluator.ts";

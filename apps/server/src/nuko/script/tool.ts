@@ -1,13 +1,12 @@
-import {
-  NUKO_HEARTBEAT_CHECKLIST,
-  OrchestratorMcpFailure,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_HEARTBEAT_CHECKLIST } from "@t3tools/contracts/nuko/routines";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 

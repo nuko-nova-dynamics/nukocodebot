@@ -1,10 +1,9 @@
 import { nukoBotRoster } from "../botRoster.ts";
-import { nukoIsBot } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoListedOpenWorkDismissStatus } from "@t3tools/contracts/nuko/botChat";
 import {
-  CommandId,
-  type EnvironmentId,
-  type MilestoneEvent,
-  type NukoListedOpenWorkDismissStatus,
   NUKO_OPEN_WORK_CLOSED_SHOWN_MAX,
   NUKO_OPEN_WORK_SHOWN_MAX,
   type NukoOpenWorkItem,
@@ -12,12 +11,12 @@ import {
   nukoOpenWorkMachine,
   nukoOpenWorkReason,
   nukoOpenWorkTitle,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RunStatus,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/openWork";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";

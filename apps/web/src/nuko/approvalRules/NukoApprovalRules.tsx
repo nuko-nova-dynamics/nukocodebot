@@ -1,10 +1,10 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   NUKO_APPROVAL_RULE_TEXT_MAX_CHARS,
   NUKO_APPROVAL_RULES_MAX,
   type NukoApprovalRule,
   type NukoApprovalRuleKind,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/approvalRules";
 import { T, useGT } from "gt-react";
 import { PencilIcon, TrashIcon } from "lucide-react";
 import { useState } from "react";

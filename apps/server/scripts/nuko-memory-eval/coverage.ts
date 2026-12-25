@@ -5,7 +5,7 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
-import { MessageId } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 
 import { nukoIsOwnerMessage } from "../../src/nuko/botCreateTool.ts";

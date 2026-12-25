@@ -3,7 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { NUKO_OPTIONAL_SERVICES_WS_METHODS, ProviderInstanceId } from "@t3tools/contracts";
+import { NUKO_OPTIONAL_SERVICES_WS_METHODS } from "@t3tools/contracts/nuko/optionalServices";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

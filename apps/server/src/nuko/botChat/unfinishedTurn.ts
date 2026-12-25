@@ -1,17 +1,14 @@
-import {
-  CommandId,
-  type NukoChainConfig,
-  nukoIsBot,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoChainConfig, nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type {
   OrchestrationEffectV2,
@@ -51,7 +48,7 @@ export const nukoLookAgain = (
       .pipe(Effect.asVoid),
 });
 
-export const nukoResumeIsDue = (sql: SqlClient, runId: RunId) =>
+export const nukoResumeIsDue = (sql: SqlClient.SqlClient, runId: RunId) =>
   sql`
     SELECT 1 FROM orchestration_v2_effect_outbox
     WHERE effect_id = ${`effect:restart-continuation:${runId}`} AND status IN ('pending', 'running')

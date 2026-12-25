@@ -8,9 +8,9 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
@@ -176,7 +176,7 @@ import {
 import { onNukoSendFailed } from "@t3tools/shared/nuko/sendFailures";
 import { nukoPruneSendShakes } from "./nukoSendFailureShake";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-react-native";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 
@@ -490,6 +490,7 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
       expect(failure).toEqual({
         action: "restore",
         message: "Home did not confirm the message within 60 seconds.",
+        blockedByBackgroundWork: false,
       });
       expect(yield* handBackFailedQueuedMessage(message, failure!.message, false)).toBe("restored");
 

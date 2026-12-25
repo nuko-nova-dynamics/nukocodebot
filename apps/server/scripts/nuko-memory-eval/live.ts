@@ -1,4 +1,5 @@
-import { MessageId, RunId, type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import * as Effect from "effect/Effect";
 
 import * as BotMemory from "../../src/nuko/memory/BotMemory.ts";

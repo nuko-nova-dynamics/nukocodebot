@@ -1,4 +1,4 @@
-import { MessageId, type ThreadId } from "@t3tools/contracts";
+import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 

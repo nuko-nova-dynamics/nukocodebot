@@ -8,7 +8,7 @@ import {
   DEFAULT_RSI_MEMORY_POLICY,
   type RsiEvalSplit,
   type RsiEvalSuite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 
 import {
   type RsiEvalPolicyBundle,

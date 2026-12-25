@@ -1,7 +1,8 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for canonical hypothesis and payload hashing.
 import * as NodeCrypto from "node:crypto";
 
-import type { RsiDomain, RsiPolicyKind, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RsiDomain, RsiPolicyKind } from "@t3tools/contracts/nuko/rsi";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

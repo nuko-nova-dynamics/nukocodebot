@@ -1,4 +1,5 @@
-import type { ModelSelection, NukoApprovalRule } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { NukoApprovalRule } from "@t3tools/contracts/nuko/approvalRules";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";

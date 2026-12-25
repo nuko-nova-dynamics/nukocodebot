@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import {
   isReplyEchoOfStarter,
@@ -212,7 +212,7 @@ describe("nukoWorkerReplyFields", () => {
       readonly answers: ReadonlyArray<string>;
     }>;
   }) {
-    const sql = yield* SqlClient;
+    const sql = yield* SqlClient.SqlClient;
     yield* sql`
       INSERT INTO orchestration_v2_projection_threads (
         thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
@@ -397,7 +397,7 @@ describe("nukoWorkerReplyFields", () => {
     "does not send autonomous wakes to a remote manual observer of a peer-local worker, while keeping direct replies (S4)",
     () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient;
+        const sql = yield* SqlClient.SqlClient;
         const threadId = ThreadId.make("peer-local-worker-1");
         yield* sql`
           INSERT INTO orchestration_v2_projection_threads (

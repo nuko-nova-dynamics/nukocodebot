@@ -1,14 +1,9 @@
-import {
-  type ApplicationStoredEvent,
-  CommandId,
-  type MilestoneEvent,
-  type OrchestrationV2DomainEvent,
-  nukoIsBot,
-  nukoReportsUpTo,
-  nukoSameProject,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import { nukoIsBot, nukoReportsUpTo } from "@t3tools/contracts/nuko";
+import { nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

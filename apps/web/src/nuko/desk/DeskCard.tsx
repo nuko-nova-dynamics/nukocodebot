@@ -4,18 +4,15 @@ import { nukoDismissMessageVisit } from "@t3tools/client-runtime/nuko/bot-chain"
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import type { ThreadPendingApproval } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  AuthOrchestrationOperateScope,
-  botChatRunIds,
-  type NukoBotQuestionAnswer,
-  type ProviderApprovalDecision,
-  type ScopedThreadRef,
-  nukoApprovalOffers,
-  nukoQuestionOptions,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type NukoBotQuestionAnswer, nukoQuestionOptions } from "@t3tools/contracts/nuko/botChat";
+import { nukoApprovalOffers } from "@t3tools/contracts/nuko/notifications";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { nukoQuestionTicks } from "@t3tools/shared/nuko/chatCards";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { type ReactNode, use, useId, useState } from "react";

@@ -1,6 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { assert, it } from "@effect/vitest";
-import { AuthOrchestrationReadScope, AuthSessionId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";

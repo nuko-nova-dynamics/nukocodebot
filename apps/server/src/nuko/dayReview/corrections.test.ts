@@ -1,13 +1,9 @@
 import { assert, it } from "@effect/vitest";
-import {
-  MessageId,
-  type ModelSelection,
-  OrchestrationV2ConversationMessageJson,
-  ProviderInstanceId,
-  RunId,
-  TextGenerationError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

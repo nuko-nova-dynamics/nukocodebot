@@ -1,5 +1,5 @@
 import { assert, beforeEach, it } from "@effect/vitest";
-import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts";
+import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts/nuko/routines";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { sourceControlDefinitions } from "../../sourceControl/sourceControlDefinitions.ts";
 import { normalizeThreadPullRequestKey } from "../../sourceControl/threadPullRequests.ts";
