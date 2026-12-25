@@ -306,18 +306,7 @@ export function SidebarBotBlock(props: {
       canEdit={canEdit}
       teams={teams === null ? undefined : { roster: teams, folded }} // nuko:
       speaking={speaking} // nuko: these show even in a folded section
-      {...(leading.length === 0
-        ? {}
-        : {
-            pinnedLead: leading.map((bot) => {
-              const key = botKeyOf(bot);
-              return (
-                <li key={key} className="w-full">
-                  {renderBot({ bot, key, depth: 0 }, false)}
-                </li>
-              );
-            }),
-          })}
+      leading={leading} // nuko:
       render={{
         bot: renderBot,
         dragged: (bot, team) => (

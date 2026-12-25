@@ -23,7 +23,12 @@ import { restartContinuations } from "../restartContinuation.testkit.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import { workerEndWakeKey } from "../workerRunTold.ts";
 import { type OpenWork } from "./OpenWorkService.ts";
-import { ensureOpenWorkTable, makeOpenWorkStore, workerLaunchClaims } from "./openWorkStore.ts";
+import {
+  ensureOpenWorkTable,
+  expectRead,
+  makeOpenWorkStore,
+  workerLaunchClaims,
+} from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 import { swapNukoOwner } from "../owner.ts";
@@ -392,8 +397,18 @@ it.effect(
       yield* add("aaa-expired", {
         updated: iso(START - OPEN_WORK_THRESHOLDS.keepSettledMs - 1),
       });
+      const store = makeOpenWorkStore(sql);
+      const nextJob = Effect.fnUntraced(function* (id: string, settledAs: "reported" | "closed") {
+        const next = { id, botThreadId: "owner", environmentId: "", threadId: id, runId: "run-2" };
+        yield* store.open({ ...next, title: id, machine: null, byOwner: 0, at }, "followUp");
+        const row = (yield* store.byId(id))!;
+        yield* store.transition(row.id, expectRead(row), settledAs, at);
+      });
+      yield* add("aaa-closed-then-reported", { state: "closed" });
+      yield* nextJob("aaa-closed-then-reported", "reported");
       const eligible = Array.from({ length: 19 }, (_, i) => `eligible-${i}`);
       for (const id of eligible) yield* add(id);
+      yield* nextJob("eligible-0", "closed");
       const batches = [];
       for (let minute = 0; minute < 4; minute++)
         batches.push(yield* claimReportedPullRequests(sql, START + minute * MINUTE));
@@ -548,6 +563,116 @@ it.effect("keeps a read or end of an earlier linked round from moving the curren
       }),
     );
   }).pipe(provideSql),
+);
+
+const secondJob = Effect.fnUntraced(function* (
+  where: "this machine" | "a linked machine",
+  settledAs: "reported" | "closed",
+  askedBy: "owner" | "wake",
+) {
+  const w = world();
+  const [first, second] =
+    where === "this machine"
+      ? [workerRun, RunId.make("run-worker-2")]
+      : [remoteRun(1), remoteRun(2)];
+  const item = () => openWorkOf(w.shells.get(bot))[0];
+  const send = (service: OpenWork["Service"], runId: RunId, kind: "assignment" | "followUp") => {
+    if (where === "a linked machine")
+      return service.linkedOpened({
+        ...linkedAt,
+        runId,
+        title: "Audit",
+        machine: "builder",
+        callerRun: {
+          id: w.shells.get(bot)!.activeRunId!,
+          enteredAt: runId === first ? START : START + MINUTE,
+        },
+        kind,
+      });
+    w.runs.set(`${worker}:${runId}`, { ordinal: runId === first ? 1 : 2, status: "running" });
+    w.shells.get(worker)!.activeRunId = runId;
+    return service.onDomainEvent(sendMessage(bot, worker, runId, `message-${runId}`));
+  };
+  const end = (service: OpenWork["Service"], runId: RunId) => {
+    if (where === "a linked machine")
+      return service.linkedEnded({ ...linkedAt, runId, outcome: "completed" });
+    w.runs.set(`${worker}:${runId}`, { ordinal: runId === first ? 1 : 2, status: "completed" });
+    w.shells.get(worker)!.activeRunId = null;
+    return service.onMilestone(settled(worker, runId));
+  };
+  const mark = (service: OpenWork["Service"]) =>
+    service.markReported({ botThreadId: bot, id: item()!.id, callerRun: null });
+  yield* TestClock.setTime(START);
+  w.ownerRuns.add(botRun);
+  yield* w.start((service) =>
+    Effect.gen(function* () {
+      yield* send(service, first, "assignment");
+      yield* end(service, first);
+      w.sent.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
+      if (settledAs === "reported")
+        assert.deepStrictEqual(yield* mark(service), { status: "reported" });
+      else yield* service.close({ botThreadId: bot, id: item()!.id, reason: "Done.", by: "bot" });
+      assert.isUndefined(item());
+      yield* TestClock.adjust(MINUTE);
+      const next = RunId.make("run-bot-2");
+      w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
+      w.runs.set(`${bot}:${next}`, { ordinal: 2, status: "running" });
+      w.shells.get(bot)!.activeRunId = next;
+      (askedBy === "owner" ? w.ownerRuns : w.wakeRuns).add(next);
+      yield* send(service, second, "followUp");
+      w.runs.set(`${bot}:${next}`, { ordinal: 2, status: "completed" });
+      w.shells.get(bot)!.activeRunId = null;
+    }),
+  );
+  return { w, item, mark, endSecond: (service: OpenWork["Service"]) => end(service, second) };
+});
+
+it.effect.each([
+  ["this machine", "reported"],
+  ["this machine", "closed"],
+  ["a linked machine", "reported"],
+  ["a linked machine", "closed"],
+] as const)(
+  "lists the second job of a worker on %s after its first was %s, also after a restart",
+  ([where, settledAs]) =>
+    Effect.gen(function* () {
+      const { w, item } = yield* secondJob(where, settledAs, "owner");
+      assert.strictEqual(item()?.state, "running");
+      yield* w.start((service) => service.sweep);
+      assert.strictEqual(item()?.state, "running");
+      assert.lengthOf(w.wakes, 0);
+    }).pipe(provideSql),
+);
+
+it.effect.each([
+  ["this machine", "owner"],
+  ["this machine", "wake"],
+  ["a linked machine", "owner"],
+  ["a linked machine", "wake"],
+] as const)(
+  "asks for the second job's own report, on %s, as work of the %s that asked for it",
+  ([where, askedBy]) =>
+    Effect.gen(function* () {
+      const { w, item, mark, endSecond } = yield* secondJob(where, "reported", askedBy);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* endSecond(service);
+          assert.property(yield* mark(service), "refused");
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* service.sweep;
+          assert.lengthOf(w.wakes, 1);
+          const says = { owner: "Alex asked for it", wake: "A routine result nobody asked for" };
+          assert.include(w.wakes[0]!.text, says[askedBy]);
+          assert.notInclude(w.wakes[0]!.text, says[askedBy === "owner" ? "wake" : "owner"]);
+          w.sent.set(`${bot}:run-bot-2`, [
+            { text: "Done too.", at: Date.parse(item()!.changedAt) + 1 },
+          ]);
+          assert.deepStrictEqual(yield* mark(service), { status: "reported" });
+          assert.isUndefined(item());
+        }),
+      );
+    }).pipe(provideSql),
 );
 
 it.effect("keeps a worker's local launch out of the task queue and fences a late finish", () =>

@@ -426,7 +426,7 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
         runId,
         title: (params as { readonly message?: string }).message?.split("\n")[0] ?? "",
         scope,
-        // A send never starts open work; it moves an open item on to its new run.
+        // Opens nothing for a thread the Bot never launched.
         kind: "followUp",
       });
       yield* bots
