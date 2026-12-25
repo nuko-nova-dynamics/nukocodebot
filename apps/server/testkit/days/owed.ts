@@ -11,6 +11,8 @@ export interface Turn {
   readonly startedWith: Array<string>;
   readonly joinedBy: Array<string>;
   readonly mustAnswerItself: Array<Recipient>;
+  /** Background work a restart stopped, as its note named it. Work it starts may be that work again. */
+  readonly stoppedWork: Array<string>;
   /** Workers whose ended job the open work list named to it. */
   readonly remindedOf: Array<string>;
   kind: string;
@@ -136,8 +138,29 @@ export const makeLedger = () => {
     ];
   };
 
-  const isOwed = (turnId: string) =>
-    withTurnsBefore(turnId).some((turn) => marksOf(turn).some(isFromTheOwner));
+  const stoppedBefore = (turnId: string, seen = new Set<string>()): ReadonlyArray<string> => {
+    const turn = turns.get(turnId);
+    if (turn === undefined || seen.has(turnId)) return [];
+    seen.add(turnId);
+    return [
+      ...turn.stoppedWork
+        .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
+        .flatMap((launcher) => [launcher, ...stoppedBefore(launcher, seen)]),
+      ...(turn.continues === undefined ? [] : stoppedBefore(turn.continues, seen)),
+    ];
+  };
+  const isOwed = (turnId: string, seen = new Set<string>()): boolean => {
+    if (seen.has(turnId)) return false;
+    seen.add(turnId);
+    const before = withTurnsBefore(turnId);
+    return (
+      before.some((turn) => marksOf(turn).some(isFromTheOwner)) ||
+      before
+        .flatMap(launchersOf)
+        .flatMap((launcher) => stoppedBefore(launcher))
+        .some((earlier) => isOwed(earlier, seen))
+    );
+  };
 
   /** Whether the owner is owed this turn for more than the stopped work its note names. */
   const isOwedForMore = (turn: Turn) =>
@@ -154,8 +177,9 @@ export const makeLedger = () => {
     if (cut !== undefined && isOwed(cut.id)) {
       return `the cut turn: ${whyOwed(cut).replace("the cut turn: ", "")}`;
     }
-    const launcher = launchersOf(turn).find(isOwed);
-    if (launcher === undefined) return "none";
+    const launcher = launchersOf(turn).find((earlier) => isOwed(earlier));
+    if (launcher === undefined)
+      return isOwed(turn.id) ? "it was started again after a restart had stopped his" : "none";
     const { startedWith, joinedBy } = turns.get(launcher)!;
     return startedWith.some(isFromTheOwner)
       ? "he started the turn that launched it"
@@ -221,7 +245,10 @@ export const makeLedger = () => {
     const notes = (inFront!.match(NOTE) ?? []).filter(
       (note) => !(goesOn && note.includes("background work was cancelled before it finished")),
     );
-    for (const mark of notes.flatMap(marksIn)) namedInNotes.add(`${mark} ${turn.thread}`);
+    for (const mark of notes.flatMap(marksIn)) {
+      namedInNotes.add(`${mark} ${turn.thread}`);
+      if (mark.startsWith("BG")) turn.stoppedWork.push(mark);
+    }
     const withoutNotes = notes.reduce((left, note) => left.replace(note, ""), said);
     for (const [reminder] of withoutNotes.matchAll(REMINDER))
       for (const [, worker] of reminder.matchAll(/\(item [^,]+, threadId ([^,)\s]+)/g))
@@ -347,6 +374,7 @@ export const makeLedger = () => {
         startedWith: [],
         joinedBy: [],
         mustAnswerItself: [],
+        stoppedWork: [],
         remindedOf: [],
         kind: "",
         ...(before?.stoppedBy === undefined ? {} : { stoppedBy: before.stoppedBy }),

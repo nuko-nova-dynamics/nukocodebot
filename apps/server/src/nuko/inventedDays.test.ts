@@ -58,6 +58,54 @@ describe("what the owner is owed", () => {
     const before = ledger.starts("run-4", OTHER, `${lost}\n\nUser message:\nOwner asks OW9X`);
     assert.deepStrictEqual(before.startedWith, ["OW9"]);
   });
+
+  it("owes him the result of work that a restart stopped and a Bot started again, not a routine's", () => {
+    const owedAfterRestarts = (firstMessage: string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      let work = ledger.launches(ledger.starts("run-1", BOT, firstMessage));
+      for (const run of ["run-2", "run-3"]) {
+        const lost = `Note: this background work was cancelled before it finished.\n- BG${work}X job`;
+        const startsItAgain = ledger.starts(run, BOT, lost);
+        assert.isFalse(ledger.isOwed(startsItAgain.id));
+        work = ledger.launches(startsItAgain);
+      }
+      return ledger.isOwed(ledger.starts("run-4", BOT, `BG${work}X finished`).id);
+    };
+    assert.isTrue(owedAfterRestarts("Owner asks OW1X"));
+    assert.isFalse(owedAfterRestarts("Routine RT1X"));
+  });
+
+  it("owes him the result when a restart cut the turn that was to start his work again", () => {
+    const resultIsOwed = (firstMessage: string) => {
+      const ledger = makeLedger();
+      ledger.ownerWrote.set("OW1", BOT);
+      const stopped = ledger.launches(ledger.starts("run-1", BOT, firstMessage));
+      const note = `Note: this background work was cancelled before it finished.\n- BG${stopped}X job`;
+      ledger.starts("run-2", BOT, note);
+      const again = ledger.launches(ledger.starts("run-3", BOT, "Continue where you left off."));
+      return ledger.isOwed(ledger.starts("run-4", BOT, `BG${again}X finished`).id);
+    };
+    assert.isTrue(resultIsOwed("Owner asks OW1X"));
+    assert.isFalse(resultIsOwed("Routine RT1X"));
+  });
+
+  it("still owes him such a result when an earlier one came between two restarts", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT);
+    const startsAgain = (run: string, work: number) =>
+      ledger.launches(
+        ledger.starts(
+          run,
+          BOT,
+          `Note: this background work was cancelled before it finished.\n- BG${work}X job`,
+        ),
+      );
+    const first = ledger.launches(ledger.starts("run-1", BOT, "Owner asks OW1X"));
+    const result = ledger.starts("run-3", BOT, `BG${startsAgain("run-2", first)}X finished`);
+    const last = startsAgain("run-4", ledger.launches(result));
+    assert.isTrue(ledger.isOwed(ledger.starts("run-5", BOT, `BG${last}X finished`).id));
+  });
 });
 
 it("owes him more than stopped work when he or his other work is in that turn too", () => {
