@@ -70,7 +70,7 @@ describe("a turn the server resumes by itself runs on the thread's model", () =>
       ...picks,
       Story.when(
         Thread.updateMetadata(worker, {
-          worktreePath: process.cwd(),
+          worktreePath: "/tmp",
           continuation: "resume",
         }),
       ),
