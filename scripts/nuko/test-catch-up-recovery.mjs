@@ -357,7 +357,15 @@ NodeTest.test(
     write(box.online, "");
     const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
     updater.exec("BEGIN EXCLUSIVE");
-    setTimeout(() => updater.close(), 2_000);
+    const isWaiting = (name) =>
+      name.endsWith(".log") &&
+      NodeFS.readFileSync(NodePath.join(box.folder, name), "utf8").includes("Waiting for another");
+    const release = setInterval(() => {
+      if (!NodeFS.readdirSync(box.folder).some(isWaiting)) return;
+      clearInterval(release);
+      updater.close();
+    }, 50);
+    t.after(() => clearInterval(release));
     const resumed = await box.timer();
     NodeAssert.match(resumed.log, /Waiting for another maintenance job to finish/);
     NodeAssert.match(resumed.log, /Applied what builder regenerated/);
@@ -746,13 +754,14 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a 7:00 AM run reports nothing while a start by hand still checks the merge",
+  "a start by hand that still checks the merge at 7:00 AM sends the notice itself, once",
   posix,
   async (t) => {
     const box = await nightForGitHub(t, "waiting", 4);
     await box.timer();
     box.onlyGitHub("undecided");
     write(box.at("checks-wait"), "");
+    write(box.at("checks-take-an-hour"), "");
     const checks = () => NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
     const before = checks();
     box.moveClockTo(6);
@@ -765,6 +774,11 @@ NodeTest.test(
     NodeAssert.equal(NodeFS.existsSync(box.at("maintenance-failures")), false);
     NodeFS.rmSync(box.at("checks-wait"));
     await byHand;
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
+    await box.byHand();
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
   },
 );
 

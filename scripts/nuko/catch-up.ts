@@ -1274,8 +1274,10 @@ await job(
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
       const isNightsAgent = agentWork && threadId !== undefined;
-      if (isNightsAgent && error instanceof NobodyCould && noTimerRunLeft)
-        throw giveUp(new Error(), error.message);
+      const isReported = last?.cycle === cycle && last.gaveUp === true;
+      const isByHand = action === "fallback" && !dryRun && !values.scheduled && !isReported;
+      if (error instanceof Skip && unplaced && noTimerRunLeft && (isNightsAgent || isByHand))
+        throw giveUp(new Error(), unplaced);
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
       if (!trying || !isLastTry(tries) || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;
