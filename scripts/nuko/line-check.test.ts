@@ -234,6 +234,18 @@ describe("the check of a Bot's line from its log", () => {
       expect(joinsPast("agent", queued).unexplained).toHaveLength(1);
     }
     expect(joinsPast("user", {}).unexplained).toHaveLength(1);
+    const cardJoinsPast = (queued: Payload) =>
+      found([
+        ...agentsTurnRuns,
+        writes(10, "owners"),
+        run(10, 2, "owners", "queued", queued),
+        writes(20, "nuko-chief-question:1", "agent"),
+        item(30, 1, "nuko-chief-question:1", "completed", "steer"),
+        agentsTurnEnds,
+        ...reads(61, 2, "owners"),
+      ]);
+    expect(cardJoinsPast({ nukoWaitsFor: undefined })).toEqual([]);
+    expect(cardJoinsPast({ nukoOwnTurnFrom: iso(0) })).toHaveLength(1);
     expect(
       joinsPast("user", { nukoWaitsFor: undefined }, "nuko-question-answer:1").unexplained,
     ).toHaveLength(1);
@@ -248,6 +260,10 @@ describe("the check of a Bot's line from its log", () => {
     ];
     expect(check(waits, {}, HOUR, [], iso(2 * HOUR)).unexplained).toHaveLength(1);
     expect(check(waits, {}, HOUR, [], iso(120)).unexplained).toEqual([]);
+    const life = (second: number, type: string): Entry => [second, `thread.${type}`, {}];
+    const [first, ...rest] = [life(120, "archived"), life(3500, "unarchived")] as const;
+    expect(found([...waits, first, ...rest])).toEqual([]);
+    expect(found([...waits, first, life(300, "unarchived")])).toHaveLength(1);
   });
 
   it("finds one that was read in two turns", () => {

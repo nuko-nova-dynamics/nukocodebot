@@ -34,6 +34,7 @@ interface Run {
   readonly held: boolean;
   readonly waitsFor: string | null;
   readonly ownTurn: boolean;
+  readonly nextTurn: boolean;
   readonly goesOn: boolean;
   readonly workspaceHeld: boolean;
   readonly inLine: boolean;
@@ -66,6 +67,7 @@ type Row = { readonly sequence: number; readonly at: number; readonly command: s
   | { readonly kind: "message"; readonly value: Message }
   | { readonly kind: "item"; readonly value: Item }
   | { readonly kind: "turn"; readonly value: Turn }
+  | { readonly kind: "life"; readonly value: { readonly isOver: boolean } }
 );
 
 export interface Finding {
@@ -115,6 +117,7 @@ const RUN_FIELDS = `json_object(
   'model', json_extract(payload_json, '$.providerInstanceId') || ' ' || coalesce(json_extract(payload_json, '$.modelSelection.model'), ''),
   'held', json_extract(payload_json, '$.queueHeld') IS 1,
   'waitsFor', json_extract(payload_json, '$.nukoWaitsFor'),
+  'nextTurn', json_extract(payload_json, '$.nukoOwnTurnFrom') IS NOT NULL,
   'ownTurn', json_extract(payload_json, '$.nukoOwnTurnFrom') IS NOT NULL
     OR (json_extract(payload_json, '$.nukoWaitsFor') IS NULL
       AND json_extract(payload_json, '$.steerWhenReadyRunId') IS NULL
@@ -161,18 +164,22 @@ const TURN_FIELDS = `json_object(
   'id', json_extract(payload_json, '$.id'),
   'attempt', json_extract(payload_json, '$.runAttemptId'),
   'ran', json_extract(payload_json, '$.status') IS NOT 'pending' AND json_extract(payload_json, '$.promptDropped') IS NOT 1)`;
+const LIFE_EVENTS = "'thread.archived', 'thread.unarchived', 'thread.deleted'";
+const LIFE_FIELDS = `json_object('isOver', event_type IN ('thread.archived', 'thread.deleted'))`;
 const LOG = `
   SELECT sequence, occurred_at AS at, command_id AS command,
     CASE WHEN event_type IN ('run.created', 'run.updated') THEN 'run'
       WHEN event_type = 'message.updated' THEN 'message'
-      WHEN event_type = 'provider-turn.updated' THEN 'turn' ELSE 'item' END AS kind,
+      WHEN event_type = 'provider-turn.updated' THEN 'turn'
+      WHEN event_type IN (${LIFE_EVENTS}) THEN 'life' ELSE 'item' END AS kind,
     CASE WHEN event_type IN ('run.created', 'run.updated') THEN ${RUN_FIELDS}
       WHEN event_type = 'message.updated' THEN ${MESSAGE_FIELDS}
-      WHEN event_type = 'provider-turn.updated' THEN ${TURN_FIELDS} ELSE ${ITEM_FIELDS} END AS fields
+      WHEN event_type = 'provider-turn.updated' THEN ${TURN_FIELDS}
+      WHEN event_type IN (${LIFE_EVENTS}) THEN ${LIFE_FIELDS} ELSE ${ITEM_FIELDS} END AS fields
   FROM orchestration_events
   WHERE stream_id = ? AND aggregate_kind = 'thread' AND application_event_version = 2
     AND occurred_at <= ?
-    AND (event_type IN ('run.created', 'run.updated', 'provider-turn.updated')
+    AND (event_type IN ('run.created', 'run.updated', 'provider-turn.updated', ${LIFE_EVENTS})
       OR (event_type = 'message.updated' AND json_extract(payload_json, '$.role') = 'user')
       OR (event_type = 'turn-item.updated' AND json_extract(payload_json, '$.type') IN ('user_message', 'notification')))
   ORDER BY sequence`;
@@ -222,7 +229,7 @@ export const checkLine = (
   let ownersMessages = 0;
   const notInTheCoresLine: Array<Waiting> = [];
 
-  for (const { id: bot, isOver } of bots) {
+  for (const { id: bot, isOver: isOverInTheEnd } of bots) {
     const log = all<{
       sequence: number;
       at: string;
@@ -234,6 +241,8 @@ export const checkLine = (
       for (const name of [
         "held",
         "ownTurn",
+        "nextTurn",
+        "isOver",
         "goesOn",
         "workspaceHeld",
         "inLine",
@@ -247,6 +256,8 @@ export const checkLine = (
       if (kind === "message") value.at = Date.parse(value.at as string);
       return { ...row, at: Date.parse(at), kind, value } as unknown as Row;
     });
+    const firstChange = log.find((row) => row.kind === "life");
+    let isOver = firstChange?.kind === "life" ? !firstChange.value.isOver : isOverInTheEnd === 1;
     const runs = new Map<string, Run>();
     const messages = new Map<string, Message>();
     const items = new Map<string, Item>();
@@ -288,7 +299,8 @@ export const checkLine = (
         const passed = messages.get(other.message);
         if (passed?.isOwners !== true || other.held || passed.id === message) continue;
         if (mover?.isOwners === true && mover.at <= passed.at) continue;
-        const mayJoinPastOne = mover?.isOwners === true || message.startsWith(CHIEF_CARD);
+        const mayJoinPastOne =
+          mover?.isOwners === true || (message.startsWith(CHIEF_CARD) && !other.nextTurn);
         const command = row.command ?? "";
         const isNamed =
           NAMES_ONE.has(commands.get(command) ?? "") && !command.startsWith(CORE_JOIN);
@@ -346,7 +358,8 @@ export const checkLine = (
     const noteIdle = (at: number) => {
       const isIdle = active() === undefined;
       for (const run of waiting()) {
-        const isStuck = isIdle && !run.held && !run.workspaceHeld && run.waitsFor !== "limit";
+        const isStuck =
+          isIdle && !isOver && !run.held && !run.workspaceHeld && run.waitsFor !== "limit";
         if (!isStuck) endIdle(run.message, at);
         else if (!idleSince.has(run.message)) idleSince.set(run.message, at);
       }
@@ -358,7 +371,8 @@ export const checkLine = (
         CHANGES_THE_ORDER.has(commands.get(row.command ?? "") ?? "") &&
         row.command?.startsWith(CORE_JOIN) !== true;
       if (changesTheOrder && log[index - 1]?.command !== row.command) orderBefore = order();
-      if (row.kind === "turn") {
+      if (row.kind === "life") isOver = row.value.isOver;
+      else if (row.kind === "turn") {
         const { id, attempt, ran } = row.value;
         turnsOf.set(attempt, (turnsOf.get(attempt) ?? new Map<string, boolean>()).set(id, ran));
       } else if (row.kind === "message") {
@@ -456,7 +470,7 @@ export const checkLine = (
                 ? "waits: for a usage limit"
                 : queued.workspaceHeld
                   ? "waits: for its files"
-                  : isOver === 1
+                  : isOver
                     ? "waits: the Bot is archived"
                     : until - (idleSince.get(message.id) ?? until) <= MAY_WAIT_IDLE_MS
                       ? "waits: its turn comes next"
