@@ -10,6 +10,7 @@ import {
   firstAccepted,
   hasUnacceptedUpstream,
   nightAlreadyAccepted,
+  type Tested,
   publishAcceptance,
   publishCatchUp,
   readAcceptance,
@@ -25,6 +26,7 @@ import {
   assertRemote,
   atomicJson,
   beginCatchUpLease,
+  catchUpLeaseHolder,
   buildHosts,
   catchUpCycle,
   easternNight,
@@ -59,6 +61,14 @@ import {
   unstaged,
   verifyMigrations,
 } from "./merge.ts";
+import {
+  type GitHubRun,
+  readOnGitHub,
+  selectTests,
+  startOnGitHub,
+  stopOnGitHub,
+  waitOnGitHub,
+} from "./github-verify.ts";
 import { verifyOnMac } from "./mac-verify.ts";
 import {
   classifyResolutions,
@@ -120,10 +130,6 @@ const threadId = process.env.T3CODE_THREAD_ID;
 const installBrowsers = process.env.NUKO_INSTALL_BROWSERS === "1";
 delete process.env.NUKO_INSTALL_BROWSERS;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
-const testFile = /\.test\.[cm]?[jt]sx?$/;
-/** The t3 package's tests, matching the root Vitest include (`test`, `spec` and `story` files). */
-const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
-const splitFiles = (output: string) => output.split("\0").filter(Boolean);
 // The agent runs this script directly, not through nightly.sh, so the host's settings load here
 // too, without replacing what a launcher already set (nightly.sh's PATH, for one).
 loadWindowsServiceEnv(root, false);
@@ -179,7 +185,12 @@ type Prepared = HandState & {
     /** Absent on a verdict from a script that did not run the regression suite. */
     regressionChecked?: boolean;
     hand?: HandResolved | undefined;
+    tested?: Tested | undefined;
   } | null;
+  github?: (GitHubRun & { readonly refused: string }) | undefined;
+  githubUndecided?: string[];
+  failedOnGitHub?: string | undefined;
+  nobodyCould?: string | undefined;
   /** The last recorded round of the Codex review of the hand-resolved paths. */
   review?: ResolutionReview;
   /** How many times Nuko main moved after `base` and was merged in. */
@@ -189,6 +200,9 @@ type Prepared = HandState & {
 /** Moves of Nuko main one catch-up merges before it gives up. */
 const maxMainMoves = 3;
 const maxTriesPerCycle = 6;
+const maxUndecidedOnGitHub = 2;
+const hourOfFirstTimerStart = 1;
+const hourOfLastHandoverToGitHub = 5;
 const hourOfLastTimerStart = 7;
 const afterLastTimerStart = () => new Date().getHours() >= hourOfLastTimerStart;
 const isLastTry = (tries: number) =>
@@ -196,11 +210,41 @@ const isLastTry = (tries: number) =>
 const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000);
 const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
 
+const nobodyCould = (refused: string, github: string) =>
+  `No Mac, instabox box or GitHub could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself. ${refused} GitHub: ${github.replace(/\.$/, "")}.`;
+
 const stoppedReason = (tries: number, needs: string) =>
   `Stopped after ${tries} ${tries === 1 ? "try" : "tries"} tonight. What it needs: ${needs}`;
 
 const causeOf = (step: string | null, reason: string | null) =>
   `${step}: ${reason}`.replace(/\b[0-9a-f]{7,40}\b|(?<=\/(?:regenerate|tmp)-)\w+|\d+/g, "#");
+
+class TestedOnGitHub extends Skip {}
+class NobodyCould extends Skip {}
+
+function reportNightWithoutPlace(skipped: Result) {
+  const prepared = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
+  const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
+  const isReported = last?.cycle === skipped.cycle && last?.gaveUp === true;
+  if (!prepared || prepared.cycle !== skipped.cycle || isReported) return;
+  const { github, nobodyCould: earlier } = prepared;
+  const needs = github
+    ? nobodyCould(github.refused, `the last run could not read ${github.url}: ${skipped.reason}`)
+    : earlier && `${earlier} The last run could not try again: ${skipped.reason}`;
+  if (!needs || catchUpLeaseHolder(root)) return;
+  const tried = NodeFS.existsSync(triesFile)
+    ? json<{ cycle: string; tries: number }>(triesFile)
+    : undefined;
+  const failure: Result = {
+    ...skipped,
+    status: "failed",
+    step: github ? "Read GitHub's result" : "Verify on GitHub",
+    reason: stoppedReason(tried && tried.cycle === skipped.cycle ? tried.tries : 0, needs),
+    gaveUp: true,
+  };
+  atomicJson(lastFile, failure);
+  recordFailure(root, "catch-up", failure);
+}
 
 let terminal = false;
 let handoff = false;
@@ -217,6 +261,7 @@ await job(
     /** Runs the full catch-up verification suite on `cwd` relative to `base` and `upstreamMain`. */
     async function verifyChecks(options: {
       cwd: string;
+      commit: string;
       base: string;
       upstreamMain: string;
       scratch: string;
@@ -227,7 +272,11 @@ await job(
       rollback?: string | null;
       /** The Nuko main this tree merges, whose every regression test it must keep. */
       nukoMain: string;
-    }) {
+      askGitHub?: () => {
+        readonly refusal?: string | undefined;
+        readonly handOver?: ((started: GitHubRun, refused: string) => void) | undefined;
+      };
+    }): Promise<Tested | undefined> {
       const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
       const { nukoMain } = options;
       step("Verify migration manifests and generated files");
@@ -240,29 +289,7 @@ await job(
       if (markers.length > 0) {
         throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
       }
-      const tracked = splitFiles(git(cwd, "ls-files", "-z"));
-      const botsAndNuko = tracked.filter(
-        (file) =>
-          testFile.test(file) &&
-          (/(?:^|\/)(?:bots?|nuko)(?:\/|[^/]*\.test\.)/i.test(file) ||
-            /(?:^|\/)[^/]*Bot[^/]*\.test\./.test(file)),
-      );
-      if (botsAndNuko.length === 0) throw new Error("No Bot or Nuko tests were selected.");
-      const changes = splitFiles(git(cwd, "diff", "--name-only", "--no-renames", "-z", base, "--"));
-      const sources = new Set(
-        changes.filter((file) => !testFile.test(file)).map((file) => file.replace(/\.[^.]+$/, "")),
-      );
-      const t3Tests = tracked.filter((file) => t3TestFile.test(file));
-      const selected = new Set([
-        ...changes,
-        ...botsAndNuko,
-        // The whole t3 suite runs, so its files that upstream fails the same way are compared too.
-        ...t3Tests,
-        ...tracked.filter(
-          (file) =>
-            testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
-        ),
-      ]);
+      const { botsAndNuko, t3Tests, selected } = selectTests(cwd, base);
       // Every heavy check runs on the Mac (NUKO_MAC_HOST) when it is idle and passes them, else
       // on instabox boxes. A host without build hosts runs them only when neither can, and for a
       // sandbox, whose remotes neither can reach; a host with them never does.
@@ -282,17 +309,57 @@ await job(
         step,
         note,
       };
-      const mac = sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined;
+      const said = { mac: "NUKO_MAC_HOST names no Mac", boxes: "they were not tried" };
+      const hear = (place: keyof typeof said) => ({
+        ...remoteOptions,
+        note: (message: string) => {
+          said[place] = message;
+          note(message);
+        },
+      });
+      const macOptions = hear("mac");
+      const mac = sandbox === undefined ? await verifyOnMac(macOptions) : undefined;
       const remote =
         mac !== undefined &&
-        (mac.passed || (await verifyOnBoxes({ ...remoteOptions, hostProbed: mac.hostProbed })));
-      if (remote) return;
+        (mac.passed || (await verifyOnBoxes({ ...hear("boxes"), hostProbed: mac.hostProbed })));
+      if (remote) return { on: mac.passed ? "the Mac" : "instabox boxes" };
       // A full run here took a Bot host down; the timer tries again, unless the Mac failed a check.
       if (hosts.length > 0) {
         if (mac?.failed) throw new Error(`${mac.failed} No instabox box could check it again.`);
-        throw new Skip(
-          "No Mac or instabox box could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself.",
-        );
+        const refused = `Mac: ${said.mac}. Boxes: ${said.boxes}.`;
+        const nobody = (github: string) => new NobodyCould(nobodyCould(refused, github));
+        if (
+          git(cwd, "rev-parse", "HEAD") !== options.commit ||
+          git(cwd, "status", "--porcelain") !== ""
+        )
+          throw new Error("The worktree changed during verification.");
+        const { refusal, handOver } = options.askGitHub?.() ?? {};
+        if (refusal) throw nobody(refusal);
+        step("Verify on GitHub");
+        let started: GitHubRun;
+        try {
+          const { commit } = options;
+          started = startOnGitHub({ cwd, commit, base, rollback, upstreamMain, nukoMain, dryRun });
+        } catch (error) {
+          throw nobody(error instanceof Error ? error.message : String(error));
+        }
+        note(`GitHub tests ${started.commit}: ${started.url}`);
+        console.log(`GitHub tests ${started.commit}: ${started.url}`);
+        if (handOver) {
+          handOver(started, refused);
+          throw new TestedOnGitHub(
+            `GitHub tests this merge now, because the Mac and the boxes could not: ${started.url}. The next timer run reads the result.`,
+          );
+        }
+        try {
+          const seen = await waitOnGitHub(cwd, started, note);
+          if (seen.state === "failed") throw new Error(seen.detail);
+          if (seen.state !== "passed") throw nobody(seen.detail);
+          note(seen.detail);
+        } finally {
+          stopOnGitHub(cwd, started);
+        }
+        return { on: "GitHub", run: started.url };
       }
       // Resolved only here: the candidate's Node pin need not exist on this host to verify remotely.
       const { vp, env, node } = toolchain(cwd);
@@ -360,6 +427,7 @@ await job(
       if (t3Run.length > 0) vp(["test", "run", ...t3Run]);
       step("Build and test the database upgrade");
       await verifyUpgrade({ repo, cwd, scratch, base, rollback, root });
+      return { on: "the catch-up host" };
     }
 
     /** Verifies current Nuko main and publishes only its upstream acceptance record. */
@@ -395,8 +463,9 @@ await job(
       const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "accept-"));
       const cwd = worktree(repo, scratch, commit);
       try {
-        await verifyChecks({
+        const tested = await verifyChecks({
           cwd,
+          commit,
           base,
           upstreamMain,
           scratch,
@@ -420,7 +489,7 @@ await job(
         if (!ancestor(cwd, commit, beforePushMain))
           throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
         const acceptedNight = easternNight(new Date(result.at));
-        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight);
+        publishAcceptance(cwd, commit, upstreamMain, ref, acceptedNight, tested);
         atomicJson(NodePath.join(folder, "accepted.json"), {
           commit,
           upstream: { main: upstreamMain },
@@ -466,11 +535,13 @@ await job(
       : undefined;
     let tries = tried?.cycle === cycle ? tried.tries : 0;
     let trying = false;
+    let unplacedBefore: string | undefined;
     const resumed =
       action === "fallback" &&
       done &&
       last.status === "failed" &&
-      (!values.scheduled || (tries < maxTriesPerCycle && !last.gaveUp))
+      (!values.scheduled ||
+        ((tries < maxTriesPerCycle || state?.github !== undefined) && !last.gaveUp))
         ? last
         : undefined;
     const giveUp = (error: Error, needs: string) => {
@@ -567,6 +638,18 @@ await job(
       }
     }
 
+    function startNextTry(refused: string, github: string) {
+      if (values.scheduled === true && tries >= maxTriesPerCycle)
+        throw giveUp(new Error(), nobodyCould(refused, github));
+      if (action === "fallback" && !trying) countTry();
+    }
+
+    function countTry() {
+      trying = true;
+      tries += 1;
+      atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
+    }
+
     /** The prepared merge and its unresolved paths, or undefined when there is nothing to merge. */
     async function prepare() {
       terminal = true;
@@ -575,9 +658,7 @@ await job(
       if (action === "fallback" && !dryRun) {
         if (values.scheduled && tries >= maxTriesPerCycle)
           throw giveUp(new Error(), last?.cycle === cycle ? last.reason! : "See its last logs.");
-        trying = true;
-        tries += 1;
-        atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
+        countTry();
         if (resumed)
           note(
             `Try ${tries} of ${maxTriesPerCycle}, after "${resumed.step}" failed: ${resumed.reason}`,
@@ -585,6 +666,7 @@ await job(
       }
       // An agent can still be verifying an earlier cycle's merge; only a new catch-up replaces it.
       if (state && state.cycle !== cycle) {
+        if (state.github) stopOnGitHub(repo, state.github);
         removeWorktree(repo, state.cwd);
         NodeFS.rmSync(state.scratch, { recursive: true, force: true });
         NodeFS.unlinkSync(stateFile);
@@ -655,16 +737,101 @@ await job(
           worktree: state.cwd,
           unresolved: conflicts,
           verified: conflicts.length === 0 && passedVerifyAsItStands(state),
+          ...(state.failedOnGitHub === undefined ? {} : { failedOnGitHub: state.failedOnGitHub }),
         }),
       );
       terminal = false;
       return { prepared: state, conflicts };
     }
 
+    async function readGitHub(prepared: Prepared) {
+      const { cwd, github: asked } = prepared;
+      if (!asked) return false;
+      step("Read GitHub's result");
+      const finish = () => {
+        if (!stopOnGitHub(cwd, asked)) note(`Could not delete ${asked.ref} on GitHub.`);
+        prepared.github = undefined;
+        save(prepared);
+      };
+      if (
+        git(cwd, "rev-parse", "HEAD") !== asked.commit ||
+        git(cwd, "status", "--porcelain") !== ""
+      ) {
+        const dropped = `the merge changed after GitHub started on ${asked.commit}, so that run was dropped`;
+        note(dropped);
+        finish();
+        startNextTry(asked.refused, dropped);
+        return false;
+      }
+      const isLastReader = values.scheduled !== true && afterLastTimerStart();
+      const { state: outcome, detail } = isLastReader
+        ? await waitOnGitHub(cwd, asked, note)
+        : readOnGitHub(cwd, asked);
+      note(detail);
+      if (outcome === "waiting") {
+        if (!afterLastTimerStart()) throw new TestedOnGitHub(detail);
+        finish();
+        terminal = true;
+        result.gaveUp = true;
+        throw new Error(
+          stoppedReason(
+            tries,
+            nobodyCould(asked.refused, `no result by ${hourOfLastTimerStart}:00 AM (${asked.url})`),
+          ),
+        );
+      }
+      finish();
+      if (outcome === "undecided") startNextTry(asked.refused, detail);
+      else if (action === "fallback") trying = true;
+      if (outcome === "failed") {
+        prepared.failedOnGitHub = detail;
+        save(prepared);
+        throw new Error(detail);
+      }
+      if (outcome === "undecided") {
+        prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
+        unplacedBefore = nobodyCould(asked.refused, detail);
+        save(prepared);
+        return false;
+      }
+      prepared.verdict = {
+        commit: asked.commit,
+        tree: asked.tree,
+        passed: true,
+        rollbackChecked: true,
+        regressionChecked: true,
+        hand: handResolvedAt(prepared, asked.commit),
+        tested: { on: "GitHub", run: asked.url },
+      };
+      save(prepared);
+      return true;
+    }
+
+    function handOverToGitHub(prepared: Prepared) {
+      return (started: GitHubRun, refused: string) => {
+        prepared.github = { ...started, refused };
+        save(prepared);
+        clearLease = true;
+        if (resumed)
+          atomicJson(lastFile, {
+            ...resumed,
+            status: "skipped",
+            reason: `Resumed after "${resumed.step}" failed. GitHub tests the merge: ${started.url}`,
+          });
+      };
+    }
+
     async function verify(prepared: Prepared) {
       verifying = true;
+      if (await readGitHub(prepared)) {
+        verifying = false;
+        return;
+      }
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
+      prepared.failedOnGitHub = undefined;
+      unplacedBefore ??= prepared.nobodyCould;
+      prepared.nobodyCould = undefined;
       save(prepared);
       step("Check for running threads");
       idle();
@@ -719,10 +886,25 @@ await job(
       const hand = handResolvedAt(prepared, commit);
       prepared.verdict = { commit, tree, passed: false, hand };
       save(prepared);
-      await verifyChecks({
+      const askGitHub = () => {
+        const undecided = prepared.githubUndecided ?? [];
+        if (undecided.length >= maxUndecidedOnGitHub)
+          return {
+            refusal: `${undecided.length} runs tonight ended without a decision, the last one: ${undecided.at(-1)}`,
+          };
+        const hour = new Date().getHours();
+        if (!dryRun && hour >= hourOfFirstTimerStart && hour < hourOfLastHandoverToGitHub)
+          return { handOver: handOverToGitHub(prepared) };
+        return values.scheduled === true
+          ? { refusal: `after ${hourOfLastHandoverToGitHub}:00 AM a run would end too late` }
+          : {};
+      };
+      const tested = await verifyChecks({
         cwd,
+        commit,
         base: checkBase ?? base,
         upstreamMain: tips.main,
+        askGitHub,
         scratch,
         migrationParents: [checkBase ?? base, base, tips.main],
         // `checkBase` is where the changed-file checks start; hosts run the newest main merged.
@@ -738,6 +920,7 @@ await job(
         rollbackChecked: true,
         regressionChecked: true,
         hand,
+        tested,
       };
       save(prepared);
       verifying = false;
@@ -902,6 +1085,7 @@ await job(
         acceptance: prepared.acceptance,
         moves: prepared.mainMoves ?? 0,
         maxMoves: maxMainMoves,
+        tested: () => prepared.verdict?.tested,
         beforePush: () => {
           terminal = true;
           step("Publish accepted merge to Nuko main");
@@ -988,7 +1172,7 @@ await job(
      * A skip (a running thread, a held lock) still retries on the timer.
      */
     function handOffFailedCheck(error: unknown) {
-      if (error instanceof Skip || !(error instanceof Error)) return false;
+      if (error instanceof Skip || !(error instanceof Error) || result.gaveUp) return false;
       const failed = result.step ?? "verification";
       const cause = causeOf(failed, error.message);
       const leftBlockers =
@@ -1017,7 +1201,9 @@ await job(
       );
     }
     const agentWork = !dryRun && ["prepare", "verify", "review", "publish"].includes(action);
-    const stopLeaseRenewal = agentWork ? beginCatchUpLease(root, cycle, action) : undefined;
+    const isByHand = action === "fallback" && !dryRun && !values.scheduled;
+    const holdsLease = agentWork || isByHand;
+    const stopLeaseRenewal = holdsLease ? beginCatchUpLease(root, cycle, action) : undefined;
     try {
       if (action === "prepare") {
         await prepare();
@@ -1025,7 +1211,10 @@ await job(
       }
       if (action === "fallback") {
         result.threadId = undefined;
-        const ready = await prepare();
+        const ready =
+          state?.github && state.cycle === cycle
+            ? { prepared: state, conflicts: [] }
+            : await prepare();
         if (!ready) return;
         const { prepared, conflicts } = ready;
         terminal = true;
@@ -1078,15 +1267,24 @@ await job(
       NodeFS.rmSync(state.scratch, { recursive: true, force: true });
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
+      if (error instanceof TestedOnGitHub) throw error;
+      const unplaced = error instanceof NobodyCould ? error.message : unplacedBefore;
+      if (error instanceof Skip && unplaced && state) {
+        state.nobodyCould = unplaced;
+        save(state);
+      }
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
+      const isNightsAgent = agentWork && threadId !== undefined;
+      if (error instanceof Skip && unplaced && noTimerRunLeft && (isNightsAgent || isByHand))
+        throw giveUp(new Error(), unplaced);
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
       if (!trying || !isLastTry(tries) || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;
       throw giveUp(error, known ? error.message : "See the last recorded step.");
     } finally {
       stopLeaseRenewal?.();
-      if (agentWork) endCatchUpLease(root, cycle, action, clearLease);
+      if (holdsLease) endCatchUpLease(root, cycle, action, clearLease || isByHand);
     }
   },
   {
@@ -1112,8 +1310,10 @@ await job(
       // A run refused the maintenance lock ends before its task sets these.
       if (action !== "fallback") result.threadId ??= threadId;
       result.cycle ??= catchUpCycle(new Date(result.at));
-      if (action === "fallback" && !dryRun && result.status === "skipped")
+      if (action === "fallback" && !dryRun && result.status === "skipped") {
         atomicJson(lastSkipFile, result);
+        if (values.scheduled && afterLastTimerStart()) reportNightWithoutPlace(result);
+      }
       if (
         !dryRun &&
         result.threadId &&

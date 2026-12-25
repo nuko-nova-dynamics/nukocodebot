@@ -394,6 +394,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
   if (ci.startsWith("nuko-nightly-")) process.umask(0o022); // nuko: tests expect CI's umask, not the service's 077
   const prBody = Option.getOrElse(yield* Config.option(Config.String("NUKO_PR_BODY")), () => ""); // nuko: regression guard waivers
+  const splitJobs = Option.contains(
+    yield* Config.option(Config.String("NUKO_SPLIT_TEST_JOBS")),
+    "1",
+  ); // nuko: GitHub's lint leaves out the tests its split jobs run
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,
@@ -461,6 +465,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     // CI changes test behavior (vite.config.ts rejects .only under CI).
     keyHash.update(`${process.version}\0${base}\0${ci}\0`);
     keyHash.update(`${prBody}\0`); // nuko: a waiver in the PR body changes the regression guard
+    keyHash.update(`${splitJobs}\0`); // nuko: a pass without the split jobs' tests is not a full pass
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -573,11 +578,23 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const split = splitTests(tests, platform);
   const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
-  const { vitestTests, nodeTests } = Option.isSome(verifiedUpstream)
+  const { vitestTests: selectedTests, nodeTests } = Option.isSome(verifiedUpstream) // nuko: vitestTests follows
     ? yield* Effect.promise(async () =>
         (await import("./nuko/test-baseline.ts")).withoutVerifiedUpstreamFailures(split),
       )
     : split;
+  // nuko: ci.yml's Test, Test Web and Test Server run these, and Check requires them. The jobs come from
+  // the diff ci.yml uses, not from `files`: a rewritten base branch makes the two differ.
+  const inSplitJobs = splitJobs
+    ? yield* Effect.promise(async () => {
+        const { mergedFiles, splitJobTests } = await import("./nuko/split-test-jobs.ts");
+        const merged = await mergedFiles(root);
+        return merged
+          ? splitJobTests(decide(merged, packages, false).outputs, root)
+          : new Set<string>();
+      })
+    : new Set<string>();
+  const vitestTests = selectedTests.filter((file) => !inSplitJobs.has(file));
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step
@@ -816,6 +833,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
+  // nuko: how many test files the split jobs run in this run's place
+  if (splitJobs) {
+    const left = selectedTests.length - vitestTests.length;
+    summary.push(`  test files: ${selectedTests.length} selected, ${left} left to the split jobs`);
+  }
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   yield* Console.log(`\n${summary.join("\n")}`);

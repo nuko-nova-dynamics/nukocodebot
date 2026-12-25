@@ -68,6 +68,7 @@ const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_conti
 // Bot history search lists a Bot's workers by parent or group; without these it reads every thread.
 const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
+const THREAD_BOTS_INDEX = "nuko_projection_threads_bots_idx";
 const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
 const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
 const LATER_NOTICES_TABLE = "nuko_later_notices";
@@ -89,7 +90,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     SELECT name FROM sqlite_master
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
-      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
+      ${THREAD_BOTS_INDEX}, ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
       ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}
     ) OR name IN ${sql.in(REMOVED_TABLES)}
   `;
@@ -98,6 +99,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(MANUAL_CONTINUATION_INDEX) &&
     names.has(THREAD_PARENT_INDEX) &&
     names.has(THREAD_GROUP_INDEX) &&
+    names.has(THREAD_BOTS_INDEX) &&
     names.has(USER_DELIVERY_OUTBOX_TABLE) &&
     names.has(USER_DELIVERY_OUTBOX_INDEX) &&
     names.has(LATER_NOTICES_TABLE) &&
@@ -128,6 +130,15 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     CREATE INDEX IF NOT EXISTS nuko_projection_threads_group_idx
     ON orchestration_v2_projection_threads(json_extract(payload_json, '$.groupedUnderThreadId'))
     WHERE json_valid(payload_json) AND json_extract(payload_json, '$.groupedUnderThreadId') IS NOT NULL
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_projection_threads_bots_idx
+    ON orchestration_v2_projection_threads(created_at, thread_id, title)
+    WHERE deleted_at IS NULL
+      AND archived_at IS NULL
+      AND json_valid(payload_json)
+      AND json_extract(payload_json, '$.botConfig') IS NOT NULL
+      AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
   `;
   // Durable outbox for Bot-to-user replies (`turn_reply`, `send_to_user`, `question` cards).
   yield* sql`

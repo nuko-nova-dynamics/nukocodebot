@@ -1,0 +1,25 @@
+namespace core.wasm
+
+fn probe_json(input: str, room: u64) -> (i64, str) {
+    let out: Vec<u8> = []
+    for _ in 0..room { out.push(0) }
+    let n = answer<Probe, Probed>(std.bytes.of_str(input), mut out) { p => probe(p) }
+    if n < 0 { return (n, "") }
+    (n, std.text.from_utf8(out.slice(0, n.to_u64())) ?? "not text")
+}
+
+test "an export answers in JSON" {
+    let (n, text) = probe_json("{\"add\":[1,2,3]}", 64)
+    assert text == "{\"totals\":[1,3,6]}"
+    assert n == 18
+}
+
+test "an export refuses what it cannot read" {
+    let (n, _) = probe_json("{\"add\":[-1]}", 64)
+    assert n == BAD_INPUT
+}
+
+test "an export says how much room its answer needs" {
+    let (n, _) = probe_json("{\"add\":[1,2,3]}", 17)
+    assert n == -18
+}

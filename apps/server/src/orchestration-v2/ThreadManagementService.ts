@@ -661,7 +661,7 @@ export interface ThreadManagementServiceShape {
    * its turn as interrupted. Never kills a process other working threads share.
    */
   readonly forceStopThread: (
-    input: OrchestrationV2ForceStopThreadInput,
+    input: OrchestrationV2ForceStopThreadInput & { readonly nukoReason?: string }, // nuko:
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestrationV2ForceStopThreadError>;
   readonly awaitBackgroundTasks: (input: {
     readonly threadId: ThreadId;
@@ -684,6 +684,7 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
+  readonly nukoTellWhoWaits?: Orchestrator.OrchestratorV2["Service"]["nukoTellWhoWaits"]; // nuko:
   readonly resumeQueuedRuns?: Orchestrator.OrchestratorV2["Service"]["resumeQueuedRuns"]; // nuko:
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
@@ -2213,7 +2214,7 @@ const make = Effect.gen(function* () {
                 commandId,
                 threadId: input.threadId,
                 runId: run.id,
-                reason: FORCE_STOP_REASON,
+                reason: input.nukoReason ?? FORCE_STOP_REASON, // nuko:
                 allowAlreadySettled: true,
               })
             : orchestrator.dispatch({
@@ -2222,7 +2223,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 providerThreadId: providerTurn.providerThreadId,
                 providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
+                reason: input.nukoReason ?? FORCE_STOP_REASON, // nuko:
               });
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
@@ -2792,6 +2793,7 @@ const make = Effect.gen(function* () {
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
+    nukoTellWhoWaits: orchestrator.nukoTellWhoWaits, // nuko:
     resumeQueuedRuns: orchestrator.resumeQueuedRuns, // nuko:
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,

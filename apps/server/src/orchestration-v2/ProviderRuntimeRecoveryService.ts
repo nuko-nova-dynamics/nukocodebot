@@ -1,3 +1,4 @@
+import { nukoIsUnread } from "../nuko/core/ownerFacts.ts"; // nuko:
 import { nukoIsPluginUserInput, nukoReconcilePluginUserInputs } from "../nuko/pluginUserInput.ts"; // nuko:
 import {
   nukoResendsUnstartedBotRun,
@@ -5,6 +6,8 @@ import {
   nukoShouldAutoResendUnstartedBotRun,
   nukoShouldHoldQueuedBotRunOnRestart,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
+import { nukoCoreDecides } from "../nuko/core/decides.ts"; // nuko:
+import { nukoLineAfterRestart, nukoRestartedRows } from "../nuko/core/ownerTurn.ts"; // nuko:
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -24,6 +27,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -45,7 +49,7 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
+import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
   endOrphanedNativeSubagent,
@@ -293,11 +297,65 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  // nuko: what the restart leaves of a Bot's line. Undefined if the core fails: then the older path.
+  const nukoReadLine = Effect.fnUntraced(function* (
+    projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+    unstarted: ReadonlyArray<OrchestrationV2ThreadProjection["runs"][number]>,
+    queued: ReadonlyArray<OrchestrationV2ThreadProjection["runs"][number]>,
+    messages: ReadonlyArray<OrchestrationV2ThreadProjection["messages"][number]>,
+    resumes: boolean,
+  ) {
+    const threadId = projection.thread.id;
+    const { turnItems } = yield* projections
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["run_interrupt_request"],
+        turnItemRunIds: projection.runs.map(({ id }) => id),
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderRuntimeRecoveryError({ operation: "read-projections", threadId, cause }),
+        ),
+      );
+    // A workflow that ended meanwhile no longer wants the turn its step had asked for.
+    const unwanted = yield* Effect.filter(
+      unstarted.filter((run) => run.userMessageId.startsWith("workflow:")),
+      (run) =>
+        adoptStepTurn({ messageId: run.userMessageId, threadId, turnId: run.id }).pipe(
+          Effect.map((wanted) => !wanted),
+        ),
+    ).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.mapError(
+        (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", threadId, cause }),
+      ),
+    );
+    return yield* nukoLineAfterRestart(
+      {
+        ...projection,
+        turnItems,
+        // A finished command's output died with the process, and a finished task is offered again.
+        messages: messages.filter(
+          (message) =>
+            !isBufferedProviderNotification(message) &&
+            !unwanted.some((run) => run.userMessageId === message.id) &&
+            ((message.delegatedCompletion === undefined && message.idleCompaction === undefined) ||
+              !unstarted.some((run) => run.userMessageId === message.id)),
+        ),
+        runs: [...queued, ...projection.runs.filter((run) => run.status !== "queued")].toSorted(
+          (left, right) => left.ordinal - right.ordinal,
+        ),
+      },
+      resumes,
+    );
+  });
+
   const reconcileProjection = Effect.fn("ProviderRuntimeRecoveryService.reconcileProjection")(
     function* (
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
+      serverSettings: ServerSettingsValue | null, // nuko:
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
@@ -522,37 +580,50 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = continueAfterRestart
-        ? unstartedRuns.filter((run) => {
-            // nuko: a Bot's saved message the provider never accepted is sent again.
-            if (autoResendBotUser)
-              return nukoResendsUnstartedBotRun(
-                queuedMessages.find((message) => message.id === run.userMessageId),
-              );
-            if (retryableMessageIds.has(run.userMessageId)) {
-              // Only the first send, before even a speculative start that recovery rewound.
-              return (
-                run.ordinal === 1 &&
-                stored.runs.length === 1 &&
-                stored.runs[0]?.status === "starting" &&
-                stored.runs[0].startedAt === null &&
-                run.queueHeld !== true &&
-                pendingRequests.length === 0
-              );
-            }
-            // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
-            // only one a workflow step claims below is sent again.
-            return queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined ||
-                  message.creationSource === "mcp" ||
-                  systemMessageIds.has(message.id)),
+      // nuko: on a Bot every prompt the provider never accepted goes back in line, whoever sent it.
+      const nukoLine = !nukoCoreDecides(projection.thread, serverSettings)
+        ? undefined
+        : unstartedRuns.length === 0
+          ? new Map<string, never>()
+          : yield* nukoReadLine(
+              projection,
+              unstartedRuns,
+              queuedRuns,
+              queuedMessages,
+              continueAfterRestart,
             );
-          })
-        : [];
+      const resendCandidates =
+        continueAfterRestart && nukoLine === undefined // nuko:
+          ? unstartedRuns.filter((run) => {
+              // nuko: a Bot's saved message the provider never accepted is sent again.
+              if (autoResendBotUser)
+                return nukoResendsUnstartedBotRun(
+                  queuedMessages.find((message) => message.id === run.userMessageId),
+                );
+              if (retryableMessageIds.has(run.userMessageId)) {
+                // Only the first send, before even a speculative start that recovery rewound.
+                return (
+                  run.ordinal === 1 &&
+                  stored.runs.length === 1 &&
+                  stored.runs[0]?.status === "starting" &&
+                  stored.runs[0].startedAt === null &&
+                  run.queueHeld !== true &&
+                  pendingRequests.length === 0
+                );
+              }
+              // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
+              // only one a workflow step claims below is sent again.
+              return queuedMessages.some(
+                (message) =>
+                  message.id === run.userMessageId &&
+                  message.notification === undefined &&
+                  message.delegatedCompletion === undefined &&
+                  (message.scheduledTaskId !== undefined ||
+                    message.creationSource === "mcp" ||
+                    systemMessageIds.has(message.id)),
+              );
+            })
+          : [];
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       const nukoTriedTooOften = new Set<RunId>(); // nuko:
@@ -647,20 +718,21 @@ export const make = Effect.gen(function* () {
       }
       // A saved user message the provider never accepted stays available through the held queue.
       // nuko: a Bot resends it above, and holds it only once it was tried too often.
-      const retryableRuns = unstartedRuns.filter(
-        (run) =>
-          retryableMessageIds.has(run.userMessageId) &&
-          !resentRuns.includes(run) &&
-          // nuko:
-          (!autoResendBotUser ||
-            (nukoTriedTooOften.has(run.id) &&
-              projection.attempts.every(
-                (attempt) => attempt.runId !== run.id || attempt.id === run.activeAttemptId,
-              ))),
+      const retryableRuns = unstartedRuns.filter((run) =>
+        nukoLine !== undefined // nuko:
+          ? nukoLine.has(run.userMessageId)
+          : retryableMessageIds.has(run.userMessageId) &&
+            !resentRuns.includes(run) &&
+            // nuko:
+            (!autoResendBotUser ||
+              (nukoTriedTooOften.has(run.id) &&
+                projection.attempts.every(
+                  (attempt) => attempt.runId !== run.id || attempt.id === run.activeAttemptId,
+                ))),
       );
       const keptRuns = [...retryableRuns, ...resentRuns];
       // nuko: the turn a resent message stopped ends here; the run itself goes on.
-      const nukoStoppedTurns = resentRuns.filter((run) =>
+      const nukoStoppedTurns = (nukoLine === undefined ? resentRuns : retryableRuns).filter((run) =>
         projection.attempts.some(
           (attempt) => attempt.runId === run.id && attempt.id !== run.activeAttemptId,
         ),
@@ -714,7 +786,11 @@ export const make = Effect.gen(function* () {
                 ),
               )).turnItems;
       for (const item of retryableItems) {
-        if (item.type !== "user_message" || !retryableMessageIds.has(item.messageId)) continue;
+        if (
+          item.type !== "user_message" ||
+          !(retryableMessageIds.has(item.messageId) || nukoLine?.has(item.messageId) === true) // nuko:
+        )
+          continue;
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -754,6 +830,19 @@ export const make = Effect.gen(function* () {
       for (const [index, run] of heldRuns.entries()) {
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
+          continue;
+        }
+        const nukoPlace = nukoLine?.get(run.userMessageId); // nuko:
+        if (nukoLine !== undefined) {
+          if (nukoPlace !== undefined)
+            events.push(
+              ...(yield* Effect.forEach(nukoRestartedRows(run, nukoPlace, now), (event) =>
+                Effect.map(
+                  allocateEventId(),
+                  (id) => ({ ...event, id }) as OrchestrationV2DomainEvent,
+                ),
+              )),
+            );
           continue;
         }
         const holdQueued = nukoShouldHoldQueuedBotRunOnRestart(
@@ -1001,7 +1090,7 @@ export const make = Effect.gen(function* () {
             candidate.type !== "feedback_request" &&
             candidate.type !== "handoff_request" &&
             // The orchestrator queues a steer the provider never reported reading.
-            !isUnreadSteer(candidate) &&
+            !nukoIsUnread(candidate) && // nuko:
             (candidate.status === "pending" ||
               candidate.status === "running" ||
               candidate.status === "waiting"),
@@ -1474,7 +1563,13 @@ export const make = Effect.gen(function* () {
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            continueAfterRestart, // nuko: the settings
+            stoppedThisPass,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);

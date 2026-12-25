@@ -60,6 +60,21 @@ describe("what the owner is owed", () => {
   });
 });
 
+it("owes him more than stopped work when he or his other work is in that turn too", () => {
+  const ledger = makeLedger();
+  ledger.ownerWrote.set("OW1", BOT).set("OW2", BOT);
+  const his = ledger.starts("run-1", BOT, "Owner asks OW1X");
+  const [stopped, other] = [ledger.launches(his), ledger.launches(his)];
+  const note = `Stopped:\n- BG${stopped}X job`;
+  assert.isFalse(ledger.isOwedForMore(ledger.starts("run-2", BOT, note)));
+  const joined = ledger.starts("run-3", BOT, note);
+  ledger.joins(joined, "Owner asks OW2X");
+  assert.isTrue(ledger.isOwedForMore(joined));
+  const withNews = ledger.starts("run-4", BOT, note);
+  ledger.joins(withNews, `BG${other}X finished`);
+  assert.isTrue(ledger.isOwedForMore(withNews));
+});
+
 describe("what reaches a turn", () => {
   it("settles only the questions the other Bot had read, by its answer or by a notice", () => {
     const settledBy = (news: (ledger: ReturnType<typeof makeLedger>, turn: Turn) => string) => {
@@ -75,6 +90,21 @@ describe("what reaches a turn", () => {
     };
     settledBy((ledger, turn) => `Own answer AN${ledger.answersItself(turn, BOT)}X.`);
     settledBy(() => `${OTHER} has not answered your message.`);
+  });
+
+  it("settles the questions to each Bot that a turn is told has not answered", () => {
+    const ledger = makeLedger();
+    const third = "thread:bot-3";
+    const asking = ledger.starts("run-1", BOT, "Routine RT1X");
+    const asked = [OTHER, third].map((to) => ledger.asks(asking, to));
+    ledger.starts("run-2", OTHER, `Question QU${asked[0]}X?`);
+    ledger.starts("run-3", third, `Question QU${asked[1]}X?`);
+    const notices = [OTHER, third].map((bot) => `${bot} has not answered your message.`);
+    ledger.starts("run-4", BOT, notices.join("\n\n"));
+    assert.deepStrictEqual(
+      asked.map((question) => ledger.questions.get(question)!.heard),
+      [true, true],
+    );
   });
 
   it("counts a message that comes again after its answer, not one a restart sends again", () => {
@@ -140,6 +170,15 @@ it.effect("shortens a failing day to the steps the failure needs", () =>
     assert.deepStrictEqual(shortest, [3, 17, 30]);
   }),
 );
+
+it("finds a new fault of a kind the day already had", () => {
+  const card = { check: "LOST", way: "a card" } as const;
+  const message = { check: "LOST", way: "never reached a turn" } as const;
+  const day = { seed: 1, stops: false };
+  const compared = compareDays([{ ...day, found: [card] }], [{ ...day, found: [message] }]);
+  assert.deepStrictEqual(compared.newlyFailing, [{ seed: 1, found: [message] }]);
+  assert.deepStrictEqual(compared.noLongerFailing, []);
+});
 
 it("finds the days that fail now and did not before, and those it cannot compare", () => {
   const hidden = { check: "HIDDEN", way: "a card" } as const;

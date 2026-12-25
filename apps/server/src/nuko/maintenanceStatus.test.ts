@@ -224,6 +224,32 @@ it.effect("delivers failed jobs per cycle/kind and still honors legacy markers",
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 
+it.effect("tells the chief once per commit which GitHub jobs failed on a published catch-up", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-github-checks-" });
+    yield* fs.writeFileString(path.join(queue, `sent-${night}`), "");
+    const texts: string[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
+      Effect.sync(() => {
+        texts.push(input.text);
+      });
+    const red = { kind: "github-checks", reason: "Check, Test Web 2" } as const;
+    const first = { ...red, commit: "a".repeat(40) };
+    const files = [
+      yield* writeFailure(queue, 1, first),
+      yield* writeFailure(queue, 2, first),
+      yield* writeFailure(queue, 3, { ...red, commit: "b".repeat(40) }),
+      yield* writeFailure(queue, 4, { kind: "update", night: "2026-11-30" }),
+    ];
+    yield* deliverMaintenanceFailures(queue, files, chief, send, new Map());
+    expect(texts).toHaveLength(3);
+    expect(texts[0]).toContain(`Failed: Check, Test Web 2. Commit ${"a".repeat(40)}.`);
+    expect(texts[1]).toContain(`failed on published catch-up ${"b".repeat(10)}.`);
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
 it.effect(
   "records a catch-up agent's failure on the night after a failed six-hour cycle, once",
   () =>

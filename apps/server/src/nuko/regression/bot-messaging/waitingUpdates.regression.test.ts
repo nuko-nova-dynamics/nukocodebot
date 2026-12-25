@@ -100,9 +100,9 @@ describe("watch updates that arrive while a Bot works", () => {
         );
       }),
       answers(bot, "Deployed."),
-      Story.turnStarts(bot, /3 updates arrived together/),
-      answers(bot, "Read."),
       Story.turnStarts(bot, /Then the menu/),
+      answers(bot, "Menu done."),
+      Story.turnStarts(bot, /3 updates arrived together/),
     ),
   );
 

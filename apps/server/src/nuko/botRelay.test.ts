@@ -6,12 +6,19 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorSteerBlockedByQuestionError } from "../orchestration-v2/Orchestrator.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoListBots, nukoSendToBot } from "./botMessage.ts";
 import {
+  BOT_RELAY_DRAIN_POLL_INITIAL_MS,
+  BOT_RELAY_DRAIN_POLL_MAX_MS,
+  BOT_RELAY_DRAIN_REFRESH_MS,
+  BOT_RELAY_ROSTER_CACHE_TTL_MS,
+  BOT_RELAY_TTL_MS,
+  BOT_RELAY_WATCH_GRACE_MS,
   deliverRelayedBotMessage,
   makeBotRelaySyncer,
   nukoPeerBotRelayAction,
@@ -994,5 +1001,329 @@ describe("one-way peer Bot relay", () => {
         assert.strictEqual(notices.length, 1);
         assert.isTrue(notices[0]!.includes("not authorized"));
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "delivers active-worker messages with zero delay while deduplicating drain writes and roster shell reads over 5 minutes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-25T00:00:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const botIds = Array.from({ length: 6 }, (_, index) =>
+          index === 0 ? nicoId : ThreadId.make(`bot-home-${index}`),
+        );
+        const botShells = new Map(
+          botIds.map((id, index) => [
+            id,
+            {
+              ...liveThreadShell(id),
+              title: index === 0 ? "Nico" : `Bot ${index}`,
+              runtimeMode: "full-access" as const,
+              botConfig: { enabled: true as const, muteChildren: true },
+            },
+          ]),
+        );
+
+        let shellReads = 0;
+        let peerRpcCalls = 0;
+        const deliveredAtTicks: Array<{ readonly tick: number; readonly text: string }> = [];
+        let currentTick = 0;
+
+        const syncer = makeBotRelaySyncer({
+          homeEnvironmentId: home,
+          sql,
+          forwarding: {
+            call: (_scope, _tool, _envId, params) => {
+              peerRpcCalls++;
+              return runPeerRelay(params as never) as never;
+            },
+          },
+          bots: {
+            isBot: (id) => Effect.succeed(botShells.has(id)),
+            otherBots: () =>
+              Effect.succeed(
+                botIds.map((threadId, index) => ({
+                  threadId,
+                  name: index === 0 ? "Nico" : `Bot ${index}`,
+                })),
+              ),
+          },
+          threads: {
+            getThreadShell: (id) =>
+              Effect.sync(() => {
+                shellReads++;
+                return botShells.get(id) ?? null;
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
+            sendToThread: (command) =>
+              Effect.sync(() => {
+                deliveredAtTicks.push({ tick: currentTick, text: command.text });
+                return {
+                  run: { id: RunId.make(`run-${currentTick}`), status: "running" },
+                  delivery: "started",
+                } as never;
+              }),
+          },
+        });
+
+        const initialByEnv = yield* syncer.recordWatched([[buildBox, workerId]]);
+        const initialRoster = yield* syncer.loadRoster();
+        yield* syncer.syncPeer(
+          { environmentId: buildBox, label: "build-box", access: "full-access" },
+          initialByEnv.get(buildBox)!,
+          initialRoster,
+        );
+
+        yield* sql`CREATE TABLE _write_counts (table_name TEXT NOT NULL)`;
+        yield* sql`
+          CREATE TRIGGER _count_drain_ins AFTER INSERT ON nuko_bot_relay_drain
+          BEGIN INSERT INTO _write_counts VALUES ('drain'); END
+        `;
+        yield* sql`
+          CREATE TRIGGER _count_drain_upd AFTER UPDATE ON nuko_bot_relay_drain
+          BEGIN INSERT INTO _write_counts VALUES ('drain'); END
+        `;
+        yield* sql`
+          CREATE TRIGGER _count_drain_del AFTER DELETE ON nuko_bot_relay_drain
+          BEGIN INSERT INTO _write_counts VALUES ('drain'); END
+        `;
+        yield* sql`
+          CREATE TRIGGER _count_roster_ins AFTER INSERT ON nuko_peer_bot_roster
+          BEGIN INSERT INTO _write_counts VALUES ('peer_roster'); END
+        `;
+
+        const sendTicks = new Set([7, 23, 41]);
+        shellReads = 0;
+        peerRpcCalls = 0;
+        for (let tick = 1; tick <= 60; tick++) {
+          currentTick = tick;
+          yield* TestClock.adjust("5 seconds");
+          if (sendTicks.has(tick)) {
+            yield* provideBuildBox(
+              nukoSendToBot({
+                bot: "Nico",
+                message: `Active update at tick ${tick}`,
+                mode: "steer",
+              }),
+            );
+          }
+          const byEnv = yield* syncer.recordWatched([[buildBox, workerId]]);
+          const roster = yield* syncer.loadRoster();
+          yield* syncer.syncPeer(
+            { environmentId: buildBox, label: "build-box", access: "full-access" },
+            byEnv.get(buildBox)!,
+            roster,
+          );
+        }
+
+        assert.deepStrictEqual(
+          deliveredAtTicks.map((item) => item.tick),
+          [7, 23, 41],
+        );
+        assert.strictEqual(peerRpcCalls, 63);
+        assert.isAtMost(shellReads, 36);
+        assert.strictEqual(BOT_RELAY_ROSTER_CACHE_TTL_MS, 60_000);
+        assert.strictEqual(BOT_RELAY_DRAIN_REFRESH_MS, 30_000);
+
+        const drainWrites = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM _write_counts WHERE table_name = 'drain'
+        `;
+        const peerRosterWrites = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM _write_counts WHERE table_name = 'peer_roster'
+        `;
+        assert.strictEqual(drainWrites[0]?.count, 10);
+        assert.strictEqual(peerRosterWrites[0]?.count, 0);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "backs off draining-only and unreachable peers below BOT_RELAY_TTL_MS, propagates roster changes immediately, and wakes on new launch",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-25T01:00:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        assert.isBelow(BOT_RELAY_DRAIN_POLL_MAX_MS, BOT_RELAY_TTL_MS);
+        assert.strictEqual(BOT_RELAY_WATCH_GRACE_MS, 60_000);
+        assert.strictEqual(BOT_RELAY_DRAIN_POLL_INITIAL_MS, 30_000);
+
+        let nicoMode: "auto" | "full-access" = "auto";
+        let peerOnline = true;
+        let peerCalls = 0;
+        const delivered: Array<string> = [];
+
+        const syncer = makeBotRelaySyncer({
+          homeEnvironmentId: home,
+          sql,
+          forwarding: {
+            call: (_scope, _tool, _envId, params) =>
+              Effect.suspend(() => {
+                peerCalls++;
+                if (!peerOnline) {
+                  return Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "Peer asleep",
+                    }),
+                  );
+                }
+                return runPeerRelay(params as never) as never;
+              }),
+          },
+          bots: {
+            isBot: (id) => Effect.succeed(id === nicoId),
+            otherBots: () => Effect.succeed([{ threadId: nicoId, name: "Nico" }]),
+          },
+          threads: {
+            getThreadShell: (id) =>
+              Effect.succeed(
+                id === nicoId
+                  ? {
+                      ...liveThreadShell(nicoId),
+                      title: "Nico",
+                      runtimeMode: nicoMode,
+                      botConfig: { enabled: true as const, muteChildren: true },
+                    }
+                  : null,
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
+            sendToThread: (command) =>
+              Effect.sync(() => {
+                delivered.push(command.text);
+                return {
+                  run: { id: RunId.make("run-drain"), status: "running" },
+                  delivery: "started",
+                } as never;
+              }),
+          },
+        });
+
+        const peerCtx = {
+          environmentId: buildBox,
+          label: "build-box",
+          access: "full-access" as const,
+        };
+        const tickOnce = (active: ReadonlyArray<readonly [EnvironmentId, ThreadId]>) =>
+          Effect.gen(function* () {
+            const byEnv = yield* syncer.recordWatched(active);
+            const roster = yield* syncer.loadRoster();
+            const senders = byEnv.get(buildBox);
+            if (senders !== undefined) {
+              yield* syncer.syncPeer(peerCtx, senders, roster);
+            }
+            return byEnv;
+          });
+
+        yield* tickOnce([[buildBox, workerId]]);
+        peerCalls = 0;
+        yield* TestClock.adjust("5 seconds");
+        yield* tickOnce([]);
+        assert.strictEqual(peerCalls, 1);
+
+        yield* TestClock.adjust("5 seconds");
+        yield* tickOnce([]);
+        assert.strictEqual(peerCalls, 1);
+
+        nicoMode = "full-access";
+        syncer.invalidateRoster();
+        yield* TestClock.adjust("5 seconds");
+        yield* tickOnce([]);
+        assert.strictEqual(peerCalls, 2);
+        const rosterRow = yield* sql<{ readonly bot_runtime_mode: string }>`
+          SELECT bot_runtime_mode FROM nuko_peer_bot_roster WHERE bot_thread_id = ${nicoId}
+        `;
+        assert.strictEqual(rosterRow[0]?.bot_runtime_mode, "full-access");
+
+        for (let i = 0; i < 20; i++) {
+          yield* TestClock.adjust("5 seconds");
+          yield* tickOnce([]);
+        }
+        assert.strictEqual(peerCalls, 4);
+        assert.strictEqual((yield* syncer.recordWatched([])).size, 0);
+
+        const secondWorker = ThreadId.make("build-box-worker-2");
+        yield* syncer.recordWatched([[buildBox, workerId]]);
+        yield* TestClock.adjust("5 seconds");
+        peerOnline = false;
+        peerCalls = 0;
+        for (let i = 0; i < 60; i++) {
+          yield* TestClock.adjust("5 seconds");
+          yield* tickOnce([]);
+        }
+        assert.isAtMost(peerCalls, 5);
+
+        peerOnline = true;
+        yield* syncer.noteWatched(buildBox, secondWorker);
+        const byEnvAfterNote = yield* syncer.recordWatched([
+          [buildBox, workerId],
+          [buildBox, secondWorker],
+        ]);
+        assert.isTrue(byEnvAfterNote.get(buildBox)?.has(workerId));
+        assert.isTrue(byEnvAfterNote.get(buildBox)?.has(secondWorker));
+        const beforeWakeCalls = peerCalls;
+        yield* syncer.syncPeer(peerCtx, byEnvAfterNote.get(buildBox)!);
+        assert.strictEqual(peerCalls, beforeWakeCalls + 1);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "skips caching incomplete roster reads on transient shell errors and discards stale in-flight fills",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-25T03:00:00.000Z"));
+        let failNico = true;
+        let invalidateInFlight = false;
+        let nicoMode: "auto" | "full-access" = "auto";
+        const syncer = makeBotRelaySyncer({
+          homeEnvironmentId: home,
+          forwarding: {
+            call: () => Effect.succeed({ pending: [] }) as never,
+          },
+          bots: {
+            isBot: (id) => Effect.succeed(id === nicoId),
+            otherBots: () => Effect.succeed([{ threadId: nicoId, name: "Nico" }]),
+          },
+          threads: {
+            getThreadShell: (id) =>
+              Effect.suspend(() => {
+                if (id !== nicoId) return Effect.succeed(null);
+                if (failNico) return Effect.fail(new Error("transient sqlite busy") as never);
+                const mode = nicoMode;
+                if (invalidateInFlight) {
+                  invalidateInFlight = false;
+                  nicoMode = "full-access";
+                  syncer.invalidateRoster();
+                }
+                return Effect.succeed({
+                  ...liveThreadShell(nicoId),
+                  title: "Nico",
+                  runtimeMode: mode,
+                  botConfig: { enabled: true as const, muteChildren: true },
+                });
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [], messages: [], turnItems: [] } as never),
+            sendToThread: () => Effect.die("unused"),
+          },
+        });
+
+        const failedRead = yield* syncer.loadRoster();
+        assert.deepStrictEqual(failedRead, []);
+
+        failNico = false;
+        yield* TestClock.adjust("5 seconds");
+        const recovered = yield* syncer.loadRoster();
+        assert.strictEqual(recovered.length, 1);
+        assert.strictEqual(recovered[0]?.runtimeMode, "auto");
+
+        syncer.invalidateRoster();
+        invalidateInFlight = true;
+        const staleInFlight = yield* syncer.loadRoster();
+        assert.strictEqual(staleInFlight[0]?.runtimeMode, "auto");
+
+        const freshAfterInvalidation = yield* syncer.loadRoster();
+        assert.strictEqual(freshAfterInvalidation[0]?.runtimeMode, "full-access");
+      }),
   );
 });

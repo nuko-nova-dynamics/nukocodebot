@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 import { git, installWindowsNode, job, json } from "./maintenance.ts";
 
 const posix = { skip: NodePath.sep === "\\" };
@@ -28,6 +29,10 @@ function zoneWhereItIs(hour) {
   const offset = behind > 12 ? behind - 24 : behind;
   return `Etc/GMT${offset < 0 ? "" : "+"}${offset < -14 ? offset + 24 : offset}`;
 }
+const clockAt = (hour) => ({
+  TZ: zoneWhereItIs(hour),
+  CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
+});
 const fakeFnm = (online, calls) => `#!/bin/bash
 echo "$*" >> '${calls}'
 echo "Installing Node v$4 (x64)"
@@ -120,10 +125,40 @@ export async function verifyOnMac({ step }) {
   step("Verify on instabox boxes");
   FS.appendFileSync(${JSON.stringify(at("checks.log"))}, "ran\\n");
   if (FS.existsSync(${JSON.stringify(at("checks-take-an-hour"))})) passAnHour();
+  while (FS.existsSync(${JSON.stringify(at("checks-wait"))})) await new Promise((done) => setTimeout(done, 50));
+  if (FS.existsSync(${JSON.stringify(at("checks-edit"))})) FS.writeFileSync(FS.readFileSync(${JSON.stringify(at("checks-edit"))}, "utf8") + "/late.txt", "late");
   if (FS.existsSync(${JSON.stringify(at("checks-away"))})) return undefined;
   if (FS.existsSync(${JSON.stringify(checksFail)})) throw new Error(FS.readFileSync(${JSON.stringify(checksFail)}, "utf8"));
   return { passed: true };
 }
+`,
+  );
+  write(
+    at("github.mjs"),
+    `import * as FS from "node:fs";
+import { git, run } from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(import.meta.dirname, "maintenance.ts")).href)};
+export { selectTests } from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(import.meta.dirname, "github-verify.ts")).href)};
+const log = (line) => FS.appendFileSync(${JSON.stringify(at("github.log"))}, line + "\\n");
+const answer = () => FS.existsSync(${JSON.stringify(at("github-says"))}) ? FS.readFileSync(${JSON.stringify(at("github-says"))}, "utf8") : "away";
+let number = 0;
+export function startOnGitHub({ cwd, commit }) {
+  if (answer() === "away") throw new Error("gh is not signed in");
+  const ref = "refs/nuko-catch-up/night/" + commit;
+  git(cwd, "push", "-q", "origin", commit + ":" + ref);
+  log("start " + commit);
+  number += 1;
+  return { id: number, url: "https://github.example/runs/" + commit.slice(0, 7), commit, tree: git(cwd, "rev-parse", "HEAD^{tree}"), ref, startedAt: new Date().toISOString() };
+}
+export const readOnGitHub = () => ({ state: answer(), detail: "GitHub says " + answer() });
+export function stopOnGitHub(cwd, asked) {
+  log("stop " + asked.commit);
+  return run(cwd, "git", ["push", "-q", "origin", ":" + asked.ref]).status === 0;
+}
+export const waitOnGitHub = async () => {
+  log("wait");
+  while (FS.existsSync(${JSON.stringify(at("github-wait"))})) await new Promise((done) => setTimeout(done, 50));
+  return readOnGitHub();
+};
 `,
   );
   write(
@@ -137,16 +172,19 @@ globalThis.Date = class extends RealDate {
   constructor(...args) { if (args.length > 0) super(...args); else super(now()); }
   static now() { return now(); }
 };
-const only = "sandbox === undefined ? await verifyOnMac(remoteOptions) : undefined";
+const only = "sandbox === undefined ? await verifyOnMac(macOptions) : undefined";
 registerHooks({
   resolve: (name, context, next) => name === "./mac-verify.ts" && context.parentURL?.endsWith("/catch-up.ts")
-    ? { url: ${JSON.stringify(`file://${at("checks.mjs")}`)}, shortCircuit: true } : next(name, context),
+    ? { url: ${JSON.stringify(`file://${at("checks.mjs")}`)}, shortCircuit: true }
+    : name === "./github-verify.ts" && context.parentURL?.endsWith("/catch-up.ts")
+      ? { url: ${JSON.stringify(`file://${at("github.mjs")}`)}, shortCircuit: true }
+      : next(name, context),
   load(url, context, next) {
     const loaded = next(url, context);
     if (!url.endsWith("/catch-up.ts")) return loaded;
     const source = String(loaded.source);
     if (!source.includes(only)) throw new Error("catch-up.ts no longer has the line this test replaces.");
-    return { ...loaded, source: source.replace(only, "await verifyOnMac(remoteOptions)") };
+    return { ...loaded, source: source.replace(only, "await verifyOnMac(macOptions)") };
   },
 });
 `,
@@ -164,8 +202,7 @@ registerHooks({
   const env = {
     ...process.env,
     HOME: at("home"),
-    TZ: zoneWhereItIs(hour),
-    CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
+    ...clockAt(hour),
     PATH: `${at("bin")}:${process.env.PATH}`,
     VITE_PLUS_BIN_DIR: at("bin"),
     NUKO_NODE: process.execPath,
@@ -187,8 +224,8 @@ registerHooks({
     const logPath = stdout.split("\n").findLast((line) => line.endsWith(".log"));
     return { status, stdout, stderr, log: logPath ? NodeFS.readFileSync(logPath, "utf8") : "" };
   };
-  const timer = () =>
-    start("bash", [NodePath.join(import.meta.dirname, "nightly.sh"), "--scheduled"]);
+  const timer = (extraEnv) =>
+    start("bash", [NodePath.join(import.meta.dirname, "nightly.sh"), "--scheduled"], extraEnv);
   const byHand = () => start("bash", [NodePath.join(import.meta.dirname, "nightly.sh")]);
   const agent = (thread, phase, ...args) =>
     start(process.execPath, [NodePath.join(import.meta.dirname, "catch-up.ts"), phase, ...args], {
@@ -240,8 +277,37 @@ registerHooks({
     checksFail,
     vpFails,
     refuseAgents: () => server.close(),
+    onlyGitHub: (says) => {
+      write(at("checks-away"), "");
+      write(at("github-says"), says);
+    },
+    githubCalls: () =>
+      NodeFS.existsSync(at("github.log"))
+        ? NodeFS.readFileSync(at("github.log"), "utf8").trim().split("\n")
+        : [],
+    refsForGitHub: () => git(at("origin.git"), "for-each-ref", "refs/nuko-catch-up"),
+    record: () =>
+      JSON.parse(git(at("origin.git"), "show", "-s", "--format=%B", "nuko-catch-up-accepted")),
+    moveMain: (message = "newer main") => {
+      const parent = git(at("origin.git"), "rev-parse", "refs/heads/main");
+      const tip = git(work, "commit-tree", `${mainTip}^{tree}`, "-p", parent, "-m", message);
+      git(work, "push", at("origin.git"), `${tip}:refs/heads/main`);
+      return tip;
+    },
+    tries: () => json(NodePath.join(folder, "tries.json")).tries,
+    isLocked: () => {
+      using lock = new NodeSqlite.DatabaseSync(at("maintenance.sqlite"), { timeout: 0 });
+      try {
+        lock.exec("BEGIN EXCLUSIVE");
+        return false;
+      } catch {
+        return true;
+      }
+    },
     started: () => started,
     fnmCalls: () => NodeFS.readFileSync(fnmCalls, "utf8").trim().split("\n").filter(Boolean),
+    moveClockTo: (at) => Object.assign(env, clockAt(at)),
+    mainNow: () => git(at("origin.git"), "rev-parse", "refs/heads/main"),
     published: () => git(at("origin.git"), "rev-parse", "refs/heads/main") !== mainTip,
     shared: () => git(at("origin.git"), "show", "main:shared.txt"),
     lockfile: () => git(at("origin.git"), "show", "main:pnpm-lock.yaml"),
@@ -295,7 +361,15 @@ NodeTest.test(
     write(box.online, "");
     const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
     updater.exec("BEGIN EXCLUSIVE");
-    setTimeout(() => updater.close(), 2_000);
+    const isWaiting = (name) =>
+      name.endsWith(".log") &&
+      NodeFS.readFileSync(NodePath.join(box.folder, name), "utf8").includes("Waiting for another");
+    const release = setInterval(() => {
+      if (!NodeFS.readdirSync(box.folder).some(isWaiting)) return;
+      clearInterval(release);
+      updater.close();
+    }, 50);
+    t.after(() => clearInterval(release));
     const resumed = await box.timer();
     NodeAssert.match(resumed.log, /Waiting for another maintenance job to finish/);
     NodeAssert.match(resumed.log, /Applied what builder regenerated/);
@@ -484,7 +558,10 @@ NodeTest.test(
   posix,
   async (t) => {
     for (const [stop, needs] of [
-      [(box) => write(box.at("checks-away"), ""), /No Mac or instabox box could run the checks/],
+      [
+        (box) => write(box.at("checks-away"), ""),
+        /No Mac, instabox box or GitHub could run the checks/,
+      ],
       [(box) => box.refuseAgents(), /agent could not start: /],
     ]) {
       const box = await night(t, 6);
@@ -498,6 +575,366 @@ NodeTest.test(
       NodeAssert.match(reason, needs);
       NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
     }
+  },
+);
+
+async function nightForGitHub(t, says, hour) {
+  const box = await night(t, hour);
+  await box.firstAgentStops();
+  write(box.online, "");
+  box.onlyGitHub(says);
+  return box;
+}
+
+NodeTest.test(
+  "with no Mac and no box, GitHub tests the merge, and the record says so",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting");
+    const handed = await box.timer();
+    NodeAssert.match(handed.log, /^skipped: GitHub tests this merge now/m);
+    NodeAssert.equal(box.isLocked(), false);
+    NodeAssert.notEqual(box.refsForGitHub(), "");
+    const tries = box.tries();
+    for (let run = 0; run < 7; run += 1) await box.timer();
+    NodeAssert.equal(box.tries(), tries);
+    NodeAssert.equal(box.githubCalls().length, 1);
+    NodeAssert.equal(box.published(), false);
+
+    box.onlyGitHub("passed");
+    await box.timer();
+    NodeAssert.equal(box.refsForGitHub(), "");
+    NodeAssert.equal(box.started(), 2);
+    await approveReview(box, "agent-2");
+    const published = await box.agent("agent-2", "publish");
+    NodeAssert.equal(published.status, 0, published.stderr);
+    NodeAssert.equal(box.shared(), "nuko and upstream");
+    const { commit, tested } = box.record();
+    NodeAssert.deepEqual(tested, {
+      on: "GitHub",
+      run: `https://github.example/runs/${commit.slice(0, 7)}`,
+    });
+  },
+);
+
+NodeTest.test(
+  "a check that fails on GitHub goes to an agent, and its ref is gone",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting");
+    await box.timer();
+    box.onlyGitHub("failed");
+    const failed = await box.timer();
+    NodeAssert.match(failed.log, /Read GitHub's result: GitHub says failed/);
+    NodeAssert.equal(box.started(), 2);
+    NodeAssert.equal(box.refsForGitHub(), "");
+    NodeAssert.equal(box.published(), false);
+    const prepared = await box.agent("agent-2", "prepare");
+    NodeAssert.match(prepared.stdout, /"failedOnGitHub":"GitHub says failed"/);
+  },
+);
+
+NodeTest.test(
+  "an undecided GitHub run read at 7:00 AM ends the night with a notice",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("undecided");
+    box.moveClockTo(7);
+    await box.timer();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+async function lateAgent(t, says, hour) {
+  const box = await night(t, hour);
+  write(box.online, "");
+  box.onlyGitHub(says);
+  await box.timer();
+  await box.agent("agent-1", "prepare");
+  const { cwd } = json(NodePath.join(box.folder, "prepared.json"));
+  write(NodePath.join(cwd, "shared.txt"), "nuko and upstream\n");
+  git(cwd, "add", "shared.txt");
+  return { box, verified: await box.agent("agent-1", "verify") };
+}
+
+NodeTest.test(
+  "an agent that no place can help after the last timer run ends the night with a notice",
+  posix,
+  async (t) => {
+    const { box } = await lateAgent(t, "undecided", 7);
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a merge that changed while GitHub tested it counts as a new try, and ends the last one loudly",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    const tries = box.tries();
+    const { cwd } = json(NodePath.join(box.folder, "prepared.json"));
+    write(NodePath.join(cwd, "late.txt"), "late");
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    await box.timer();
+    NodeAssert.equal(box.tries(), tries + 1);
+    const { status, gaveUp } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+    NodeAssert.equal(box.published(), false);
+  },
+);
+
+NodeTest.test(
+  "asking the Mac and the boxes past 5:00 AM keeps the merge from GitHub",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    write(box.at("checks-take-an-hour"), "");
+    const refused = await box.timer();
+    NodeAssert.match(refused.log, /GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.deepEqual(box.githubCalls(), []);
+  },
+);
+
+NodeTest.test(
+  "a GitHub result that the 7:00 AM run cannot reach behind the lock ends the night with a notice",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
+    updater.exec("BEGIN EXCLUSIVE");
+    await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    updater.close();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /GitHub: the last run could not read .*Another maintenance job/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+
+    await box.byHand();
+    NodeAssert.ok(box.githubCalls().includes("wait"));
+    NodeAssert.equal(json(NodePath.join(box.folder, "prepared.json")).verdict.passed, true);
+  },
+);
+
+NodeTest.test(
+  "a night no place could decide ends with a notice when the 7:00 AM run finds the lock taken",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("undecided");
+    box.moveClockTo(6);
+    const undecided = await box.timer();
+    NodeAssert.match(undecided.log, /^skipped: No Mac, instabox box or GitHub could run/m);
+    write(box.at("bin/ssh"), "#!/bin/bash\nexit 255\n", 0o755);
+    const unbuilt = await box.timer();
+    NodeAssert.match(unbuilt.log, /^skipped: .*This host does not regenerate merges itself/m);
+    const lockedOut = async () => {
+      const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
+      updater.exec("BEGIN EXCLUSIVE");
+      await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+      updater.close();
+    };
+    await lockedOut();
+    NodeAssert.notEqual(box.last().gaveUp, true);
+
+    box.moveClockTo(7);
+    await lockedOut();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: .*could not try again: Another maintenance/);
+    await lockedOut();
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a start by hand that still checks the merge at 7:00 AM sends the notice itself",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("undecided");
+    write(box.at("checks-wait"), "");
+    write(box.at("checks-take-an-hour"), "");
+    const checks = () => NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
+    const before = checks();
+    box.moveClockTo(6);
+    const byHand = box.byHand();
+    while (checks() === before) await new Promise((done) => setTimeout(done, 50));
+    box.moveClockTo(7);
+    const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    NodeAssert.match(log, /^skipped: Another maintenance job/m);
+    NodeAssert.notEqual(box.last().gaveUp, true);
+    NodeAssert.equal(NodeFS.existsSync(box.at("maintenance-failures")), false);
+    NodeFS.rmSync(box.at("checks-wait"));
+    await byHand;
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a 7:00 AM run reports nothing while a start by hand waits for GitHub",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.moveClockTo(7);
+    write(box.at("github-wait"), "");
+    const byHand = box.byHand();
+    while (!box.githubCalls().includes("wait")) await new Promise((done) => setTimeout(done, 50));
+    const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    NodeAssert.match(log, /^skipped: Another maintenance job/m);
+    NodeAssert.notEqual(box.last().gaveUp, true);
+    NodeAssert.equal(NodeFS.existsSync(box.at("maintenance-failures")), false);
+    box.onlyGitHub("passed");
+    NodeFS.rmSync(box.at("github-wait"));
+    await byHand;
+    NodeAssert.equal(json(NodePath.join(box.folder, "prepared.json")).verdict.passed, true);
+  },
+);
+
+NodeTest.test("a sixth try that ends undecided on GitHub starts no seventh", posix, async (t) => {
+  const box = await nightForGitHub(t, "waiting");
+  await box.timer();
+  const triesFile = NodePath.join(box.folder, "tries.json");
+  write(triesFile, JSON.stringify({ ...json(triesFile), tries: 6 }));
+  box.onlyGitHub("undecided");
+  const asked = NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
+  await box.timer();
+  NodeAssert.equal(NodeFS.readFileSync(box.at("checks.log"), "utf8").length, asked);
+  NodeAssert.equal(box.tries(), 6);
+  NodeAssert.equal(box.last().gaveUp, true);
+  NodeAssert.match(box.last().reason, /^Stopped after 6 tries tonight.*GitHub says undecided/);
+});
+
+NodeTest.test(
+  "a green merge that main overtook at 7:00 AM, with no place left, ends with a notice",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("passed");
+    await box.timer();
+    await approveReview(box, "agent-2");
+    box.moveMain();
+    box.onlyGitHub("waiting");
+    await box.agent("agent-2", "publish");
+    box.moveMain("again");
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    await box.timer();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.equal(box.shared(), "nuko");
+  },
+);
+
+NodeTest.test(
+  "an agent whose verify starts too late for the timer waits for GitHub itself",
+  posix,
+  async (t) => {
+    const { box, verified } = await lateAgent(t, "passed", 6);
+    NodeAssert.match(verified.stdout, /Verified tree/);
+    NodeAssert.equal(box.refsForGitHub(), "");
+    const { verdict } = json(NodePath.join(box.folder, "prepared.json"));
+    NodeAssert.equal(verdict.passed, true);
+    NodeAssert.equal(verdict.tested.on, "GitHub");
+  },
+);
+
+NodeTest.test(
+  "a merge that changes while the places are asked is not handed to GitHub",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "passed");
+    write(box.at("checks-edit"), json(NodePath.join(box.folder, "prepared.json")).cwd);
+    const changed = await box.timer();
+    NodeAssert.match(changed.log, /The worktree changed during verification/);
+    NodeAssert.deepEqual(box.githubCalls(), []);
+    NodeAssert.equal(box.published(), false);
+  },
+);
+
+NodeTest.test(
+  "two GitHub runs without a decision end the night loudly, with a reason for each place",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "undecided");
+    let runs = 0;
+    while (!box.last().gaveUp) {
+      runs += 1;
+      NodeAssert.ok(runs <= 10, "The timer never stopped.");
+      await box.timer();
+    }
+    NodeAssert.equal(box.githubCalls().filter((line) => line.startsWith("start")).length, 2);
+    NodeAssert.equal(box.refsForGitHub(), "");
+    NodeAssert.match(
+      box.last().reason,
+      /No Mac, instabox box or GitHub could run the checks.*Mac: .*Boxes: .*GitHub: 2 runs tonight ended without a decision/,
+    );
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+    NodeAssert.equal(box.published(), false);
+  },
+);
+
+NodeTest.test(
+  "GitHub gets no merge after 5:00 AM, and one still running at 7:00 AM ends the night loudly",
+  posix,
+  async (t) => {
+    const late = await nightForGitHub(t, "waiting", 5);
+    const refused = await late.timer();
+    NodeAssert.match(refused.log, /GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.deepEqual(late.githubCalls(), []);
+
+    const slow = await nightForGitHub(t, "waiting", 4);
+    await slow.timer();
+    NodeAssert.equal(slow.githubCalls().length, 1);
+    slow.moveClockTo(7);
+    await slow.timer();
+    NodeAssert.equal(slow.last().gaveUp, true);
+    NodeAssert.match(slow.last().reason, /Mac: .*Boxes: .*GitHub: no result by 7:00 AM/);
+    NodeAssert.equal(slow.refsForGitHub(), "");
+    NodeAssert.equal(NodeFS.readdirSync(slow.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a main that moved while GitHub tested is merged in and tested again before anything is published",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting");
+    await box.timer();
+    box.onlyGitHub("passed");
+    await box.timer();
+    await approveReview(box, "agent-2");
+    const newer = box.moveMain();
+    box.onlyGitHub("waiting");
+    const handed = await box.agent("agent-2", "publish");
+    NodeAssert.match(handed.stderr, /GitHub tests this merge now/);
+    NodeAssert.equal(box.githubCalls().filter((line) => line.startsWith("start")).length, 2);
+    NodeAssert.equal(box.mainNow(), newer);
+    box.onlyGitHub("passed");
+    await box.timer();
+    NodeAssert.notEqual(box.mainNow(), newer);
+    NodeAssert.equal(box.shared(), "nuko and upstream");
   },
 );
 

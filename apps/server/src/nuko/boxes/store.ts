@@ -81,6 +81,11 @@ export const boxStore = Effect.gen(function* () {
     yield* sql`ALTER TABLE nuko_boxes ADD COLUMN parent_environment_id TEXT`;
   if (!columns.has("switch_size"))
     yield* sql`ALTER TABLE nuko_boxes ADD COLUMN switch_size INTEGER`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_boxes_environment ON nuko_boxes (environment_id, created_at DESC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_boxes_thread ON nuko_boxes (thread_id)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_boxes_parent_thread ON nuko_boxes (parent_thread_id, state)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_boxes_state_created ON nuko_boxes (state, created_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_boxes_box_id ON nuko_boxes (box_id)`;
   initialized.add(sql);
   return sql;
 });
