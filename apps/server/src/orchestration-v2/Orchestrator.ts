@@ -2,6 +2,7 @@ import { hasKeptCommand, nukoStopKeptCommands } from "../nuko/keptCommands/regis
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
+import { nukoReaderEnded } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat"; // nuko:
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import {
@@ -713,6 +714,15 @@ export interface OrchestratorV2Shape {
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   /** nuko: starts the queue as the end of `failedRunId` does, once a Bot's backup left that turn. */
   readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
+  /** nuko: sends results again that the cut runs had read; true while a later run still reads one. */
+  readonly nukoResultAgain: (
+    threadId: ThreadId,
+    result: {
+      readonly parentRunId: RunId;
+      readonly taskIds: ReadonlyArray<NodeId>;
+      readonly inRunIds: ReadonlyArray<RunId>;
+    },
+  ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -5492,11 +5502,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return plan.parentRun?.id;
     }
+    // nuko: the turn that had read it ended without use, so this one is its reader now
+    const nukoReader = task.completionDelivery?.observedByRunId;
+    const nukoReadAgain =
+      task.completionDelivery?.state === "acknowledged" &&
+      nukoReader != null &&
+      resolution.observedByRunId !== null &&
+      (yield* nukoReaderEnded(nukoSql, nukoReader).pipe(mapDispatchError(command))) ===
+        "without use";
     // task_status and t3_thread_read use distinct command IDs, so two
     // valid observations can race after their read preflight. Re-emit the
     // existing task row so the second dispatch is a successful idempotent
     // no-op rather than "already acknowledged/disposed" or empty-events.
     if (
+      !nukoReadAgain && // nuko:
       task.completionDelivery?.state === resolution.state &&
       !task.completionDelivery.sharedRemoteResult
     ) {
@@ -5705,6 +5724,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // An interrupted or cancelled wake disposes only the results it carried. The cohort stays
       // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
       readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
+      readonly nukoIsBot?: boolean; // nuko: a Bot gets back what the stopped turn had read
     },
   ) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
@@ -5726,6 +5746,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? input.command.runId
         : undefined;
     const keptTaskIds = new Set<NodeId>();
+    // nuko: what a wake that had started already read counts as delivered, not as disposed
+    const nukoReadTaskIds = new Set<NodeId>(
+      input.nukoIsBot === true &&
+        input.cancelQueuedDelivery !== false &&
+        completionDeliveryRun(input.projection, cohort?.delivery)?.startedAt != null
+        ? cohort?.delivery?.taskIds
+        : [],
+    );
     if (
       cohort?.disposition === "open" &&
       (wakeTaskIds !== undefined || interruptedRunId === parentRun.id)
@@ -5767,6 +5795,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             input.parentRunId,
           );
           if (!transferred) continue;
+          nukoReadTaskIds.delete(task.id); // nuko: the sibling delivers it
           if (sibling.runId === input.parentRunId) keptTaskIds.add(sibling.id);
           break;
         }
@@ -5812,7 +5841,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...task,
           completionDelivery: {
-            state: "disposed",
+            // nuko: see nukoReadTaskIds
+            state:
+              nukoReadTaskIds.has(task.id) && task.completionDelivery?.state === "claimed"
+                ? "delivered"
+                : "disposed",
             observedByRunId: null,
           },
           updatedAt: input.now,
@@ -18501,6 +18534,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...input,
         projection: pending.reduce(applyToProjection, base),
         disposition: "stopped",
+        nukoIsBot: nukoIsBot(projection.thread), // nuko: see nukoReadTaskIds
       });
     },
   );
@@ -24332,6 +24366,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
       (effect, threadId) =>
         threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
+    ),
+    // nuko: like reopenUnreadDelegatedSteers, for results a turn had read before it was cut
+    nukoResultAgain: Effect.fn("OrchestratorV2.nukoResultAgain")(
+      function* (threadId, { parentRunId, taskIds, inRunIds }) {
+        const projection = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "subagents"],
+          { runIds: [parentRunId], subagentRunIds: [parentRunId] },
+        );
+        const parentRun = projection.runs.find((run) => run.id === parentRunId);
+        const cohort = parentRun?.delegatedCompletion;
+        if (parentRun === undefined || cohort === undefined || cohort.disposition === "disposed")
+          return false;
+        let stillRead = false;
+        const again = yield* Effect.filter(
+          projection.subagents,
+          Effect.fnUntraced(function* (task) {
+            if (task.origin !== "app_owned" || !taskIds.includes(task.id)) return false;
+            const { state, observedByRunId } = task.completionDelivery ?? {};
+            if (state === "delivered") return true;
+            if (state !== "acknowledged" || observedByRunId == null) return false;
+            if (inRunIds.includes(observedByRunId)) return true;
+            const reader = yield* nukoReaderEnded(nukoSql, observedByRunId);
+            if (reader === "not yet") stillRead = true;
+            return reader === "without use";
+          }),
+        );
+        if (again.length === 0) return stillRead;
+        yield* settleDelegatedCompletionTasks({
+          projection,
+          parentRun,
+          cohort: { ...cohort, disposition: "open" },
+          nextTaskStates: new Map(
+            again.map((task) => [task.id, { state: "pending" as const, observedByRunId: null }]),
+          ),
+          now: yield* DateTime.now,
+        });
+        return stillRead;
+      },
+      (effect, threadId) =>
+        threadDispatch
+          .withLock(threadId, effect)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
     ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(

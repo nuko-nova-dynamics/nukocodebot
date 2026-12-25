@@ -17,10 +17,11 @@ import type {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
+import { toldNothing } from "../wakeNews.ts";
 import { nukoContinues } from "./sharedTurn.ts";
 
 const LATER_RUNS = 100;
-const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
+export const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
 const WORKER_WAITS_AT_MOST = Duration.hours(24);
 const SECOND_LOOKS = { minimum: Duration.minutes(2), maximum: Duration.hours(1) };
 
@@ -66,6 +67,62 @@ export const nukoEndedUnfinished = (run: OrchestrationV2Run) => {
       (run.status === "cancelled" && !takenBackFromTheQueue))
   );
 };
+
+export const nukoCarriedOn = Effect.fn("Nuko.carriedOn")(function* (
+  sql: SqlClient.SqlClient,
+  runId: RunId,
+) {
+  const continued = yield* sql<{ readonly turn: number }>`
+    SELECT ${runId} IN (
+      json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(later.payload_json, '$.manualContinuationOfRunId')
+    ) IS 1 AS turn
+    FROM orchestration_v2_projection_runs AS run
+    JOIN orchestration_v2_projection_runs AS later
+      ON later.thread_id = run.thread_id AND later.ordinal > run.ordinal
+    WHERE run.run_id = ${runId} AND ${runId} IN (
+      json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(later.payload_json, '$.manualContinuationOfRunId'),
+      json_extract(later.payload_json, '$.backgroundContinuationOfRunId')
+    )
+  `;
+  if (continued.some(({ turn }) => turn === 1)) return "by a turn";
+  if (yield* nukoResumeIsDue(sql, runId)) return "soon";
+  return continued.length > 0 ? "by its work" : "by nothing";
+});
+
+export const nukoReaderEnded = Effect.fn("Nuko.readerEnded")(function* (
+  sql: SqlClient.SqlClient,
+  reader: RunId,
+) {
+  const turn = yield* sql<{ readonly runId: RunId; readonly how: string }>`
+    WITH RECURSIVE turn(run_id, thread_id, ordinal, status) AS (
+      SELECT run_id, thread_id, ordinal, status
+      FROM orchestration_v2_projection_runs WHERE run_id = ${reader}
+      UNION
+      SELECT later.run_id, later.thread_id, later.ordinal, later.status
+      FROM turn
+      JOIN orchestration_v2_projection_runs AS later
+        ON later.thread_id = turn.thread_id AND later.ordinal > turn.ordinal
+          AND turn.run_id IN (
+            json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+            json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+            json_extract(later.payload_json, '$.manualContinuationOfRunId')
+          )
+    )
+    SELECT run_id AS runId, CASE
+      WHEN status IN ('completed', 'rolled_back') THEN 'over'
+      WHEN status IN ${toldNothing(sql)} THEN 'failed'
+      ELSE 'live' END AS how
+    FROM turn ORDER BY ordinal DESC
+  `;
+  const last = turn[0];
+  if (last === undefined || turn.some(({ how }) => how === "over")) return "having read it";
+  if (last.how === "live" || (yield* nukoResumeIsDue(sql, last.runId))) return "not yet";
+  return "without use";
+});
 
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
