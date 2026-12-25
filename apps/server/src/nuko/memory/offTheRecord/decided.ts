@@ -1,6 +1,7 @@
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { botDecidesOffTheRecord } from "./switch.ts";
+import { wasLeftUndecided } from "./undecided.ts";
 
 type Fragment = ReturnType<SqlClient.SqlClient["literal"]>;
 
@@ -30,8 +31,8 @@ const aTurnCompleted = (message: string) => `EXISTS (
 
 const ownerMessageIsDecidedSql = (message: string) =>
   botDecidesOffTheRecord()
-    ? `(${message}.created_at < '${THE_BOT_DECIDES_SINCE}' OR ${message}.run_id IS NULL
-        OR ${aTurnCompleted(message)})`
+    ? `((${message}.created_at < '${THE_BOT_DECIDES_SINCE}' OR ${message}.run_id IS NULL
+        OR ${aTurnCompleted(message)}) AND NOT ${wasLeftUndecided(message)})`
     : "1 = 1";
 
 export const ownerMessageIsDecided = (sql: SqlClient.SqlClient, message: string): Fragment =>

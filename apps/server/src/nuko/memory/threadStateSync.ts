@@ -33,6 +33,7 @@ import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
 import { detectIncognitoDirective, isOffTheRecord } from "./controlRules.ts";
+import { messageIsDecided } from "./offTheRecord/decided.ts";
 import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
@@ -593,11 +594,19 @@ const mayBeOffTheRecordThere = (item: OrchestratorMcpThreadTimelineItem) =>
   item.senderThreadId === undefined &&
   item.nukoOffTheRecord !== false;
 
+interface LocalRunMessage {
+  readonly id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly decided: number;
+}
+
 const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
-  sql<{ readonly id: string; readonly role: string; readonly text: string }>`
+  sql<LocalRunMessage>`
     SELECT
       message_id AS id,
       role,
+      ${messageIsDecided(sql, "orchestration_v2_projection_messages")} AS decided,
       COALESCE(json_extract(payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages
     WHERE thread_id = ${threadId}
@@ -607,22 +616,8 @@ const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runI
       AND role IN ('user', 'assistant')
     ORDER BY created_at ASC, rowid ASC
   `.pipe(
-    Effect.map(
-      (
-        rows,
-      ): ReadonlyArray<{
-        readonly id: string;
-        readonly role: string;
-        readonly text: string;
-      }> | null => rows,
-    ),
-    Effect.orElseSucceed(
-      (): ReadonlyArray<{
-        readonly id: string;
-        readonly role: string;
-        readonly text: string;
-      }> | null => null,
-    ),
+    Effect.map((rows): ReadonlyArray<LocalRunMessage> | null => rows),
+    Effect.orElseSucceed((): ReadonlyArray<LocalRunMessage> | null => null),
   );
 
 /**
@@ -992,7 +987,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           userMessages: msgs
             .filter((m) => m.role === "user" && m.text.trim() !== "")
             .map((m) => m.text),
-          offTheRecord: msgs.some(({ id }) => isOffTheRecord(id)),
+          offTheRecord: msgs.some(({ id, decided }) => decided !== 1 || isOffTheRecord(id)),
           finalAssistantMessage: finalAssistant,
         });
       }

@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -9,6 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { steerTaken, type StoryServices } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { privateMessagesOf } from "../../constitution/mergeHold.ts";
 import { makePrivateThreads } from "../../dayReview/privateThreads.ts";
 import type { ForgetResult, MemoryEngine } from "../engines.ts";
 import {
@@ -138,6 +139,20 @@ const searchFinds = (query: string) =>
     const { hits } = yield* searchBotHistory(sql, { botThreadId: bot, query });
     return hits.length;
   });
+
+const mergeCheckReads = (text: string, itsWords = true) =>
+  does(
+    `the merge check ${itsWords ? "reads" : "does not read"} "${text}"`,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [row] = yield* sql<{ readonly id: string }>`
+        SELECT message_id AS id FROM orchestration_v2_projection_messages
+        WHERE json_extract(payload_json, '$.text') = ${text}
+      `;
+      const isPrivate = yield* privateMessagesOf(sql, bot);
+      assert.equal(isPrivate({ id: MessageId.make(row!.id), text }), !itsWords);
+    }),
+  );
 
 describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDecides) => {
   beforeEach(() => void (nukoCoreDecidesBotTurns = coreDecides));
@@ -491,6 +506,60 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         starts(TUNER),
         answers("Monday."),
         checks("and learns", () => assert.include(learned, `owner: ${TUNER}`)),
+      ),
+    );
+  });
+
+  describe("an order or a no of the owner in the merge check", () => {
+    const ORDER = "Merge the menu page when it is green.";
+    const NO = "Wait with the prices, please.";
+    const both = [mergeCheckReads(ORDER), mergeCheckReads(NO)];
+
+    it.effect("counts while its turn runs, and after a stop that no turn could decide about", () =>
+      story("order-undecided")(
+        ...createsBot,
+        starts(ORDER),
+        joins(NO),
+        both,
+        Story.when(Thread.interrupt(bot)),
+        ...Story.turnInterrupts(bot),
+        both,
+        Story.when(Thread.send(bot, TUNER, { freshContext: true })),
+        ...Story.turnStarts(bot),
+        both,
+        answers("Monday."),
+        both,
+        does(
+          "memory does not have them",
+          Effect.gen(function* () {
+            assert.deepEqual(learned, [`owner: ${TUNER}`, "bot: Monday."]);
+            assert.deepEqual(yield* nightReads, [TUNER]);
+          }),
+        ),
+      ),
+    );
+
+    it.effect("counts when the Bot never had the tool", () =>
+      story("order-without-the-tool")(
+        ...createsBot,
+        starts(ORDER),
+        checks("the session lists no tools", resetOffTheRecordOffersForTest),
+        answers("I will."),
+        mergeCheckReads(ORDER),
+        checks("memory does not have it", () => assert.deepEqual(learned, [])),
+      ),
+    );
+
+    it.effect("does not count once the Bot put it off the record", () =>
+      story("order-off-the-record")(
+        ...createsBot,
+        starts(ORDER),
+        joins(NO),
+        decides("message", ["Merge the menu page"]),
+        mergeCheckReads(ORDER, false),
+        mergeCheckReads(NO),
+        answers("Fine."),
+        mergeCheckReads(ORDER, false),
       ),
     );
   });

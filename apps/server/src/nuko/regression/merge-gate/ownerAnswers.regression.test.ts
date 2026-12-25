@@ -23,9 +23,9 @@ import {
   type Reading,
   withHoldStore,
 } from "./mergeHold.testkit.ts";
-import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+import { keepOffTheRecord, resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
 
-beforeEach(() => swapBotDecidesOffTheRecord(false));
+beforeEach(resetMemoryControlStoreForTest);
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -297,7 +297,8 @@ it.effect("d991b7afd64 a private turn is listed without its words", () =>
     const world = makeHoldWorld();
     yield* world.play(
       Effect.gen(function* () {
-        yield* world.says("owner", harbor, "turn-1", `Off the record. ${ORDER}`, pm(3));
+        const id = yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
+        yield* keepOffTheRecord({ threadId: harbor, id, sentAtMs: pm(3) });
         yield* world.messages(checkout, "Checkout totals", pm(3, 1));
         yield* world.says("owner", harbor, "turn-1", "And don't merge it.", pm(3, 2));
         const { ownerSaid } = yield* world.checkWith(checkout);
@@ -354,7 +355,8 @@ it.effect("d991b7afd64 a private steer hides the stored refusal of its turn", ()
     Effect.gen(function* () {
       yield* world.says("owner", harbor, "turn-3", REFUSAL, pm(4));
       yield* world.messages(checkout, "Checkout totals", pm(4, 1));
-      yield* world.says("owner", harbor, "turn-3", "Off the record, I am ill.", pm(4, 2));
+      const id = yield* world.says("owner", harbor, "turn-3", "I am ill.", pm(4, 2));
+      yield* keepOffTheRecord({ threadId: harbor, id, sentAtMs: pm(4, 2) });
       yield* wakes(world);
       const checked = yield* world.checkWith(checkout);
       assert.strictEqual(checked.grantStatus, "withheld");

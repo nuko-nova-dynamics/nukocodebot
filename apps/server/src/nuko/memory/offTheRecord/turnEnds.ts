@@ -7,17 +7,15 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { EffectOutboxV2Shape } from "../../../orchestration-v2/EffectOutbox.ts";
-import { keepOffTheRecord } from "../controlRules.ts";
 import { ENDED_EARLY } from "./decided.ts";
 import { learners } from "./learners.ts";
 import { couldDecideOffTheRecord } from "./offered.ts";
 import { messagesTheTurnSaw } from "./seen.ts";
 import { botDecidesOffTheRecord } from "./switch.ts";
+import { leaveUndecided } from "./undecided.ts";
 
 const decodeSaid = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ id: Schema.String, at: Schema.String, runId: Schema.String })),
-  ),
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, runId: Schema.String }))),
 );
 
 interface EndedTurn {
@@ -51,9 +49,7 @@ const turnsWithOwnersWords = (sql: SqlClient.SqlClient, runIds: ReadonlyArray<Ru
       SELECT run.run_id AS "runId", run.thread_id AS "threadId",
         json_extract(thread.payload_json, '$.botConfig') IS NOT NULL AS "isBot",
         (
-          SELECT json_group_array(json_object(
-            'id', m.message_id, 'at', m.created_at, 'runId', m.run_id
-          ))
+          SELECT json_group_array(json_object('id', m.message_id, 'runId', m.run_id))
           FROM orchestration_v2_projection_messages m
           WHERE m.run_id IN ${runsOfTheTurn(sql, sql.literal("run.run_id"))} AND m.role = 'user'
             AND json_extract(m.payload_json, '$.createdBy') = 'user'
@@ -80,8 +76,10 @@ const settleTurns = Effect.fnUntraced(function* (
       hadTheTool ? ofStoppedTurns.map(({ id }) => id) : [],
     );
     const undecided = hadTheTool ? ofStoppedTurns.filter(({ id }) => !seen.has(id)) : messages;
-    for (const { id, at } of undecided)
-      yield* keepOffTheRecord({ threadId, id, sentAtMs: Date.parse(at) }, sql);
+    yield* leaveUndecided(
+      sql,
+      undecided.map(({ id }) => id),
+    );
     if (undecided.length > 0)
       yield* Effect.logWarning("The Bot could not decide about these messages; they stay out.", {
         threadId,
