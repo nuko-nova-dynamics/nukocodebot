@@ -34,8 +34,8 @@ import {
 export const testWorkflow = "nuko-catch-up-test.yml";
 const refs = "refs/nuko-catch-up";
 const verdictName = "catch-up-verdict";
-const testParts = 14;
-const botParts = 2;
+const testParts = 12;
+const botParts = 4;
 const wholeParts = ["checks", "baseline", "build", "regression"] as const;
 const hoursUntilUndecided = 3;
 const sha = /^[0-9a-f]{40}$/;
