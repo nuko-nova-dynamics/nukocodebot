@@ -68,6 +68,7 @@ import {
   addMemoryControlRule,
   INCOGNITO_SESSION_MS,
   detectIncognitoDirective,
+  incognitoDirectiveWords,
   isClaimSuppressedByControlRules,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
@@ -75,6 +76,7 @@ import {
   loadActiveControlRulesReadOnly,
   readActiveControlRules,
 } from "./controlRules.ts";
+import type { NukoTellOffTheRecord } from "./offTheRecordLine.ts";
 import {
   detectExternalUntrustedSources,
   markTurnTaintedByExternal,
@@ -973,8 +975,15 @@ const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
   Effect.orElseSucceed(() => ""),
 );
 
-const excludeIncognitoTurn = (threadId: ThreadId, message: TurnMessage, nowMs: number) =>
-  Effect.all(
+const excludeIncognitoTurn = (
+  threadId: ThreadId,
+  message: TurnMessage,
+  nowMs: number,
+  tell: NukoTellOffTheRecord | undefined,
+) => {
+  const words = incognitoDirectiveWords(message.text);
+  const untilMs = nowMs + INCOGNITO_SESSION_MS;
+  return Effect.all(
     [
       addMemoryControlRule({
         botThreadId: threadId,
@@ -984,19 +993,25 @@ const excludeIncognitoTurn = (threadId: ThreadId, message: TurnMessage, nowMs: n
         reason: "Turn sent while incognito",
         createdAtMs: nowMs,
       }),
-      detectIncognitoDirective(message.text)
-        ? addMemoryControlRule({
+      words === undefined
+        ? Effect.void
+        : addMemoryControlRule({
             botThreadId: threadId,
             mode: "incognito",
             createdBy: "owner",
             reason: "Inline incognito directive on turn",
             createdAtMs: nowMs,
-            expiresAtMs: nowMs + INCOGNITO_SESSION_MS,
-          })
-        : Effect.void,
+            expiresAtMs: untilMs,
+          }),
     ],
     { discard: true },
-  ).pipe(Effect.ignore);
+  ).pipe(
+    Effect.andThen(
+      words === undefined || tell === undefined ? Effect.void : tell({ message, words, untilMs }),
+    ),
+    Effect.ignore,
+  );
+};
 
 export function makeTurnMemory(
   settings: MemorySettings,
@@ -1274,6 +1289,7 @@ export function makeTurnMemory(
     message: TurnMessage,
     history: History,
     skipTrivial: boolean,
+    tellOffTheRecord: NukoTellOffTheRecord | undefined,
   ) {
     if (
       !typedByOwner(message) ||
@@ -1284,7 +1300,7 @@ export function makeTurnMemory(
     }
     const nowMs = yield* Clock.currentTimeMillis;
     if (isIncognitoActiveForTurn(threadId, message.text, nowMs)) {
-      yield* excludeIncognitoTurn(threadId, message, nowMs);
+      yield* excludeIncognitoTurn(threadId, message, nowMs, tellOffTheRecord);
       return;
     }
     if (observers.length === 0) return;
@@ -1336,6 +1352,7 @@ export function makeTurnMemory(
       readonly onFullPrompt?:
         | ((fullPrompt: string, commitFull: (overrideKey?: string) => Effect.Effect<void>) => void)
         | undefined;
+      readonly tellOffTheRecord?: NukoTellOffTheRecord | undefined;
     },
   ) {
     if (isServerPreCompactionFlushMessage(message)) {
@@ -1359,7 +1376,7 @@ export function makeTurnMemory(
       (Option.isSome(rsiOpt) ? yield* rsiOpt.value.getActiveMemoryPolicy(threadId) : undefined);
     const skipTrivial = activePolicy?.skipTrivialQueries ?? true;
 
-    yield* observe(threadId, message, history, skipTrivial);
+    yield* observe(threadId, message, history, skipTrivial, session?.tellOffTheRecord);
 
     const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
     const knowledgeSql = session?.sql ?? options.sql ?? Option.getOrUndefined(sqlOpt);
@@ -2085,6 +2102,7 @@ export function makeSteerObserver(
     },
     threadId: ThreadId,
     message: TurnMessage,
+    tellOffTheRecord?: NukoTellOffTheRecord,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     for (const sourceLabel of detectExternalUntrustedSources(message.text)) {
@@ -2092,7 +2110,7 @@ export function makeSteerObserver(
     }
     if (!typedByOwner(message)) return;
     if (isIncognitoActiveForTurn(threadId, message.text, nowMs)) {
-      yield* excludeIncognitoTurn(threadId, message, nowMs);
+      yield* excludeIncognitoTurn(threadId, message, nowMs, tellOffTheRecord);
       return;
     }
     if (observers.length === 0 || isTrivialObserveMessage(message.text)) return;
@@ -2290,9 +2308,10 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   message: TurnMessage,
   text: string,
   sql?: SqlClient.SqlClient | undefined,
+  tellOffTheRecord?: NukoTellOffTheRecord,
 ) {
   yield* nukoDropPendingSteerCommit(threadId, message.id);
-  yield* nukoObserveSteered(projections, threadId, message);
+  yield* nukoObserveSteered(projections, threadId, message, tellOffTheRecord);
   if (!typedByOwner(message)) {
     return {
       text,
@@ -2353,6 +2372,7 @@ export interface NukoTurnPromptContext {
   readonly nativeThreadId: string | null | undefined;
   readonly isLive: Effect.Effect<boolean>;
   readonly fullSkillsNote?: string | undefined;
+  readonly tellOffTheRecord?: NukoTellOffTheRecord | undefined;
   readonly noteCommitted?:
     | ((acceptedNativeThreadId?: string | null, recovered?: boolean) => Effect.Effect<void>)
     | undefined;
@@ -2436,6 +2456,7 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
           fullBasePrompt: fullNoted,
           sql,
           allowedProjectIds,
+          tellOffTheRecord: context.tellOffTheRecord,
           deferCommit: (commit) => {
             commitRecallFor = commit;
           },

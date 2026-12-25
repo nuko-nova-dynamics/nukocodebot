@@ -101,6 +101,7 @@ import {
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
@@ -1997,6 +1998,7 @@ export const layer: Layer.Layer<
           isLive: providerSessions.isLive(providerSessionId),
           fullSkillsNote: nukoToolsFullNote,
           noteCommitted: nukoToolsNoteCommitted,
+          tellOffTheRecord: nukoOffTheRecordLine(eventSink, projection.thread, run), // nuko:
         },
       ); // nuko:
       // A scheduled side session can leave the last visible answer outside the conversation we resume.

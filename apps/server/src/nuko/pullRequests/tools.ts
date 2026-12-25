@@ -16,13 +16,27 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { NukoAskSourceHolder } from "../botChat/askSource.ts";
-import { holdsOfGrant, type LineageHold } from "../constitution/lineage.ts";
 import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
+import {
+  holdsOfGrant,
+  type LineageHold,
+  type LineageTaskGrant,
+  ownerMessageWithholdsMerge,
+  quoteHold,
+} from "../constitution/lineage.ts";
 import { nukoCardGrantFor, nukoDeriveBotTurnTaskGrant } from "../constitution/propagate.ts";
 import { activeConstitutionStore } from "../constitution/store.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
-import { type MergeTaskGrant, nukoMergeGate, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
+import { holdReason, type MergeTaskGrant, nukoMergeGate, OWNER_ONLY_EFFECTS } from "./mergeGate.ts";
+import {
+  decideByOwnerAnswers,
+  isRefusalOf,
+  listForBot,
+  OWNER_MEANINGS,
+  type OwnerMessage,
+  showOwnerMessage,
+} from "./ownerAnswers.ts";
 import { mergeRecheck } from "./recheck.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
@@ -91,6 +105,19 @@ const MergeCheckParameters = Schema.Struct({
   ).annotate({
     description: `What merging or releasing it does that only {{owner}} decides, or ["none"]. Needed for all work {{owner}} asked for. Go by the worker's report, and read the diff only when the report leaves it open. A destructive database change deletes data. Code that handles payments, or a sign-in change that leaves who has access as it is, is none of these.`,
   }),
+  ownerMeant: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        messageId: Text,
+        means: Schema.Literals(OWNER_MEANINGS),
+        job: Schema.optional(Text),
+        seemsAbout: Schema.optional(Text),
+      }),
+    ),
+  ).annotate({
+    description:
+      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about merging). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds.",
+  }),
   bugFix: Schema.optional(
     Schema.Struct({
       source: Schema.Literals(["client", "user", "sentry"]),
@@ -109,7 +136,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No. ownerSaid lists what {{owner}} wrote since the job: answer for each in ownerMeant.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -132,6 +159,22 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
     ),
     reasons: Schema.Array(Schema.String),
     toFix: Schema.optional(Schema.Array(Schema.String)),
+    ownerSaid: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          messageId: Schema.String,
+          at: Schema.String,
+          chat: Schema.optional(Schema.String),
+          private: Schema.optional(Schema.Boolean),
+          text: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+    setAside: Schema.optional(
+      Schema.Array(
+        Schema.Struct({ messageId: Schema.String, quote: Schema.String, job: Schema.String }),
+      ),
+    ),
     proof: Proof,
     next: Schema.String,
   }),
@@ -231,7 +274,12 @@ const callerIsBot = Effect.gen(function* () {
 
 const waitsForOwner = () =>
   renderOwnerText(
-    "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes. After a yes, merge that head with pull_request_merge (expectedHeadSha), run t3_bot_merge_recheck and follow its next, and report merged, installed and verified as separate states in one short batched line.",
+    "It waits for {{owner}}. Ask {{them}} one Yes / No question with t3_bot_ask that links this pull request, because a yes counts only for the ones the card names: what it does, these reasons, and the proof. Do not merge or let a worker merge it until {{they}} {{verb:says|say}} yes. After a yes, merge that head with pull_request_merge (expectedHeadSha), run t3_bot_merge_recheck and follow its next, and report merged, installed and verified as separate states in one short batched line.",
+  );
+
+const askWhichJob = () =>
+  renderOwnerText(
+    "It waits for {{owner}}, because you cannot tell which job {{their}} message is about. Ask {{them}} one question for every pull request that message holds, with t3_bot_ask: quote it with its date, say what it seems to be about, link each pull request, and offer that it holds only that job, or these too. Do not merge any of them before {{they}} {{verb:answers|answer}}. Then run this check again.",
   );
 
 const unreadable = () =>
@@ -291,6 +339,8 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   readonly workerThreadId?: ThreadId | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly callerIsChief: boolean;
+  readonly launchers: Set<ThreadId>;
+  readonly isSettled: (hold: LineageHold) => boolean;
 }): Effect.fn.Return<MergeTaskGrant | undefined> {
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const callerId =
@@ -298,6 +348,8 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       ? scope.value.thread?.threadId
       : undefined;
   if (callerId === undefined) return undefined;
+  const isHeld = (grant: LineageTaskGrant | undefined) =>
+    grant?.mergeWithheld === true && !holdsOfGrant(grant).every(input.isSettled);
 
   // 1. Active Bot turn started by the owner: an explicit hold always wins immediately.
   const fromTurn = yield* nukoDeriveBotTurnTaskGrant(callerId);
@@ -317,6 +369,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
           workerThreadId,
           environmentId: input.environmentId,
           pullRequestUrl: input.pullRequestUrl,
+          isSettled: input.isSettled,
           ...(input.callerIsChief ? { includeAllBots: true } : {}),
         })
       : Effect.succeed(null);
@@ -334,18 +387,21 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     launched = yield* (
       port?.launcherOf?.(callerId, input.environmentId, launched) ?? Effect.undefined
     );
-    if (launched !== undefined) openWorkLookup = yield* lookUp(launched);
+    if (launched !== undefined) {
+      input.launchers.add(launched);
+      openWorkLookup = yield* lookUp(launched);
+    }
   }
 
   const bundleHoldsOf = (threadIds: ReadonlyArray<ThreadId>): ReadonlyArray<LineageHold> =>
     threadIds.flatMap((threadId) => {
       const payload = activeConstitutionStore().getVerifiedThreadBundle(threadId)?.payload;
       return payload !== undefined && (payload.rootBotThreadId === callerId || input.callerIsChief)
-        ? holdsOfGrant(payload.taskGrant)
+        ? holdsOfGrant(payload.taskGrant).filter((hold) => !input.isSettled(hold))
         : [];
     });
 
-  if (activeTurnGrant?.mergeWithheld === true) {
+  if (activeTurnGrant !== undefined && isHeld(activeTurnGrant)) {
     return {
       kind: "withheld",
       grantedAtMs: activeTurnGrant.grantedAtMs,
@@ -386,7 +442,8 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
       const tg = bundle?.payload.taskGrant;
       if (
         bundle !== null &&
-        tg?.mergeWithheld === true &&
+        tg !== undefined &&
+        isHeld(tg) &&
         (bundle.payload.rootBotThreadId === callerId || input.callerIsChief)
       ) {
         liveHoldMs =
@@ -438,7 +495,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
     if (bundle !== null) {
       const tg = bundle.payload.taskGrant;
       if (tg !== undefined) {
-        if (bundle.payload.rootBotThreadId === callerId) {
+        if (bundle.payload.rootBotThreadId === callerId && (isHeld(tg) || !tg.mergeWithheld)) {
           bundleGrant = tg.mergeWithheld
             ? { kind: "withheld", grantedAtMs: tg.grantedAtMs, holds: holdsOfGrant(tg) }
             : {
@@ -446,7 +503,7 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
                 allowedBaseBranches: tg.allowedBaseBranches,
                 grantedAtMs: tg.grantedAtMs,
               };
-        } else if (input.callerIsChief && tg.mergeWithheld) {
+        } else if (input.callerIsChief && isHeld(tg)) {
           bundleGrant = {
             kind: "withheld",
             grantedAtMs: tg.grantedAtMs,
@@ -513,12 +570,14 @@ const resolveTaskGrant = Effect.fn("Nuko.resolveMergeTaskGrant")(function* (inpu
   }
   if (
     activeDerived !== undefined &&
+    !activeDerived.grant.mergeWithheld &&
     ownerTurnMatchesPullRequest(activeDerived.ownerText, input.pullRequestUrl)
   ) {
     return {
       kind: "owner",
       allowedBaseBranches: activeDerived.grant.allowedBaseBranches,
       grantedAtMs: activeDerived.grant.grantedAtMs,
+      saidNow: activeDerived.ownerText,
     };
   }
   return undefined;
@@ -580,6 +639,37 @@ const applyBugFixGrant = Effect.fn("Nuko.applyBugFixGrant")(function* (
   return { grant: { kind: "bugfix" } };
 });
 
+const launchersOnThisMachine = (worker: ThreadId) => {
+  const store = activeConstitutionStore();
+  const bundle = store.getVerifiedThreadBundle(worker)?.payload;
+  const launchers = new Set<ThreadId>();
+  let next = bundle;
+  while (
+    next !== undefined &&
+    next.parentThreadId !== next.rootBotThreadId &&
+    !launchers.has(next.parentThreadId)
+  ) {
+    launchers.add(next.parentThreadId);
+    next = store.getVerifiedThreadBundle(next.parentThreadId)?.payload;
+  }
+  return { launchers, orderedAtMs: bundle?.taskGrant?.grantedAtMs };
+};
+
+const whichJob = () =>
+  renderOwnerText(
+    "Nuko does not know which job this pull request came from, so it cannot show what {{owner}} wrote about it. If one of your workers made it, check again with its workerThreadId instead of asking {{owner}}.",
+  );
+
+const answerFirst = () =>
+  renderOwnerText(
+    "Read every message in ownerSaid and pass ownerMeant for all of them, with any you answered for before.",
+  );
+
+const orderedElsewhere = () =>
+  renderOwnerText(
+    "You marked every message in which {{owner}} ordered this job as another job's. Read them again and pass ownerMeant for all messages.",
+  );
+
 const normalizePrUrlKey = (url: string) => url.trim().replace(/\/+$/u, "").toLowerCase();
 
 export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
@@ -594,49 +684,101 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   // Resolve chief status and task grants AFTER reading GitHub so any hold signed while reading
   // PR facts is visible when evaluating the merge gate.
   const callerIsChief = yield* isCallerChief(callerId);
-  let taskGrant = yield* resolveTaskGrant({
-    pullRequestUrl: input.pullRequestUrl,
-    workerThreadId: input.workerThreadId,
-    environmentId: input.environmentId,
-    callerIsChief,
-  });
+  const launchers = new Set<ThreadId>();
+  const grantFor = (pullRequestUrl: string, isSettled: (hold: LineageHold) => boolean) =>
+    resolveTaskGrant({
+      pullRequestUrl,
+      workerThreadId: input.workerThreadId,
+      environmentId: input.environmentId,
+      callerIsChief,
+      launchers,
+      isSettled,
+    });
+  const isNeverSettled = () => false;
   // A pull request Nuko cannot read cannot pass the gate: it goes to the owner with the proof.
   if (read._tag === "Failure") {
     return {
       pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },
       autoMerge: false,
-      grantStatus: grantStatusOf(taskGrant),
+      grantStatus: grantStatusOf(yield* grantFor(input.pullRequestUrl, isNeverSettled)),
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
       next: unreadable(),
     };
   }
   const facts = read.success;
-  if (
-    facts.url !== "" &&
-    normalizePrUrlKey(facts.url) !== normalizePrUrlKey(input.pullRequestUrl)
-  ) {
-    const canonical = yield* resolveTaskGrant({
-      pullRequestUrl: facts.url,
-      workerThreadId: input.workerThreadId,
-      environmentId: input.environmentId,
-      callerIsChief,
-    });
-    if (
-      canonical?.kind === "withheld" ||
+  const urls = [input.pullRequestUrl, ...(facts.url === "" ? [] : [facts.url])];
+  const grantOnRecord = Effect.fnUntraced(function* (isSettled: (hold: LineageHold) => boolean) {
+    const taskGrant = yield* grantFor(input.pullRequestUrl, isSettled);
+    if (new Set(urls.map(normalizePrUrlKey)).size === 1) return taskGrant;
+    const canonical = yield* grantFor(facts.url, isSettled);
+    return canonical?.kind === "withheld" ||
       (taskGrant?.kind !== "withheld" &&
         (canonical?.kind === "unrequested" ||
           (taskGrant?.kind !== "unrequested" && canonical !== undefined)))
-    ) {
-      taskGrant = canonical;
-    }
+      ? canonical
+      : taskGrant;
+  });
+  let taskGrant = yield* grantOnRecord(isNeverSettled);
+
+  const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork));
+  const local =
+    input.workerThreadId === undefined || input.environmentId !== undefined
+      ? undefined
+      : launchersOnThisMachine(input.workerThreadId);
+  const ofJob =
+    callerId === undefined || openWork?.ownerMessagesOfJob === undefined
+      ? { messages: [], isOtherJob: () => false, isJobKnown: true, orderedIn: [] }
+      : yield* openWork.ownerMessagesOfJob({
+          botThreadId: callerId,
+          workerThreadIds: [
+            ...(input.workerThreadId === undefined ? [] : [input.workerThreadId]),
+            ...launchers,
+            ...(local?.launchers ?? []),
+          ],
+          pullRequestUrls: urls,
+          orderedAtMs: local?.orderedAtMs,
+          includeAllBots: callerIsChief,
+        });
+  if (ofJob === null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: renderOwnerText(
+        "Nuko could not read what {{owner}} wrote about this job. Do not merge it. Run this check again.",
+      ),
+    });
   }
+  const said = decideByOwnerAnswers(ofJob, input.ownerMeant ?? [], urls);
+  const isAnswered = (hold: LineageHold) =>
+    said.unanswered.length === 0 && ofJob.messages.some((message) => isRefusalOf(hold, message));
+  if (taskGrant?.kind === "withheld" && said.holds.length === 0)
+    taskGrant = yield* grantOnRecord(isAnswered);
+  if (said.holds.length > 0)
+    taskGrant = {
+      kind: "withheld",
+      grantedAtMs: said.holds.at(-1)!.sentAtMs,
+      holds:
+        taskGrant?.kind === "withheld"
+          ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))
+          : [],
+    };
   const bugFixGrant = yield* applyBugFixGrant(taskGrant, input.bugFix);
   taskGrant = bugFixGrant.grant;
   const grantStatus = grantStatusOf(taskGrant);
-  const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork));
   if (taskGrant?.kind === "withheld" && openWork?.explainHolds !== undefined) {
-    taskGrant = { ...taskGrant, shown: yield* openWork.explainHolds(taskGrant.holds ?? []) };
+    const elsewhere = yield* openWork.explainHolds(taskGrant.holds ?? []);
+    taskGrant = {
+      ...taskGrant,
+      shown: [
+        ...said.holds.toReversed().map((message) => {
+          const seemsAbout = said.unclear.get(message);
+          return seemsAbout === undefined
+            ? showOwnerMessage(message)
+            : { ...showOwnerMessage(message, "all of it"), seemsAbout };
+        }),
+        ...elsewhere,
+      ],
+    };
   }
   const gate = nukoMergeGate({
     ...facts,
@@ -651,9 +793,54 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     ownerOnlyEffects: input.ownerOnlyEffects,
     ...(taskGrant === undefined ? {} : { taskGrant }),
   });
+  const orderedIn =
+    taskGrant?.kind === "bugfix"
+      ? []
+      : ofJob.orderedIn.filter(
+          (message) => !said.elsewhere.includes(message) && !said.ordersOthers.includes(message),
+        );
+  const restsOn = said.allows === undefined ? orderedIn : [said.allows];
+  const hasNoOrderLeft =
+    taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
+  const isOrderForOthers =
+    hasNoOrderLeft && ofJob.orderedIn.some((message) => said.ordersOthers.includes(message));
+  const answer = [
+    ...(said.unanswered.length === 0 ? [] : [answerFirst()]),
+    ...(hasNoOrderLeft && !isOrderForOthers ? [orderedElsewhere()] : []),
+  ];
+  const toFix = [...answer, ...(gate.toFix ?? [])];
+  const saidNow = taskGrant?.kind === "owner" ? taskGrant.saidNow : undefined;
+  const jobUnknown =
+    gate.autoMerge && !ofJob.isJobKnown && saidNow === undefined ? [whichJob()] : [];
+  const autoMerge =
+    gate.autoMerge && answer.length === 0 && jobUnknown.length === 0 && !isOrderForOthers;
+  const quoted = (messages: ReadonlyArray<OwnerMessage>) =>
+    messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
+  const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
+  const jobOf = (message: OwnerMessage) => {
+    const answer = input.ownerMeant?.find(({ messageId }) => messageId === message.id);
+    return answer?.means === "otherJob" ? answer.job : undefined;
+  };
+  const ofOtherJobs = refusedElsewhere.filter((message) => jobOf(message) !== undefined);
+  const ofOtherCards = refusedElsewhere.filter((message) => jobOf(message) === undefined);
+  const quotes = [
+    ...(restsOn.length === 0 ? [] : [`It rests on this: ${quoted(restsOn)}`]),
+    ...(restsOn.length > 0 || saidNow === undefined
+      ? []
+      : [`It rests on this turn's words: "${quoteHold(saidNow)}"`]),
+    ...(ofOtherJobs.length === 0 ? [] : [`You read this as another job's: ${quoted(ofOtherJobs)}`]),
+    ...(ofOtherCards.length === 0
+      ? []
+      : [`You set this aside, because its card is about something else: ${quoted(ofOtherCards)}`]),
+  ];
+  const setAside = refusedElsewhere.map((message) => ({
+    messageId: message.id,
+    quote: holdReason(showOwnerMessage(message)),
+    job: jobOf(message) ?? "",
+  }));
   const answerCountsNext =
     callerId !== undefined &&
-    !gate.autoMerge &&
+    (!gate.autoMerge || jobUnknown.length > 0) &&
     taskGrant?.kind !== "withheld" &&
     (yield* cardGrantFor(callerId, facts.url || input.pullRequestUrl)) === "counts next";
   return {
@@ -664,13 +851,28 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       baseRef: facts.baseRef,
       baseSha: facts.baseSha,
     },
-    autoMerge: gate.autoMerge,
+    autoMerge,
     grantStatus,
-    reasons:
-      bugFixGrant.reason === undefined ? gate.reasons : [...gate.reasons, bugFixGrant.reason],
-    ...(gate.toFix === undefined ? {} : { toFix: gate.toFix }),
+    reasons: [
+      ...answer,
+      ...jobUnknown,
+      ...gate.reasons,
+      ...((taskGrant?.kind === "withheld" || isOrderForOthers) && said.yesForOthers.length > 0
+        ? [`This yes does not name this pull request: ${quoted(said.yesForOthers)}`]
+        : []),
+      ...(bugFixGrant.reason === undefined ? [] : [bugFixGrant.reason]),
+    ],
+    ...(toFix.length === 0 ? {} : { toFix }),
+    ...(answer.length === 0
+      ? {}
+      : {
+          ownerSaid: listForBot(
+            hasNoOrderLeft && !isOrderForOthers ? ofJob.orderedIn : said.unanswered,
+          ),
+        }),
+    ...(setAside.length === 0 ? {} : { setAside }),
     proof: input.proof,
-    next: gate.autoMerge
+    next: autoMerge
       ? renderOwnerText(
           `${
             taskGrant?.kind === "chief"
@@ -687,12 +889,16 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               ? ""
               : ` It touches ${gate.released.join(", ")}, so tell {{owner}} afterwards in plain words what changed.`
           }`,
-        )
-      : gate.toFix !== undefined
+        ) + quotes.map((quote) => ` ${quote}`).join("")
+      : toFix.length > 0
         ? fixFirst()
-        : answerCountsNext
-          ? nukoAnswerCountsNext()
-          : waitsForOwner(),
+        : said.unclear.size > 0
+          ? askWhichJob()
+          : answerCountsNext
+            ? nukoAnswerCountsNext()
+            : jobUnknown.length > 0
+              ? whichJob()
+              : waitsForOwner(),
   };
 });
 

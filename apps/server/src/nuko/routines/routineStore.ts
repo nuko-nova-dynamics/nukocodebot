@@ -69,6 +69,7 @@ const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["failure_epoch", "INTEGER"],
   ["heartbeat_hash", "TEXT"],
   ["needs_owner_now", "INTEGER"],
+  ["owner_news", "TEXT"],
   ["mail_seen", "TEXT"],
   ["event_sig", "TEXT"],
   ["event_text", "TEXT"],
@@ -490,6 +491,13 @@ const startedWorker = (sql: SqlClient.SqlClient) => sql`(
   OR (state = 'abandoned' AND skip_reason = ${HANDED_OFF_REASON})
 )`;
 
+const ownerNewsJson = (keys: ReadonlyArray<string> = []) => JSON.stringify(keys);
+
+export const checkedForOwner = (sql: SqlClient.SqlClient) => sql`(
+  state = 'settled'
+  AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
+)`;
+
 export type OccurrenceState = "launching" | "running" | "settled" | "skipped" | "abandoned";
 export type WakeState = "none" | "pending" | "sent" | "dropped";
 
@@ -617,6 +625,11 @@ const pruneOccurrences = (
       SELECT occurrence_id FROM nuko_routine_runs
       WHERE task_id = ${taskId} AND ${startedWorker(sql)}
       ORDER BY started_at DESC LIMIT 1
+    )
+    AND occurrence_id NOT IN (
+      SELECT occurrence_id FROM nuko_routine_runs
+      WHERE task_id = ${taskId} AND ${checkedForOwner(sql)}
+      ORDER BY settled_at DESC LIMIT 1
     )
     AND occurrence_id NOT IN (
       SELECT run_id FROM nuko_routine_kept_events WHERE run_id IS NOT NULL
@@ -931,7 +944,8 @@ export const settleOccurrence = (
     /** Marks a nightly dream wake with a durable server-attested prefix. */
     readonly dream?: boolean;
     /** The result's first line is a needs-now marker for the owner; shown as "Needs you". */
-    readonly needsOwnerNow?: boolean;
+    readonly needsOwnerNow?: boolean | null;
+    readonly ownerNews?: ReadonlyArray<string> | undefined;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -981,17 +995,31 @@ export const settleOccurrence = (
         occurrence.dueAt === null || result.dream === true
           ? ""
           : `\n\n${renderOwnerText(`This run was due at ${formatOwnerTime(occurrence.dueAt)} and started late. If you tell {{owner}} about it, say when it was due.`)}`;
-      const effectiveWakeText =
+      const [undelivered] = yield* sql<{ wake_text: string; wake_summary: string | null }>`
+        SELECT runs.wake_text, runs.wake_summary FROM nuko_routine_runs AS runs
+        JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
+        WHERE runs.occurrence_id = ${occurrence.occurrenceId} AND owners.kind = 'heartbeat'
+          AND runs.state = 'settled' AND runs.wake_state = 'pending'
+          AND runs.wake_text IS NOT NULL
+          AND COALESCE(runs.wake_id, '') NOT LIKE ${`${NUKO_LIST_ONLY_MESSAGE_PREFIX}%`}
+      `;
+      const ownWakeText =
         duplicateAttentionWake || result.wakeText === null ? null : `${result.wakeText}${late}`;
-      const effectiveWakeSummary = duplicateAttentionWake ? null : result.wakeSummary;
-      const listOnlyPrefix = result.listOnly === true ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
+      const effectiveWakeText =
+        undelivered === undefined
+          ? ownWakeText
+          : [undelivered.wake_text, result.listOnly === true ? result.text : ownWakeText]
+              .filter((part) => part !== null && part !== "")
+              .join("\n\n");
+      const effectiveWakeSummary =
+        undelivered?.wake_summary ?? (duplicateAttentionWake ? null : result.wakeSummary);
+      const listOnly = result.listOnly === true && undelivered === undefined;
+      const listOnlyPrefix = listOnly ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
       const dreamWakeId =
         result.dream === true ? `${DREAM_WAKE_ID_PREFIX}${occurrence.occurrenceId}` : null;
       const explicitWakeId =
         dreamWakeId ??
-        (result.listOnly === true
-          ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}`
-          : null);
+        (listOnly ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}` : null);
       const replacedWakeId =
         dreamWakeId !== null
           ? `${dreamWakeId}:${result.runOrdinal}`
@@ -1002,7 +1030,19 @@ export const settleOccurrence = (
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             failure_sig = ${failureSig}, mail_seen = ${result.mailSeen ?? null},
-            needs_owner_now = ${result.needsOwnerNow === true ? 1 : 0},
+            owner_news = (
+              SELECT NULLIF(json_group_array(DISTINCT news.value), '[]') FROM (
+                SELECT value FROM json_each(owner_news)
+                UNION ALL SELECT value FROM json_each(${ownerNewsJson(result.ownerNews)})
+              ) AS news
+            ),
+            needs_owner_now = CASE
+              WHEN ${result.needsOwnerNow === null ? 1 : 0} = 1 THEN NULL
+              WHEN state = 'settled' AND needs_owner_now = 1 AND EXISTS (
+                SELECT 1 FROM nuko_routines AS owner
+                WHERE owner.task_id = nuko_routine_runs.task_id AND owner.kind = 'heartbeat'
+              ) THEN 1
+              ELSE ${result.needsOwnerNow === true ? 1 : 0} END,
             wake_state = ${effectiveWakeText === null ? "none" : "pending"},
             wake_text = ${effectiveWakeText}, wake_summary = ${effectiveWakeSummary},
             handled_at = NULL,
