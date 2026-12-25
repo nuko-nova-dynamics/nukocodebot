@@ -1,10 +1,13 @@
 import { describe, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import { messagesBot, QUEUE, SEND_NOW } from "../bot-messaging/ownerChat.testkit.ts";
 import {
   agentIsDone,
+  anotherModelRestartsTheSession,
   assertAllRead,
   assertWaits,
   bot,
@@ -240,13 +243,26 @@ describe("an agent's 'stop and send'", () => {
   );
 });
 
+const turnRunsOnAnotherModel = Story.perform(
+  "the running turn has another model than the thread",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.modelSelection.model', 'the-turns-model')
+      WHERE thread_id = ${bot} AND status = 'running'
+    `,
+  ),
+);
+
 // Regression for c596b6fa5e3
 describe("a card answer during a running turn, and what the owner writes next", () => {
   it.effect("c596b6fa5e3 both join that turn at once, in their order", () =>
     story(
       "card-then-message",
-      {},
+      { provider: anotherModelRestartsTheSession },
       othersTurnRuns,
+      turnRunsOnAnotherModel,
       ownerAnswersACard,
       joins(/Merge it/),
       later,

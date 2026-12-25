@@ -11151,7 +11151,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       // nuko: an agent's message names no model. It joins on the turn's, and starts on the thread's.
-      const namesNoModel = command.createdBy === "agent" && command.modelSelection === undefined;
+      // On a Bot the core let it join, so nobody's message without a model restarts the turn.
+      const namesNoModel =
+        command.modelSelection === undefined &&
+        (command.createdBy === "agent" || (nukoCore && dispatchMode.type === "steer_active"));
       yield* releaseHolds(nukoFreed); // nuko:
       yield* dispatchSteerIntoRun({
         command,
@@ -16754,7 +16757,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // nuko: as in dispatchMessage, an agent's message that names no model joins on the turn's.
     const namesNoModel =
-      queuedMessage.createdBy === "agent" && queuedMessage.followsThreadSelection === true;
+      (queuedMessage.createdBy === "agent" && queuedMessage.followsThreadSelection === true) ||
+      (nukoCore && nukoIsQuestionAnswerMessage(queuedMessage.id));
     yield* dispatchSteerIntoRun({
       command,
       events,

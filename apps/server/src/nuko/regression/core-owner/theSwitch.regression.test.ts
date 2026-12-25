@@ -4,7 +4,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import {
+  Provider,
+  Story,
+  type Steps,
+  type StoryProviderConfig,
+  Thread,
+} from "../../../../testkit/story/Story.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import {
@@ -14,6 +20,7 @@ import {
   wakesFlush,
 } from "../bot-messaging/ownerChat.testkit.ts";
 import {
+  anotherModelRestartsTheSession,
   assertAllRead,
   assertWaits,
   bot,
@@ -46,11 +53,17 @@ const card = /Merge it/;
 const lostAnswer = /Your answer may not have arrived/;
 
 type Turns = (coreDecides: boolean) => Steps;
-const whileItRuns = (name: string, atFirst: boolean, steps: (turns: Turns) => Nested) =>
+const whileItRuns = (
+  name: string,
+  atFirst: boolean,
+  steps: (turns: Turns) => Nested,
+  provider: StoryProviderConfig = {},
+) =>
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const options = {
       openEnded: true,
+      provider,
       serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
     };
     const turns: Turns = (coreDecides) =>
@@ -243,21 +256,26 @@ const answerIsFromAnOlderServer = Story.perform(
 // Regression for c596b6fa5e3
 describe("a card answer that waits in line when the core starts to decide", () => {
   it.effect("c596b6fa5e3 does not hold back what the owner writes next: both join, in order", () =>
-    whileItRuns("card-in-line", false, (turns) => [
-      ownerWorks,
-      ownerAnswersACard,
-      joinIsRefused(card),
-      later,
-      assertWaits("Merge it"),
-      answerIsFromAnOlderServer,
-      turns(true),
-      ownerWrites(POSTER),
-      joins(card),
-      joins(poster),
-      done,
-      assertWaits(),
-      assertAllRead(DEPLOY, POSTER),
-    ]),
+    whileItRuns(
+      "card-in-line",
+      false,
+      (turns) => [
+        ownerWorks,
+        ownerAnswersACard,
+        joinIsRefused(card),
+        later,
+        assertWaits("Merge it"),
+        answerIsFromAnOlderServer,
+        turns(true),
+        ownerWrites(POSTER),
+        joins(card),
+        joins(poster),
+        done,
+        assertWaits(),
+        assertAllRead(DEPLOY, POSTER),
+      ],
+      anotherModelRestartsTheSession,
+    ),
   );
 });
 

@@ -298,6 +298,9 @@ const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).p
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-core-owner-" })),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+export const anotherModelRestartsTheSession: StoryProviderConfig = {
+  planSelectionTransition: () => Effect.succeed({ type: "restart_session" }),
+};
 export const ownerAnswersACard = Story.perform(
   "the owner answers a card",
   Effect.gen(function* () {
