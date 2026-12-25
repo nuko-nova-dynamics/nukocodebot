@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { compareDays, savedDaysIn, whyNotComparable } from "./compare.ts";
 import type { PlayedDay, PlayedStep } from "./day.ts";
 import type { Failure } from "./judge.ts";
-import { planOf } from "./plan.ts";
+import { type DayKind, DAYS, planOf } from "./plan.ts";
 import { shorten } from "./shorten.ts";
 
 const USAGE = `Plays invented days of Bots, their owner and workers through the real server code.
@@ -19,14 +19,18 @@ const USAGE = `Plays invented days of Bots, their owner and workers through the 
   vp run nuko:days --compare before.jsonl after.jsonl     prints the days that fail only in the second file
                                                           (exit 1: some do, 2: some days are not in both)
 
-  --stops   adds turns that the owner or a Bot stops, and restarts while a turn opens (other days per seed)`;
+  --days <kind>   another kind of day, with its own days per seed:
+    stops         also turns that the owner or a Bot stops, and restarts while a turn opens (or: --stops)
+    workers       Bots give jobs to workers and delegates, which finish, ask, fail or are stopped
+    linked        also workers on another machine, which can go away for a while and come back
+    approvals     also workers that need an approval, which their Bot answers`;
 
 type Job =
-  | { readonly seed: number; readonly withStops: boolean }
+  | { readonly seed: number; readonly days: DayKind }
   | {
       readonly seed: number;
       readonly failure: Failure;
-      readonly withStops: boolean;
+      readonly days: DayKind;
       readonly steps: ReadonlyArray<PlayedStep>;
     };
 
@@ -38,7 +42,7 @@ interface Shortest {
 
 type Day = PlayedDay & {
   readonly seed: number;
-  readonly stops: boolean;
+  readonly days: DayKind;
   readonly shortest: ReadonlyArray<Shortest>;
 };
 
@@ -47,7 +51,7 @@ const playJobs = async () => {
   const shortestThatFails = Effect.fnUntraced(function* (job: Extract<Job, { failure: Failure }>) {
     let shortest: Shortest = { failure: job.failure, steps: job.steps, log: [] };
     yield* shorten(job.steps, (steps) =>
-      Effect.map(playDay(`day-${job.seed}`, steps, job.withStops), ({ found, log, ...day }) => {
+      Effect.map(playDay(`day-${job.seed}`, steps, job.days), ({ found, log, ...day }) => {
         const failure = found.find(({ check }) => check === job.failure.check);
         if (failure !== undefined) shortest = { failure, steps: day.steps, log };
         return failure !== undefined;
@@ -59,19 +63,19 @@ const playJobs = async () => {
     const work: Effect.Effect<PlayedDay | Shortest> =
       "failure" in job
         ? shortestThatFails(job)
-        : playDay(`day-${job.seed}`, planOf(job.seed, job.withStops), job.withStops);
+        : playDay(`day-${job.seed}`, planOf(job.seed, job.days), job.days);
     void Effect.runPromise(work).then((done) => process.send!(done));
   });
   process.send!("ready");
 };
 
-const playAll = async (seeds: ReadonlyArray<number>, withStops: boolean) => {
+const playAll = async (seeds: ReadonlyArray<number>, kind: DayKind) => {
   const memory = "/dev/shm";
   const scratch = NodeFS.mkdtempSync(
     NodePath.join(NodeFS.existsSync(memory) ? memory : NodeOS.tmpdir(), "nuko-days-"),
   );
   const days = new Map<number, Day>();
-  const waiting: Array<Job> = seeds.map((seed) => ({ seed, withStops }));
+  const waiting: Array<Job> = seeds.map((seed) => ({ seed, days: kind }));
   let playing = 0;
   const players: Array<NodeChildProcess.ChildProcess> = [];
   const idle = new Set<NodeChildProcess.ChildProcess>();
@@ -92,7 +96,7 @@ const playAll = async (seeds: ReadonlyArray<number>, withStops: boolean) => {
             const day = days.get(job.seed)!;
             days.set(job.seed, { ...day, shortest: [...day.shortest, done] });
           } else {
-            days.set(job.seed, { ...done, seed: job.seed, stops: withStops, shortest: [] });
+            days.set(job.seed, { ...done, seed: job.seed, days: kind, shortest: [] });
             const kinds = done.found.filter(
               ({ check }, index) =>
                 done.found.findIndex((other) => other.check === check) === index,
@@ -146,6 +150,8 @@ const print = (day: Day) => {
   }
 };
 
+const isDayKind = (kind: string): kind is DayKind => Object.hasOwn(DAYS, kind);
+
 const main = async () => {
   const { positionals, values } = NodeUtil.parseArgs({
     args: process.argv.slice(2).filter((arg) => arg !== "--"),
@@ -153,6 +159,7 @@ const main = async () => {
     options: {
       seeds: { type: "string" },
       out: { type: "string" },
+      days: { type: "string", default: "normal" },
       stops: { type: "boolean", default: false },
       compare: { type: "boolean", default: false },
     },
@@ -184,7 +191,8 @@ const main = async () => {
   const from = Number(range?.[1]);
   const to = Number(range?.[2] ?? from);
   const count = Number.isSafeInteger(from) && Number.isSafeInteger(to) ? to - from + 1 : 0;
-  if (count < 1 || values.out === undefined) {
+  const kind = values.stops ? "stops" : values.days;
+  if (count < 1 || values.out === undefined || !isDayKind(kind)) {
     console.log(USAGE);
     return 2;
   }
@@ -192,7 +200,7 @@ const main = async () => {
   const started = Date.now();
   const days = await playAll(
     Array.from({ length: count }, (_, index) => from + index),
-    values.stops,
+    kind,
   );
   NodeFS.writeFileSync(values.out, days.map((day) => `${JSON.stringify(day)}\n`).join(""));
   days.forEach(print);

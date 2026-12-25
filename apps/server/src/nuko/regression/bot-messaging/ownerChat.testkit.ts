@@ -299,15 +299,6 @@ export const postsToGroup = (
     postToGroup(bot, to, message, mode, conversationId),
   );
 
-export const assertGroupPostRefused = (bot: ThreadId, to: ThreadId, why: RegExp): Steps =>
-  Story.perform(
-    `${bot} cannot post to a group with ${to}`,
-    postToGroup(bot, to, "Who is in?", SEND_NOW, undefined).pipe(
-      Effect.flip,
-      Effect.map((error) => assert.match(error.message, why)),
-    ),
-  );
-
 export const messagesBot = (
   bot: ThreadId,
   to: ThreadId,
@@ -568,7 +559,7 @@ export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
       SqlClient.SqlClient,
       (sql) => sql`
         UPDATE orchestration_v2_projection_runs
-        SET payload_json = json_remove(payload_json, '$.nukoVisibility')
+        SET payload_json = json_remove(payload_json, '$.nukoVisibility', '$.nukoOwnerJoinedItemId')
         WHERE thread_id = ${bot}
       `,
     ),

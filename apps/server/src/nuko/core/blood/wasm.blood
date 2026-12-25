@@ -1,0 +1,58 @@
+namespace core.wasm
+
+// The only file with @export. Each export takes one JSON document and writes one JSON document.
+// It returns the number of bytes written, BAD_INPUT, or minus the number of bytes the answer needs
+// when `out` is too small. Every step is pure, so the caller may simply call again with more room.
+// To add a machine: one Call struct and one export below, then `node scripts/nuko/core-build.ts`,
+// and one `coreMachine(...)` in the server.
+
+const BAD_INPUT: i64 = -1
+
+fn put(answer: str, mut out: [u8]) -> i64 {
+    let bytes = std.bytes.of_str(answer)
+    if bytes.len() > out.len() { return 0 - bytes.len().to_i64() }
+    for i in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i64()
+}
+
+fn answer<I: std.Json, O: std.Json>(input: [u8], mut out: [u8], step: I -> O) -> i64 {
+    let json = try {
+        let read = std.json.decode<I>(std.text.from_utf8_slice(input)?)?
+        std.json.encode(step(read))
+    } catch {
+        std.json.Bad { .. } => return BAD_INPUT
+        std.Malformed { .. } => return BAD_INPUT
+    }
+    put(json, mut out)
+}
+
+@derive(std.Json)
+pub struct Probe { add: Vec<u32> }
+
+@derive(std.Json)
+pub struct Probed { totals: Vec<u32> }
+
+/// Running totals. An overflow traps, which is how the bridge's tests reach a real trap.
+pub fn probe(p: Probe) -> Probed {
+    let totals: Vec<u32> = []
+    let total: u32 = 0
+    for n in p.add {
+        total += n
+        totals.push(total)
+    }
+    Probed { totals }
+}
+
+@export("core_probe")
+pub fn core_probe(input: [u8], mut out: [u8]) -> i64 {
+    answer<Probe, Probed>(input, mut out) { p => probe(p) }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct OwnerCall { state: core.owner.State, event: core.owner.Event }
+
+@export("core_owner")
+pub fn core_owner(input: [u8], mut out: [u8]) -> i64 {
+    answer<OwnerCall, core.owner.Step>(input, mut out) { c => core.owner.step(c.state, c.event) }
+}

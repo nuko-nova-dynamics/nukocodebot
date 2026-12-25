@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -442,6 +443,83 @@ describe("a card for a chief whose turn runs long", () => {
           assert.deepEqual(yield* byMessage, yield* byEveryRun);
         }),
       ),
+    ),
+  );
+});
+
+const LATER = "Then the menu";
+const ownerQueues = Story.when(Thread.queue(chief, LATER));
+const ownerSendsForAnotherModel = Story.when(
+  Thread.send(chief, "And the poster?", {
+    creationSource: "mobile",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "other" },
+  }),
+);
+const starts = (text: RegExp) => Story.turnStarts(chief, text);
+const assertWaiting = (...texts: ReadonlyArray<RegExp>) =>
+  chiefQueue((waiting) => {
+    assert.lengthOf(waiting, texts.length);
+    for (const text of texts) assert.isTrue(waiting.some((candidate) => text.test(candidate)));
+  });
+
+// Regression for c596b6fa5e3
+describe("a card for the chief beside other messages that wait", () => {
+  it.effect("c596b6fa5e3 joins a long turn although the owner queued a message for later", () =>
+    story(
+      "queued-for-later",
+      ownerQueues,
+      noticeJoins,
+      Story.emit(Provider.steerUpdated(chief, { status: "completed" })),
+      cardIsWith("chief"),
+      assertWaiting(/Then the menu/),
+      answers(chief, "Passed on."),
+      starts(/Then the menu/),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 waits when a message the owner sent normally could not join", () =>
+    story(
+      "queued-and-sent",
+      ownerQueues,
+      ownerSendsForAnotherModel,
+      postsCard,
+      assertWaiting(/Then the menu/, /And the poster/, notice),
+      answers(chief, "Finishing."),
+      starts(/Then the menu/),
+      cardIsWith("chief"),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 is the next turn before what another Bot sent earlier", () =>
+    story(
+      "before-others",
+      messagesBot(asks, chief, "ONE", QUEUE),
+      chiefWaitsForOwner,
+      postsCard,
+      assertWaiting(/ONE/, notice),
+      answers(chief, "Finishing."),
+      starts(notice),
+      assertWaiting(/ONE/),
+    ),
+  );
+
+  it.effect("c596b6fa5e3 gets its own turn after the owner's Stop, which holds the rest", () =>
+    story(
+      "after-a-stop",
+      messagesBot(asks, chief, "ONE", QUEUE),
+      chiefWaitsForOwner,
+      postsCard,
+      assertWaiting(/ONE/, notice),
+      Story.when(Thread.interrupt(chief, { holdQueue: true })),
+      Story.turnInterrupts(chief),
+      Story.call(Provider.startTurn, { threadId: chief, text: notice }),
+      cardIsWith("chief"),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(chief)),
+      cardIsWith("chief"),
+      answers(chief, "Passed on."),
+      Story.advance("1 hour"),
+      assertWaiting(/ONE/),
     ),
   );
 });

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { NukoBotGroupMeta } from "./botGroupChat.ts";
 
 export const nukoBotLaunchOriginFields = {
@@ -40,6 +40,7 @@ export const NukoBotTurn = Schema.Struct({
    * wake, and the server found it was the owner's latest word to the Bot: his recent card answer.
    */
   ownerCarried: Schema.optional(Schema.Literal(true)),
+  orderMessageIds: Schema.optional(Schema.Array(MessageId)),
   /** `ownerMessage` holds the owner's answer to the Bot's card, whose text quotes the card. */
   ownerCardAnswer: Schema.optional(Schema.Literal(true)),
 });
@@ -53,6 +54,7 @@ export const nukoPlainBotTurn = (turn: NukoBotTurn): NukoBotTurn => {
     ownerMessage: _words,
     ownerCarried: _carried,
     ownerCardAnswer: _card,
+    orderMessageIds: _order,
     ...plain
   } = turn;
   return plain;
@@ -71,6 +73,11 @@ export const NukoOwedTo = Schema.Struct({
   askedIn: Schema.optional(RunId),
 });
 export type NukoOwedTo = typeof NukoOwedTo.Type;
+
+export const NukoShows = Schema.Literals(["answer", "also", "bot", "kept"]);
+export type NukoShows = typeof NukoShows.Type;
+
+export const nukoTextFields = { nukoShows: Schema.optional(NukoShows) };
 
 export const nukoRunVisibilityFields = {
   nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
@@ -92,6 +99,7 @@ export const nukoBotTurnFields = {
   nukoNeedsAnswer: Schema.optional(Schema.Boolean),
   nukoOwedTo: Schema.optional(NukoOwedTo),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
+  nukoStoppedWorkOf: Schema.optional(Schema.Array(Schema.NullOr(RunId))),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };

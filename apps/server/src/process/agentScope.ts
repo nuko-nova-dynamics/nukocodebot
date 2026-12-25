@@ -941,6 +941,9 @@ export const make = Effect.gen(function* () {
     movedCommandRuns, // nuko:
     stopMovedCommand, // nuko:
     clear,
+    // nuko:
+    join: (threadId, sessionThreadIds) =>
+      Effect.map(stallWatch, (watch) => watch.joined(threadId, sessionThreadIds)),
   } satisfies AgentScopeShape & Required<Pick<AgentScopeShape, "memoryKillReason">>; // nuko:
 });
 

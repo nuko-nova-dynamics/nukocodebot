@@ -1,3 +1,4 @@
+import { nukoBotPassesOn } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
 import { nukoMcpPendingQuestions } from "../../../nuko/pluginUserInput.ts"; // nuko:
 import { nukoIsOwnerMessage, nukoKeepOwnerWords } from "../../../nuko/ownerMessage.ts"; // nuko:
@@ -375,6 +376,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threadId: input.threadId,
           requestId,
         }).pipe(nukoQuestionDispatch); // nuko:
+        yield* nukoBotPassesOn(projection.thread.id, { answers }); // nuko:
         const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({
@@ -486,6 +488,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-run.reorder",
               runId,
               beforeRunId,
+              nukoBy: "agent", // nuko:
             }));
           }
           case "promote_to_steer": {
@@ -495,6 +498,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-message.promote-to-steer",
               queuedRunId: runId,
               targetRunId,
+              nukoBy: "agent", // nuko:
             }));
           }
           default:

@@ -34,7 +34,14 @@ import {
   nukoDeriveBotTurnTaskGrant,
   nukoLaunchTaskGrant,
 } from "../../constitution/propagate.ts";
-import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+import {
+  answers,
+  backgroundWorkReports,
+  createsBots,
+  linkedTurnEnds,
+  messagesBot,
+  QUEUE,
+} from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");
@@ -201,7 +208,7 @@ describe("what the owner sends to a busy Bot", () => {
     ),
   );
 
-  it.effect("#335 keeps its place in the queue when the owner put it there", () =>
+  it.effect("#335 runs before every Bot's message when the owner put it in the queue", () =>
     story(
       "queued-by-hand",
       ownerWorks,
@@ -210,10 +217,10 @@ describe("what the owner sends to a busy Bot", () => {
       ownerQueues("Later the poster"),
       messagesBot(other, bot, "THREE", QUEUE),
       answers(bot, "Checked."),
-      starts(/ONE.*TWO/su),
-      answers(bot, "Both done."),
       starts(/Later the poster/),
-      assertDone("completed", "completed", "running", "queued"),
+      answers(bot, "Poster done."),
+      starts(/ONE.*TWO.*THREE/su),
+      assertDone("completed", "completed", "running"),
     ),
   );
 
@@ -291,6 +298,26 @@ describe("what the owner sends to a busy Bot", () => {
       later,
       Story.when(Thread.promoteQueued(bot)),
       Story.rejected("OrchestratorDispatchError", /holds an approval/),
+      assertApproved,
+      answers(bot, "Merged."),
+      starts(/TWO/),
+      assertDone("completed", "running"),
+    ),
+  );
+
+  it.effect("#335 keeps a Bot's message out of the turn, but not the end of its own work", () =>
+    story(
+      "card-keeps-out",
+      ownerSends("Check the deploy"),
+      Story.call(Provider.startTurn, { threadId: bot, text: /Check the deploy/ }),
+      messagesBot(other, bot, "TWO", "steer"),
+      later,
+      ownerAnswersACard,
+      oneRuns,
+      joins(answered),
+      later,
+      backgroundWorkReports(bot, "Check the deploy", "BUILD_DONE", "completed", "message_text"),
+      joins(/BUILD_DONE/),
       assertApproved,
       answers(bot, "Merged."),
       starts(/TWO/),
@@ -433,7 +460,7 @@ describe("what the owner sends to a busy Bot", () => {
   );
 
   // Regression for #404
-  it.effect("#404 runs next, and what the owner types later stays behind it", () =>
+  it.effect("#404 runs next, and what the owner types later comes after it", () =>
     Story.make({ name: "card-not-confirmed", openEnded: true })(
       ...flat([
         createsBots(bot, other),
@@ -445,11 +472,11 @@ describe("what the owner sends to a busy Bot", () => {
         ownerSends("And the poster?"),
         answers(bot, "One done."),
         starts(answered),
-        answers(bot, "Merged."),
-        starts(/And the poster/),
-        answers(bot, "Poster done."),
+        Story.call(Provider.steerTurn, { threadId: bot, text: /And the poster/ }),
+        Story.succeed(Provider.steerTurn),
+        answers(bot, "Merged, and the poster is done."),
         starts(/TWO/),
-        assertDone("completed", "completed", "completed", "running"),
+        assertDone("completed", "completed", "running"),
       ]),
     ),
   );

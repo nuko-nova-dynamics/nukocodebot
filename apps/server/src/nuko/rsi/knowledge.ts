@@ -30,7 +30,12 @@ import {
   isPendingStateClaim,
   supersedesPendingState,
 } from "../memory/stateTransition.ts";
-import { encodeRsiJson, knowledgeFromRow, type KnowledgeRow } from "./store.ts";
+import {
+  computeEffectiveConfidence,
+  encodeRsiJson,
+  knowledgeFromRow,
+  type KnowledgeRow,
+} from "./store.ts";
 
 const invalidateKnowledgeRecallCache = (botThreadId: ThreadId, scope: string): void => {
   invalidateTurnRecallCache(botThreadId, scope === "private" ? "own" : "both");
@@ -310,23 +315,47 @@ const lightStem = (token: string): string => {
 const normalizeTopic = (topic: string): string =>
   topic.trim().toLowerCase().replace(/\s+/gu, " ").replace(EDGE_PUNCT, "");
 
-const tokenizeRaw = (text: string): ReadonlyArray<string> => {
-  const cleaned = text
-    .toLowerCase()
-    .replace(/’/gu, "'")
-    // Split key=value and key:value tokens without breaking URLs (://) or clock times (12:30).
-    .replace(/(?<![a-z0-9+.-])([a-z0-9_.-]+)=([^\s]+)/gu, "$1 $2")
-    .replace(/\b([a-z][a-z0-9_.-]{1,}):(?!\/\/|\d{2}\b)([^\s]+)/gu, "$1 $2");
-  return cleaned
-    .split(/[\s/]+/u)
-    .map((part) => part.replace(EDGE_PUNCT, ""))
-    .filter((part) => part !== "" && !/^[-‐–—]+$/u.test(part));
+const DASH_ONLY_RE = /^[-‐–—]+$/u;
+const DIGITS_ONLY_RE = /^\d+$/u;
+const KV_EQ_RE = /(?<![a-z0-9+.-])([a-z0-9_.-]+)=([^\s]+)/gu;
+const KV_COLON_RE = /\b([a-z][a-z0-9_.-]{1,}):(?!\/\/|\d{2}\b)([^\s]+)/gu;
+const WHITESPACE_OR_SLASH_RE = /[\s/]+/u;
+
+const cleanForTokenize = (text: string): string => {
+  let cleaned = text.toLowerCase();
+  if (cleaned.includes("’")) cleaned = cleaned.replace(/’/gu, "'");
+  // Split key=value and key:value tokens without breaking URLs (://) or clock times (12:30).
+  if (cleaned.includes("=")) cleaned = cleaned.replace(KV_EQ_RE, "$1 $2");
+  if (cleaned.includes(":")) cleaned = cleaned.replace(KV_COLON_RE, "$1 $2");
+  return cleaned;
 };
 
-export const tokenizeForMatching = (text: string): ReadonlyArray<string> =>
-  tokenizeRaw(text)
-    .filter((token) => !STOPWORDS.has(token) && (token.length >= 2 || /^\d+$/u.test(token)))
-    .map(lightStem);
+const tokenizeRaw = (text: string): ReadonlyArray<string> => {
+  const parts = cleanForTokenize(text).split(WHITESPACE_OR_SLASH_RE);
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!.replace(EDGE_PUNCT, "");
+    if (part !== "" && !DASH_ONLY_RE.test(part)) out.push(part);
+  }
+  return out;
+};
+
+export const tokenizeForMatching = (text: string): ReadonlyArray<string> => {
+  const parts = cleanForTokenize(text).split(WHITESPACE_OR_SLASH_RE);
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const token = parts[i]!.replace(EDGE_PUNCT, "");
+    if (
+      token !== "" &&
+      !DASH_ONLY_RE.test(token) &&
+      !STOPWORDS.has(token) &&
+      (token.length >= 2 || DIGITS_ONLY_RE.test(token))
+    ) {
+      out.push(lightStem(token));
+    }
+  }
+  return out;
+};
 
 const setIntersectionSize = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
   let count = 0;
@@ -622,38 +651,76 @@ export function detectClaimRelationship(
   return "distinct";
 }
 
-/**
- * Computes corpus-discriminative inverse-document-frequency (IDF) weights over a candidate set
- * (SIRA-style rare-term boosting) so specific entity/domain tokens outrank common boilerplate.
- */
-function computeKnowledgeCorpusIdf(
-  entries: ReadonlyArray<{
-    readonly topic: string;
-    readonly claim: string;
-    readonly aliases?: ReadonlyArray<string> | undefined;
-  }>,
-): ReadonlyMap<string, number> {
-  const n = entries.length;
-  if (n === 0) return new Map();
-  const docFreq = new Map<string, number>();
-  for (const entry of entries) {
-    const unique = new Set<string>([
-      ...tokenizeForMatching(entry.topic),
-      ...tokenizeForMatching(entry.claim),
-      ...(entry.aliases ?? []).flatMap(tokenizeForMatching),
-    ]);
-    for (const token of unique) {
-      docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
+const EMPTY_TOKENS: ReadonlyArray<string> = [];
+
+const countTermMatches = (tokens: ReadonlyArray<string>, q: string): number => {
+  let matches = 0;
+  for (const token of tokens) {
+    if (token === q) {
+      matches += 1;
+    } else if (q.length >= 4 && token.length >= 4 && (token.startsWith(q) || q.startsWith(token))) {
+      matches += 0.75;
     }
   }
-  const idf = new Map<string, number>();
-  for (const [token, df] of docFreq) {
-    // Smooth BM25 IDF normalized around 1.0 so single-entry corpora keep backward-compatible scale.
-    const raw = Math.log(1 + (n - df + 0.5) / (df + 0.5));
-    idf.set(token, Math.max(0.5, Math.min(2.2, 0.7 + raw)));
+  return matches;
+};
+
+/**
+ * Scores a pre-tokenized candidate with corpus IDF weights, alias/topic boosts, and phrase matching.
+ */
+const scoreTokenizedKnowledgeMatch = (input: {
+  readonly topic: string;
+  readonly claim: string;
+  readonly aliases: ReadonlyArray<string>;
+  readonly effectiveConfidence: number;
+  readonly queryTokens: ReadonlyArray<string>;
+  readonly normalizedQuery: string;
+  readonly topicTokens: ReadonlyArray<string>;
+  readonly claimTokens: ReadonlyArray<string>;
+  readonly aliasTokens: ReadonlyArray<string>;
+  readonly evidenceTokens: ReadonlyArray<string>;
+  readonly idfWeights: ReadonlyArray<number>;
+  readonly idfWeightTotal: number;
+}): number => {
+  const k1 = 1.2;
+  const b = 0.75;
+  const avgDocLen = 18;
+  const docLen = Math.max(1, input.topicTokens.length + input.claimTokens.length);
+
+  let bm25Sum = 0;
+  let topicHits = 0;
+  let anyHit = false;
+
+  for (let i = 0; i < input.queryTokens.length; i += 1) {
+    const q = input.queryTokens[i]!;
+    const idf = input.idfWeights[i]!;
+    const topicTf = countTermMatches(input.topicTokens, q);
+    const aliasTf = input.aliasTokens.length > 0 ? countTermMatches(input.aliasTokens, q) : 0;
+    const claimTf = countTermMatches(input.claimTokens, q);
+    const evidenceTf =
+      input.evidenceTokens.length > 0 ? countTermMatches(input.evidenceTokens, q) : 0;
+    if (topicTf > 0 || aliasTf > 0) topicHits += 1;
+    const weightedTf = topicTf * 1.8 + aliasTf * 1.4 + claimTf * 1.0 + evidenceTf * 0.4;
+    if (weightedTf > 0) {
+      anyHit = true;
+      const denom = weightedTf + k1 * (1 - b + b * (docLen / avgDocLen));
+      bm25Sum += idf * ((weightedTf * (k1 + 1)) / denom);
+    }
   }
-  return idf;
-}
+
+  if (!anyHit) return 0;
+
+  const normalizedBm25 = bm25Sum / (Math.max(1e-6, input.idfWeightTotal) * (k1 + 1));
+  const topicBoost = 0.3 * (topicHits / input.queryTokens.length);
+  const normalizedTarget = `${input.topic} ${input.aliases.join(" ")} ${input.claim}`.toLowerCase();
+  const phraseBoost =
+    input.normalizedQuery.length >= 4 && normalizedTarget.includes(input.normalizedQuery)
+      ? 0.15
+      : 0;
+
+  const lexical = Math.min(1.5, normalizedBm25 + topicBoost + phraseBoost);
+  return Math.round(lexical * input.effectiveConfidence * 10_000) / 10_000;
+};
 
 /**
  * Lexical BM25-style match score weighted by `entry.effectiveConfidence`, corpus IDF, aliases,
@@ -672,67 +739,31 @@ export function scoreKnowledgeMatch(
   const queryTokens = [...new Set(tokenizeForMatching(query))];
   if (queryTokens.length === 0) return 0;
 
-  const topicTokens = tokenizeForMatching(entry.topic);
-  const claimTokens = tokenizeForMatching(entry.claim);
-  const evidenceTokens = entry.evidence.flatMap(tokenizeForMatching);
-  const aliasTokens = (options?.aliases ?? []).flatMap(tokenizeForMatching);
+  const aliases = options?.aliases ?? EMPTY_TOKENS;
   const idfByToken = options?.idfByToken;
-
-  const countTermMatches = (tokens: ReadonlyArray<string>, q: string): number => {
-    let matches = 0;
-    for (const token of tokens) {
-      if (token === q) {
-        matches += 1;
-      } else if (
-        q.length >= 4 &&
-        token.length >= 4 &&
-        (token.startsWith(q) || q.startsWith(token))
-      ) {
-        matches += 0.75;
-      }
-    }
-    return matches;
-  };
-
-  const k1 = 1.2;
-  const b = 0.75;
-  const avgDocLen = 18;
-  const docLen = Math.max(1, topicTokens.length + claimTokens.length);
-
-  let bm25Sum = 0;
+  const idfWeights: number[] = [];
   let idfWeightTotal = 0;
-  let topicHits = 0;
-  let anyHit = false;
-
   for (const q of queryTokens) {
     const idf = idfByToken?.get(q) ?? 1.0;
+    idfWeights.push(idf);
     idfWeightTotal += idf;
-    const topicTf = countTermMatches(topicTokens, q);
-    const aliasTf = aliasTokens.length > 0 ? countTermMatches(aliasTokens, q) : 0;
-    const claimTf = countTermMatches(claimTokens, q);
-    const evidenceTf = countTermMatches(evidenceTokens, q);
-    if (topicTf > 0 || aliasTf > 0) topicHits += 1;
-    const weightedTf = topicTf * 1.8 + aliasTf * 1.4 + claimTf * 1.0 + evidenceTf * 0.4;
-    if (weightedTf > 0) {
-      anyHit = true;
-      const denom = weightedTf + k1 * (1 - b + b * (docLen / avgDocLen));
-      bm25Sum += idf * ((weightedTf * (k1 + 1)) / denom);
-    }
   }
 
-  if (!anyHit) return 0;
-
-  const normalizedBm25 = bm25Sum / (Math.max(1e-6, idfWeightTotal) * (k1 + 1));
-  const topicBoost = 0.3 * (topicHits / queryTokens.length);
-
-  const normalizedQuery = query.trim().toLowerCase().replace(/\s+/gu, " ");
-  const normalizedTarget =
-    `${entry.topic} ${(options?.aliases ?? []).join(" ")} ${entry.claim}`.toLowerCase();
-  const phraseBoost =
-    normalizedQuery.length >= 4 && normalizedTarget.includes(normalizedQuery) ? 0.15 : 0;
-
-  const lexical = Math.min(1.5, normalizedBm25 + topicBoost + phraseBoost);
-  return Math.round(lexical * entry.effectiveConfidence * 10_000) / 10_000;
+  return scoreTokenizedKnowledgeMatch({
+    topic: entry.topic,
+    claim: entry.claim,
+    aliases,
+    effectiveConfidence: entry.effectiveConfidence,
+    queryTokens,
+    normalizedQuery: query.trim().toLowerCase().replace(/\s+/gu, " "),
+    topicTokens: tokenizeForMatching(entry.topic),
+    claimTokens: tokenizeForMatching(entry.claim),
+    aliasTokens: aliases.length > 0 ? aliases.flatMap(tokenizeForMatching) : EMPTY_TOKENS,
+    evidenceTokens:
+      entry.evidence.length > 0 ? entry.evidence.flatMap(tokenizeForMatching) : EMPTY_TOKENS,
+    idfWeights,
+    idfWeightTotal,
+  });
 }
 
 const nextId = () =>
@@ -1248,10 +1279,189 @@ export interface SearchKnowledgeInput {
   readonly limit?: number | undefined;
 }
 
-const isExpired = (entry: RsiKnowledgeEntry, nowMs: number): boolean => {
-  if (entry.expiresAt === null) return false;
-  const expMs = Date.parse(entry.expiresAt);
+const isExpiredTimestamp = (expiresAt: string | null, nowMs: number): boolean => {
+  if (expiresAt === null) return false;
+  const expMs = Date.parse(expiresAt);
   return Number.isFinite(expMs) && expMs <= nowMs;
+};
+
+interface EmptyQuerySearchRow {
+  readonly scope_rank: number;
+  readonly rowid: number;
+  readonly id: string;
+  readonly project_id: string | null;
+  readonly version: number;
+  readonly confidence: number;
+  readonly freshness_days: number;
+  readonly verified_at: string;
+  readonly expires_at: string | null;
+  readonly status: string;
+  readonly updated_at: string;
+}
+
+interface NarrowScoringSearchRow extends EmptyQuerySearchRow {
+  readonly topic: string;
+  readonly claim: string;
+  readonly aliases_json: string | null;
+  readonly evidence_json: string | null;
+}
+
+const SQL_EXPIRY_CLAUSE =
+  "(expires_at IS NULL OR NOT (expires_at GLOB '*[Zz]' OR expires_at GLOB '*[+-][0-9][0-9]:[0-9][0-9]') OR unixepoch(expires_at, 'subsec') IS NULL OR unixepoch(expires_at, 'subsec') > ?)";
+
+const MAX_EVIDENCE_FILTER_NEEDLES = 200;
+
+const buildEvidenceProjection = (
+  queryTokens: ReadonlyArray<string>,
+): { readonly sql: string; readonly params: ReadonlyArray<unknown> } => {
+  if (queryTokens.length === 0) return { sql: "evidence_json", params: [] };
+  const likePatterns = new Set<string>();
+  const instrNeedles = new Set<string>();
+  for (const token of queryTokens) {
+    let stemPrefix =
+      token.length < 4
+        ? token.length >= 3 && token.endsWith("y")
+          ? token.slice(0, -1)
+          : token
+        : token[3] === "y"
+          ? token.slice(0, 3)
+          : token.slice(0, 4);
+    if (stemPrefix.length > 0) {
+      const lastCode = stemPrefix.charCodeAt(stemPrefix.length - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        stemPrefix = stemPrefix.slice(0, -1);
+      }
+    }
+    if (stemPrefix === "" || !stemPrefix.isWellFormed()) {
+      return { sql: "evidence_json", params: [] };
+    }
+    let bestAscii = "";
+    for (const match of stemPrefix.matchAll(/[a-z0-9_.-]+/gu)) {
+      if (match[0].length > bestAscii.length) bestAscii = match[0];
+    }
+    if (bestAscii === stemPrefix || bestAscii.length >= 2) {
+      likePatterns.add(`%${bestAscii.replace(/[\\_%]/gu, "\\$&")}%`);
+    } else if (
+      stemPrefix !== "" &&
+      stemPrefix === stemPrefix.toUpperCase() &&
+      /^[^"\\]+$/u.test(stemPrefix)
+    ) {
+      instrNeedles.add(stemPrefix);
+    } else {
+      return { sql: "evidence_json", params: [] };
+    }
+    if (likePatterns.size + instrNeedles.size > MAX_EVIDENCE_FILTER_NEEDLES) {
+      return { sql: "evidence_json", params: [] };
+    }
+  }
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  for (const pattern of likePatterns) {
+    conditions.push("evidence_json LIKE ? ESCAPE '\\'");
+    params.push(pattern);
+  }
+  for (const needle of instrNeedles) {
+    conditions.push("instr(evidence_json, ?) > 0");
+    params.push(needle);
+  }
+  conditions.push("instr(evidence_json, ?) > 0");
+  params.push("\\u");
+  return {
+    sql: `CASE WHEN (${conditions.join(" OR ")}) THEN evidence_json ELSE NULL END AS evidence_json`,
+    params,
+  };
+};
+
+const buildScopedKnowledgeUnionQuery = (input: {
+  readonly innerSelectSql: string;
+  readonly outerSelectSql?: string | undefined;
+  readonly outerSelectParams?: ReadonlyArray<unknown> | undefined;
+  readonly botThreadId: ThreadId;
+  readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+  readonly activeOnly: boolean;
+  readonly includeStale: boolean;
+  readonly nowExpiryCutoffSec: number;
+}): { readonly query: string; readonly params: ReadonlyArray<unknown> } => {
+  const branches: string[] = [];
+  const branchParams: unknown[] = [];
+  const pushBranch = (scopeRank: number, whereSql: string, whereParams: ReadonlyArray<unknown>) => {
+    branches.push(
+      `SELECT ${scopeRank} AS scope_rank, ${input.innerSelectSql} FROM nuko_rsi_knowledge WHERE ${whereSql}`,
+    );
+    branchParams.push(...whereParams);
+  };
+  const projectInSql =
+    input.allowedProjectIds.length > 0
+      ? `project_id IN (${input.allowedProjectIds.map(() => "?").join(", ")})`
+      : "";
+
+  if (input.activeOnly) {
+    pushBranch(
+      0,
+      `scope = 'private' AND bot_thread_id = ? AND status = 'active' AND ${SQL_EXPIRY_CLAUSE}`,
+      [input.botThreadId, input.nowExpiryCutoffSec],
+    );
+    pushBranch(1, `scope = 'shared' AND status = 'active' AND ${SQL_EXPIRY_CLAUSE}`, [
+      input.nowExpiryCutoffSec,
+    ]);
+    if (input.allowedProjectIds.length > 0) {
+      pushBranch(
+        2,
+        `scope = 'project' AND ${projectInSql} AND status = 'active' AND ${SQL_EXPIRY_CLAUSE}`,
+        [...input.allowedProjectIds, input.nowExpiryCutoffSec],
+      );
+    }
+  } else {
+    const statusFilter = input.includeStale
+      ? "status != 'retracted'"
+      : "status NOT IN ('retracted', 'stale')";
+    pushBranch(
+      0,
+      `scope = 'private' AND bot_thread_id = ? AND ${statusFilter} AND ${SQL_EXPIRY_CLAUSE}`,
+      [input.botThreadId, input.nowExpiryCutoffSec],
+    );
+    pushBranch(1, `scope = 'shared' AND status = 'active' AND ${SQL_EXPIRY_CLAUSE}`, [
+      input.nowExpiryCutoffSec,
+    ]);
+    pushBranch(
+      1,
+      `scope = 'shared' AND bot_thread_id = ? AND status != 'active' AND ${statusFilter} AND ${SQL_EXPIRY_CLAUSE}`,
+      [input.botThreadId, input.nowExpiryCutoffSec],
+    );
+    if (input.allowedProjectIds.length > 0) {
+      pushBranch(
+        2,
+        `scope = 'project' AND ${projectInSql} AND status = 'active' AND ${SQL_EXPIRY_CLAUSE}`,
+        [...input.allowedProjectIds, input.nowExpiryCutoffSec],
+      );
+      pushBranch(
+        2,
+        `scope = 'project' AND bot_thread_id = ? AND ${projectInSql} AND status != 'active' AND ${statusFilter} AND ${SQL_EXPIRY_CLAUSE}`,
+        [input.botThreadId, ...input.allowedProjectIds, input.nowExpiryCutoffSec],
+      );
+    }
+  }
+
+  const unionSql = branches.join(" UNION ALL ");
+  if (input.outerSelectSql === undefined) {
+    return { query: unionSql, params: branchParams };
+  }
+  return {
+    query: `SELECT ${input.outerSelectSql} FROM (${unionSql})`,
+    params: [...(input.outerSelectParams ?? []), ...branchParams],
+  };
+};
+
+const parseAliasesJson = (raw: string | null | undefined): ReadonlyArray<string> => {
+  if (raw == null || raw === "" || raw === "[]") return EMPTY_TOKENS;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+      : EMPTY_TOKENS;
+  } catch {
+    return EMPTY_TOKENS;
+  }
 };
 
 export interface GetKnowledgeInput {
@@ -1318,99 +1528,343 @@ export const searchKnowledgeScored = Effect.fn("NukoRsi.searchKnowledge")(functi
   sql: SqlClient.SqlClient,
   input: SearchKnowledgeInput,
 ) {
-  const now = yield* DateTime.now;
-  const nowMs = DateTime.toEpochMillis(now);
   const allowedProjectIds = [...new Set(input.allowedProjectIds)];
   const includeStale = input.includeStale === true;
+  const activeOnly = input.activeOnly === true;
   const limit = Math.max(1, Math.min(200, Math.round(input.limit ?? 20)));
+  const trimmedQuery = input.query.trim();
+  const queryTokens =
+    trimmedQuery === "" ? EMPTY_TOKENS : [...new Set(tokenizeForMatching(trimmedQuery))];
+
+  if (trimmedQuery !== "" && queryTokens.length === 0) {
+    return [];
+  }
+
+  const hydrateWinners = Effect.fn("NukoRsi.hydrateKnowledgeWinners")(function* (
+    winners: ReadonlyArray<{
+      readonly id: string;
+      readonly version: number;
+      readonly status: string;
+      readonly updatedAt: string;
+      readonly evidenceJson: string | null;
+      readonly score: number;
+    }>,
+    scoreNowMs: number,
+  ) {
+    if (winners.length === 0) return { consistent: true, results: [] };
+    const fullRows = yield* sql<KnowledgeRow>`
+      SELECT * FROM nuko_rsi_knowledge
+      WHERE ${sql.in(
+        "id",
+        winners.map((winner) => winner.id),
+      )}
+    `;
+    const hydrateNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const byId = new Map(fullRows.map((row) => [row.id, row]));
+    let consistent = true;
+    const results: Array<{ readonly entry: RsiKnowledgeEntry; readonly score: number }> = [];
+    for (const winner of winners) {
+      const row = byId.get(winner.id);
+      if (
+        row === undefined ||
+        row.version !== winner.version ||
+        row.status !== winner.status ||
+        row.updated_at !== winner.updatedAt ||
+        (winner.evidenceJson !== null && row.evidence_json !== winner.evidenceJson)
+      ) {
+        consistent = false;
+        continue;
+      }
+      if (
+        row.status === "retracted" ||
+        isExpiredTimestamp(row.expires_at, hydrateNowMs) ||
+        (!includeStale && row.status === "stale") ||
+        (activeOnly && row.status !== "active")
+      ) {
+        consistent = false;
+        continue;
+      }
+      results.push({ entry: knowledgeFromRow(row, scoreNowMs), score: winner.score });
+    }
+    return { consistent, results };
+  });
 
   // SQL scope boundary: own private entries, active fleet-shared entries, or entries in currently
   // assigned projects only. Never leaks another bot's private entries or unassigned projects' entries
   // (including the bot's own entries after a project assignment is removed).
-  const rows =
-    allowedProjectIds.length > 0
-      ? yield* sql<KnowledgeRow>`
-          SELECT * FROM nuko_rsi_knowledge
-          WHERE (
-            (bot_thread_id = ${input.botThreadId} AND scope = 'private')
-            OR (scope = 'shared' AND (bot_thread_id = ${input.botThreadId} OR status = 'active'))
-            OR (
-              scope = 'project'
-              AND ${sql.in("project_id", allowedProjectIds)}
-              AND (bot_thread_id = ${input.botThreadId} OR status = 'active')
-            )
-          )
-          AND status != 'retracted'
-        `
-      : yield* sql<KnowledgeRow>`
-          SELECT * FROM nuko_rsi_knowledge
-          WHERE (
-            (bot_thread_id = ${input.botThreadId} AND scope = 'private')
-            OR (scope = 'shared' AND (bot_thread_id = ${input.botThreadId} OR status = 'active'))
-          )
-          AND status != 'retracted'
-        `;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const nowExpiryCutoffSec = (nowMs - 1) / 1000;
 
-  const parseAliases = (raw: string | null | undefined): ReadonlyArray<string> => {
-    if (raw == null || raw === "") return [];
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "")
-        : [];
-    } catch {
-      return [];
+    if (trimmedQuery === "") {
+      const built = buildScopedKnowledgeUnionQuery({
+        innerSelectSql:
+          "rowid, id, project_id, version, confidence, freshness_days, verified_at, expires_at, status, updated_at",
+        botThreadId: input.botThreadId,
+        allowedProjectIds,
+        activeOnly,
+        includeStale,
+        nowExpiryCutoffSec,
+      });
+      const rows = yield* sql.unsafe<EmptyQuerySearchRow>(built.query, built.params);
+      const ranked: Array<{
+        readonly scopeRank: number;
+        readonly projectId: string | null;
+        readonly rowid: number;
+        readonly id: string;
+        readonly version: number;
+        readonly status: string;
+        readonly evidenceJson: null;
+        readonly effectiveConfidence: number;
+        readonly updatedAt: string;
+        readonly score: number;
+      }> = [];
+      for (const row of rows) {
+        if (row.status === "retracted") continue;
+        if (isExpiredTimestamp(row.expires_at, nowMs)) continue;
+        if (!includeStale && row.status === "stale") continue;
+        if (activeOnly && row.status !== "active") continue;
+        ranked.push({
+          scopeRank: row.scope_rank,
+          projectId: row.project_id,
+          rowid: row.rowid,
+          id: row.id,
+          version: row.version,
+          status: row.status,
+          evidenceJson: null,
+          effectiveConfidence: computeEffectiveConfidence({
+            confidence: row.confidence,
+            verifiedAt: row.verified_at,
+            freshnessDays: row.freshness_days,
+            expiresAt: row.expires_at,
+            status: row.status as RsiKnowledgeStatus,
+            nowMs,
+          }),
+          updatedAt: row.updated_at,
+          score: 0,
+        });
+      }
+      ranked.sort((left, right) => {
+        if (right.effectiveConfidence !== left.effectiveConfidence) {
+          return right.effectiveConfidence - left.effectiveConfidence;
+        }
+        const updatedDiff = right.updatedAt.localeCompare(left.updatedAt);
+        if (updatedDiff !== 0) return updatedDiff;
+        if (left.scopeRank !== right.scopeRank) return left.scopeRank - right.scopeRank;
+        if (left.projectId !== right.projectId) {
+          if (left.projectId === null) return -1;
+          if (right.projectId === null) return 1;
+          return left.projectId < right.projectId ? -1 : 1;
+        }
+        return left.rowid - right.rowid;
+      });
+      const hydrated = yield* hydrateWinners(ranked.slice(0, limit), nowMs);
+      if (hydrated.consistent || attempt === 1) return hydrated.results;
+      continue;
     }
-  };
 
-  const candidates = rows
-    .map((row) => ({
-      entry: knowledgeFromRow(row, nowMs),
-      aliases: parseAliases(row.aliases_json),
-    }))
-    .filter(({ entry }) => {
-      if (entry.status === "retracted") return false;
-      if (isExpired(entry, nowMs)) return false;
-      if (!includeStale && entry.status === "stale") return false;
-      if (input.activeOnly === true && entry.status !== "active") return false;
-      return true;
+    const evidenceProjection = buildEvidenceProjection(queryTokens);
+    const built = buildScopedKnowledgeUnionQuery({
+      innerSelectSql:
+        "rowid, id, project_id, version, topic, claim, aliases_json, confidence, freshness_days, verified_at, expires_at, status, updated_at, evidence_json",
+      outerSelectSql: `scope_rank, rowid, id, project_id, version, topic, claim, aliases_json, confidence, freshness_days, verified_at, expires_at, status, updated_at, ${evidenceProjection.sql}`,
+      outerSelectParams: evidenceProjection.params,
+      botThreadId: input.botThreadId,
+      allowedProjectIds,
+      activeOnly,
+      includeStale,
+      nowExpiryCutoffSec,
+    });
+    const rows = yield* sql.unsafe<NarrowScoringSearchRow>(built.query, built.params);
+
+    const queryTokenIndex = new Map<string, number>();
+    const longQueryTokens: string[] = [];
+    for (let i = 0; i < queryTokens.length; i += 1) {
+      const q = queryTokens[i]!;
+      queryTokenIndex.set(q, i);
+      if (q.length >= 4) longQueryTokens.push(q);
+    }
+    const docFreq = new Int32Array(queryTokens.length);
+    const seenCandidate = new Int32Array(queryTokens.length).fill(-1);
+
+    interface PreparedCandidate {
+      readonly scopeRank: number;
+      readonly projectId: string | null;
+      readonly rowid: number;
+      readonly id: string;
+      readonly version: number;
+      readonly status: string;
+      readonly topic: string;
+      readonly claim: string;
+      readonly aliases: ReadonlyArray<string>;
+      readonly topicTokens: ReadonlyArray<string>;
+      readonly claimTokens: ReadonlyArray<string>;
+      readonly aliasTokens: ReadonlyArray<string>;
+      readonly evidenceJson: string | null;
+      readonly effectiveConfidence: number;
+      readonly updatedAt: string;
+    }
+
+    let candidateCount = 0;
+    const matchedCandidates: PreparedCandidate[] = [];
+    for (const row of rows) {
+      if (row.status === "retracted") continue;
+      if (isExpiredTimestamp(row.expires_at, nowMs)) continue;
+      if (!includeStale && row.status === "stale") continue;
+      if (activeOnly && row.status !== "active") continue;
+
+      const candidateIdx = candidateCount;
+      candidateCount += 1;
+
+      const topicTokens = tokenizeForMatching(row.topic);
+      const claimTokens = tokenizeForMatching(row.claim);
+      const aliases = parseAliasesJson(row.aliases_json);
+      const aliasTokens = aliases.length > 0 ? aliases.flatMap(tokenizeForMatching) : EMPTY_TOKENS;
+
+      let matchedQuery = row.evidence_json !== null;
+      const inspectTokens = (tokens: ReadonlyArray<string>) => {
+        for (let i = 0; i < tokens.length; i += 1) {
+          const token = tokens[i]!;
+          const idx = queryTokenIndex.get(token);
+          if (idx !== undefined) {
+            matchedQuery = true;
+            if (seenCandidate[idx] !== candidateIdx) {
+              seenCandidate[idx] = candidateIdx;
+              docFreq[idx] = docFreq[idx]! + 1;
+            }
+          } else if (!matchedQuery && token.length >= 4 && longQueryTokens.length > 0) {
+            for (let j = 0; j < longQueryTokens.length; j += 1) {
+              const q = longQueryTokens[j]!;
+              if (token.startsWith(q) || q.startsWith(token)) {
+                matchedQuery = true;
+                break;
+              }
+            }
+          }
+        }
+      };
+      inspectTokens(topicTokens);
+      inspectTokens(claimTokens);
+      if (aliasTokens.length > 0) inspectTokens(aliasTokens);
+
+      if (!matchedQuery) continue;
+
+      const effectiveConfidence = computeEffectiveConfidence({
+        confidence: row.confidence,
+        verifiedAt: row.verified_at,
+        freshnessDays: row.freshness_days,
+        expiresAt: row.expires_at,
+        status: row.status as RsiKnowledgeStatus,
+        nowMs,
+      });
+      if (effectiveConfidence <= 0) continue;
+
+      matchedCandidates.push({
+        scopeRank: row.scope_rank,
+        projectId: row.project_id,
+        rowid: row.rowid,
+        id: row.id,
+        version: row.version,
+        status: row.status,
+        topic: row.topic,
+        claim: row.claim,
+        aliases,
+        topicTokens,
+        claimTokens,
+        aliasTokens,
+        evidenceJson: row.evidence_json,
+        effectiveConfidence,
+        updatedAt: row.updated_at,
+      });
+    }
+
+    if (matchedCandidates.length === 0) return [];
+
+    const idfWeights: number[] = [];
+    let idfWeightTotal = 0;
+    for (let i = 0; i < queryTokens.length; i += 1) {
+      const df = docFreq[i]!;
+      // Smooth BM25 IDF normalized around 1.0 so single-entry corpora keep backward-compatible scale.
+      const idf =
+        df === 0
+          ? 1.0
+          : Math.max(
+              0.5,
+              Math.min(2.2, 0.7 + Math.log(1 + (candidateCount - df + 0.5) / (df + 0.5))),
+            );
+      idfWeights.push(idf);
+      idfWeightTotal += idf;
+    }
+
+    const normalizedQuery = trimmedQuery.toLowerCase().replace(/\s+/gu, " ");
+    const scored: Array<{
+      readonly scopeRank: number;
+      readonly projectId: string | null;
+      readonly rowid: number;
+      readonly id: string;
+      readonly version: number;
+      readonly status: string;
+      readonly evidenceJson: string | null;
+      readonly score: number;
+      readonly effectiveConfidence: number;
+      readonly updatedAt: string;
+    }> = [];
+
+    for (const candidate of matchedCandidates) {
+      const evidenceTokens =
+        candidate.evidenceJson === null
+          ? EMPTY_TOKENS
+          : parseEvidence(candidate.evidenceJson).flatMap(tokenizeForMatching);
+      const score = scoreTokenizedKnowledgeMatch({
+        topic: candidate.topic,
+        claim: candidate.claim,
+        aliases: candidate.aliases,
+        effectiveConfidence: candidate.effectiveConfidence,
+        queryTokens,
+        normalizedQuery,
+        topicTokens: candidate.topicTokens,
+        claimTokens: candidate.claimTokens,
+        aliasTokens: candidate.aliasTokens,
+        evidenceTokens,
+        idfWeights,
+        idfWeightTotal,
+      });
+      if (score > 0) {
+        scored.push({
+          scopeRank: candidate.scopeRank,
+          projectId: candidate.projectId,
+          rowid: candidate.rowid,
+          id: candidate.id,
+          version: candidate.version,
+          status: candidate.status,
+          evidenceJson: candidate.evidenceJson,
+          score,
+          effectiveConfidence: candidate.effectiveConfidence,
+          updatedAt: candidate.updatedAt,
+        });
+      }
+    }
+
+    scored.sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score;
+      if (right.effectiveConfidence !== left.effectiveConfidence) {
+        return right.effectiveConfidence - left.effectiveConfidence;
+      }
+      const updatedDiff = right.updatedAt.localeCompare(left.updatedAt);
+      if (updatedDiff !== 0) return updatedDiff;
+      if (left.scopeRank !== right.scopeRank) return left.scopeRank - right.scopeRank;
+      if (left.projectId !== right.projectId) {
+        if (left.projectId === null) return -1;
+        if (right.projectId === null) return 1;
+        return left.projectId < right.projectId ? -1 : 1;
+      }
+      return left.rowid - right.rowid;
     });
 
-  const trimmedQuery = input.query.trim();
-  if (trimmedQuery === "") {
-    return candidates
-      .map(({ entry }) => ({ entry, score: 0 }))
-      .toSorted((left, right) => {
-        if (right.entry.effectiveConfidence !== left.entry.effectiveConfidence) {
-          return right.entry.effectiveConfidence - left.entry.effectiveConfidence;
-        }
-        return right.entry.updatedAt.localeCompare(left.entry.updatedAt);
-      })
-      .slice(0, limit);
+    const hydrated = yield* hydrateWinners(scored.slice(0, limit), nowMs);
+    if (hydrated.consistent || attempt === 1) return hydrated.results;
   }
-
-  const idfByToken = computeKnowledgeCorpusIdf(
-    candidates.map(({ entry, aliases }) => ({
-      topic: entry.topic,
-      claim: entry.claim,
-      aliases,
-    })),
-  );
-
-  return candidates
-    .map(({ entry, aliases }) => ({
-      entry,
-      score: scoreKnowledgeMatch(entry, trimmedQuery, { aliases, idfByToken }),
-    }))
-    .filter(({ score }) => score > 0)
-    .toSorted((left, right) => {
-      if (right.score !== left.score) return right.score - left.score;
-      if (right.entry.effectiveConfidence !== left.entry.effectiveConfidence) {
-        return right.entry.effectiveConfidence - left.entry.effectiveConfidence;
-      }
-      return right.entry.updatedAt.localeCompare(left.entry.updatedAt);
-    })
-    .slice(0, limit);
+  return [];
 });
 
 export interface VerifyKnowledgeInput {

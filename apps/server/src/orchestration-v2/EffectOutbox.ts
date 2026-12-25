@@ -169,6 +169,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     continues: Schema.Boolean,
     /** nuko: the thread itself hears it, and starts its commands again. */
     tellsThread: Schema.optional(Schema.Literal(true)),
+    stoppedWorkOf: Schema.optional(Schema.Array(Schema.NullOr(RunId))), // nuko:
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
@@ -573,7 +574,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             -- not wait for it. A steer the interrupt overtakes is requeued as unread.
             AND NOT (
               candidate.effect_type = 'provider-turn.interrupt'
-              AND active.effect_type = 'provider-turn.steer'
+              -- nuko: nor for an answer to an approval or question that a frozen agent never confirms.
+              AND active.effect_type IN ('provider-turn.steer', 'runtime-request.respond')
             )
             -- nuko: learning from a turn waits for nothing and holds nothing up.
             AND candidate.effect_type <> 'nuko.learn-turn'

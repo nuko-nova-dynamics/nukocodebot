@@ -1720,6 +1720,12 @@ export const ServerSettings = Schema.Struct({
    */
   nukoBugFixAutoMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
+   * nuko: Nuko's core decides which message a Bot gets next: join, wait, start, stop or hold. Off, a
+   * Bot thread takes the older path. Delete this setting and the branches it falls back to once the
+   * core's flow has held.
+   */
+  nukoCoreDecidesBotTurns: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * nuko: the server watches whether each mailbox in Behest can be seen, tells the owner when one
    * can't, and files a quiet check of it as "Couldn't see".
    */
@@ -2507,6 +2513,7 @@ export const ServerSettingsPatch = Schema.Struct({
   nukoSight: Schema.optionalKey(Schema.Boolean),
   nukoBotDecidesOffTheRecord: Schema.optionalKey(Schema.Boolean),
   nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
+  nukoCoreDecidesBotTurns: Schema.optionalKey(Schema.Boolean),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

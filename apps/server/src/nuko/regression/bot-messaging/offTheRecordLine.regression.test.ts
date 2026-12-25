@@ -52,6 +52,10 @@ const chatFromTopToBottom = ({ turnItems }: OrchestrationV2ThreadProjection) =>
     );
 const line = (until: string, words: string) =>
   `Off the record until ${until}. No new memories from here. You wrote "${words}".`;
+const lineIsUnderItsMessage = Story.projection(bot, (projection) => {
+  const chat = chatFromTopToBottom(projection);
+  assert.strictEqual(chat[chat.indexOf(JOINS) + 1], line("6:00 PM", "do not log this"));
+});
 
 beforeEach(() => swapNukoOwner({ name: "Sam", pronouns: "they", timeZone: "America/New_York" }));
 afterEach(resetMemoryControlStoreForTest);
@@ -162,15 +166,20 @@ describe("the chat says when a message turns saving off", () => {
           "And is it in stock?",
         ]),
       ),
-      ...Story.turnStarts(bot, /in stock/),
-      ...answers,
-      ...Story.turnStarts(bot, /ring is silver/),
+      Story.call(Provider.startTurn, { threadId: bot, text: /in stock/ }),
+      lineIsUnderItsMessage,
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(bot)),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /ring is silver/ }),
+      lineIsUnderItsMessage,
+      Story.succeed(Provider.steerTurn),
+      lineIsUnderItsMessage,
+      Story.emit(Provider.steerUpdated(bot, { status: "completed", atPromptStart: true })),
       Story.projection(bot, (projection) =>
         assert.deepEqual(chatFromTopToBottom(projection), [
           ORDINARY,
           "The blue one.",
           "And is it in stock?",
-          "The blue one.",
           JOINS,
           line("6:00 PM", "do not log this"),
         ]),

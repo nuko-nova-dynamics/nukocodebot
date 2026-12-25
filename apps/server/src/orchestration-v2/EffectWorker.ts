@@ -224,8 +224,15 @@ export const layerExecutor: Layer.Layer<
       if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
         yield* providerSessions.stopDetachedCommands(threadId);
     });
+    // nuko: on a Bot the core decides for, it says when the owner still waits.
     const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
-      nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId); // nuko:
+      (threads.nukoTellWhoWaits?.(threadId, runId) ?? Effect.succeed(false)).pipe(
+        Effect.flatMap((told) =>
+          told
+            ? Effect.void
+            : nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId),
+        ),
+      );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -955,6 +962,10 @@ export const layerExecutor: Layer.Layer<
           threads.resumeQueuedRuns !== undefined
         ) {
           yield* threads.resumeQueuedRuns.pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+          // nuko: only now is a continuation that started nothing over
+          yield* Effect.suspend(
+            () => threads.nukoTellWhoWaits?.(effect.threadId) ?? Effect.void,
+          ).pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
         }
       }),
     });
