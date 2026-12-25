@@ -20,6 +20,7 @@ const ACTIVE = new Set(["preparing", "starting", "running", "waiting"]);
 const TAKES_BACK = new Set(["queued-run.cancel", "queued-run.edit", "thread.rollback"]);
 const STOPS = new Set(["run.interrupt", "thread.stop"]);
 const NAMES_ONE = new Set(["queued-message.promote-to-steer", "queued-run.start"]);
+const CHANGES_THE_ORDER = new Set([...NAMES_ONE, "queued-run.reorder"]);
 const JOINS = new Set(["steer", "promoted_queued_to_steer"]);
 const CORE_JOIN = "command:core-join:";
 const CHIEF_CARD = "nuko-chief-question:";
@@ -56,6 +57,7 @@ interface Item {
   readonly intent: string | null;
 }
 interface Turn {
+  readonly id: string;
   readonly attempt: string;
   readonly ran: boolean;
 }
@@ -113,8 +115,10 @@ const RUN_FIELDS = `json_object(
   'model', json_extract(payload_json, '$.providerInstanceId') || ' ' || coalesce(json_extract(payload_json, '$.modelSelection.model'), ''),
   'held', json_extract(payload_json, '$.queueHeld') IS 1,
   'waitsFor', json_extract(payload_json, '$.nukoWaitsFor'),
-  'ownTurn', json_extract(payload_json, '$.explicitQueue') IS 1 OR json_extract(payload_json, '$.nukoOwnTurnFrom') IS NOT NULL
-    OR json_extract(payload_json, '$.freshContext') IS 1,
+  'ownTurn', json_extract(payload_json, '$.nukoOwnTurnFrom') IS NOT NULL
+    OR (json_extract(payload_json, '$.nukoWaitsFor') IS NULL
+      AND json_extract(payload_json, '$.steerWhenReadyRunId') IS NULL
+      AND json_extract(payload_json, '$.userMessageId') NOT LIKE '${CARD_ANSWER}%'),
   'goesOn', coalesce(json_extract(payload_json, '$.restartContinuationOfRunId'),
     json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
     json_extract(payload_json, '$.manualContinuationOfRunId'),
@@ -154,6 +158,7 @@ const ITEM_FIELDS = `json_object(
   'status', json_extract(payload_json, '$.status'),
   'intent', json_extract(payload_json, '$.inputIntent'))`;
 const TURN_FIELDS = `json_object(
+  'id', json_extract(payload_json, '$.id'),
   'attempt', json_extract(payload_json, '$.runAttemptId'),
   'ran', json_extract(payload_json, '$.status') IS NOT 'pending' AND json_extract(payload_json, '$.promptDropped') IS NOT 1)`;
 const LOG = `
@@ -201,11 +206,12 @@ export const checkLine = (
     ).map(({ id, type }) => [id, type]),
   );
   const bots = all<{ id: string; isOver: number }>(
-    `SELECT thread_id AS id, archived_at IS NOT NULL OR deleted_at IS NOT NULL AS isOver
+    `SELECT thread_id AS id, coalesce(archived_at <= ?1, 0) OR coalesce(deleted_at <= ?1, 0) AS isOver
      FROM orchestration_v2_projection_threads
      WHERE json_type(payload_json, '$.botConfig') = 'object'
        AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
        AND json_extract(payload_json, '$.lineage.parentThreadId') IS NULL`,
+    new Date(until).toISOString(),
   );
   const becameOfThem: Record<string, number> = {};
   const wentBefore: Record<string, number> = {};
@@ -248,12 +254,15 @@ export const checkLine = (
     const idleSince = new Map<string, number>();
     const readIn = new Map<string, Map<string, boolean>>();
     const attemptsOf = new Map<string, Set<string>>();
-    const ran = new Set<string>();
+    const turnsOf = new Map<string, Map<string, boolean>>();
     const movedAhead = new Set<string>();
     const created: Array<{ readonly at: number; readonly run: Run }> = [];
     const lastCommand = new Map<string, string | null>();
     const waiting = () => [...runs.values()].filter(({ status }) => status === "queued");
-    const hasRun = (run: string) => [...(attemptsOf.get(run) ?? [])].some((id) => ran.has(id));
+    const hasRun = (run: string) =>
+      [...(attemptsOf.get(run) ?? [])].some((id) =>
+        [...(turnsOf.get(id)?.values() ?? [])].includes(true),
+      );
     const turnsThatRead = (message: string) =>
       [...(readIn.get(message) ?? [])]
         .filter(([run, joined]) => joined || hasRun(run))
@@ -279,6 +288,7 @@ export const checkLine = (
         const passed = messages.get(other.message);
         if (passed?.isOwners !== true || other.held || passed.id === message) continue;
         if (mover?.isOwners === true && mover.at <= passed.at) continue;
+        const mayJoinPastOne = mover?.isOwners === true || message.startsWith(CHIEF_CARD);
         const command = row.command ?? "";
         const isNamed =
           NAMES_ONE.has(commands.get(command) ?? "") && !command.startsWith(CORE_JOIN);
@@ -297,11 +307,9 @@ export const checkLine = (
                       ? "the earlier one waits for a usage limit"
                       : other.workspaceHeld
                         ? "the earlier one waits for its files"
-                        : how === "joined a turn" && other.ownTurn
-                          ? "the earlier one asked for a turn of its own"
-                          : how === "joined a turn" && other.model !== run.model
-                            ? "the earlier one names another model"
-                            : undefined;
+                        : how === "joined a turn" && other.ownTurn && mayJoinPastOne
+                          ? "the owner's was queued for a turn of its own"
+                          : undefined;
         if (!isIn(row.at)) continue;
         if (reason !== undefined) {
           add(wentBefore, reason);
@@ -346,11 +354,13 @@ export const checkLine = (
 
     let orderBefore: ReadonlyArray<string> = [];
     for (const [index, row] of log.entries()) {
-      const isReorder = commands.get(row.command ?? "") === "queued-run.reorder";
-      if (isReorder && log[index - 1]?.command !== row.command) orderBefore = order();
+      const changesTheOrder =
+        CHANGES_THE_ORDER.has(commands.get(row.command ?? "") ?? "") &&
+        row.command?.startsWith(CORE_JOIN) !== true;
+      if (changesTheOrder && log[index - 1]?.command !== row.command) orderBefore = order();
       if (row.kind === "turn") {
-        if (row.value.ran) ran.add(row.value.attempt);
-        else ran.delete(row.value.attempt);
+        const { id, attempt, ran } = row.value;
+        turnsOf.set(attempt, (turnsOf.get(attempt) ?? new Map<string, boolean>()).set(id, ran));
       } else if (row.kind === "message") {
         if (!messages.has(row.value.id)) messages.set(row.value.id, row.value);
       } else if (row.kind === "item") {
@@ -393,7 +403,7 @@ export const checkLine = (
         }
         lastCommand.set(run.id, row.command);
       }
-      if (isReorder && log[index + 1]?.command !== row.command) {
+      if (changesTheOrder && log[index + 1]?.command !== row.command) {
         const wasAhead = new Set(pairsAhead(orderBefore));
         for (const pair of pairsAhead(order())) {
           if (wasAhead.has(pair)) continue;

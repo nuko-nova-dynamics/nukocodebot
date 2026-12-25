@@ -47,21 +47,23 @@ const savingFilesTakesAMinute = Story.perform(
 
 // Regression for c596b6fa5e3
 describe("what happened to four real messages of the owner's before the core", () => {
-  it.effect("c596b6fa5e3 a card's answer that waited 334 s behind five others joins at once", () =>
-    story(
-      "card-behind-five",
-      {},
-      othersTurnRuns,
-      agentQueues("The report is ready"),
-      later,
-      ownerAnswersACard,
-      joins(card),
-      assertWaits("The report is ready"),
-      agentSendsNow("Two tests are red"),
-      joins(/Two tests are red/),
-      ownerWrites("And the poster?"),
-      joins(/And the poster/),
-    ),
+  it.effect(
+    "c596b6fa5e3 a card's answer that waited 334 s joins the turn at once, before an older report",
+    () =>
+      story(
+        "card-behind-five",
+        {},
+        othersTurnRuns,
+        agentQueues("The report is ready"),
+        later,
+        ownerAnswersACard,
+        joins(card),
+        assertWaits("The report is ready"),
+        agentSendsNow("Two tests are red"),
+        joins(/Two tests are red/),
+        ownerWrites("And the poster?"),
+        joins(/And the poster/),
+      ),
   );
 
   it.effect("c596b6fa5e3 a card's answer that waited 244 s lets no agent in before it", () =>

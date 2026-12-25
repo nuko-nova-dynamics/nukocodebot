@@ -45,6 +45,7 @@ const run = (
     activeAttemptId: status === "queued" ? null : `attempt:${number}`,
     ordinal: number,
     nukoInLine: true,
+    nukoWaitsFor: "turn",
     ...more,
   },
   command,
@@ -60,10 +61,10 @@ const item = (
   "turn-item.updated",
   { type: "user_message", messageId: message, runId: `run:${number}`, status, inputIntent: intent },
 ];
-const opens = (second: number, number: number, status = "running"): Entry => [
+const opens = (second: number, number: number, status = "running", more: Payload = {}): Entry => [
   second,
   "provider-turn.updated",
-  { runAttemptId: `attempt:${number}`, status },
+  { id: `turn:${number}`, runAttemptId: `attempt:${number}`, status, ...more },
 ];
 const reads = (second: number, number: number, message: string) => [
   run(second, number, message, "running"),
@@ -76,6 +77,7 @@ const check = (
   commands: Record<string, string> = {},
   end = HOUR,
   explain: ReadonlyArray<string> = [],
+  archivedAt: string | null = null,
 ) => {
   const db = new NodeSqlite.DatabaseSync(":memory:");
   db.exec(`
@@ -84,8 +86,11 @@ const check = (
     CREATE TABLE orchestration_command_receipts (command_id TEXT, aggregate_kind TEXT, status TEXT, command_type TEXT);
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT, last_sequence INTEGER, updated_at TEXT);
-    INSERT INTO orchestration_v2_projection_threads VALUES ('bot', NULL, NULL, '{"botConfig":{"enabled":true}}');
   `);
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('bot', ?, NULL, ?)").run(
+    archivedAt,
+    '{"botConfig":{"enabled":true}}',
+  );
   const insert = db.prepare(
     "INSERT INTO orchestration_events VALUES (NULL, 'thread', 'bot', ?, ?, ?, ?, 2)",
   );
@@ -190,6 +195,61 @@ describe("the check of a Bot's line from its log", () => {
     expect(found(joins("command:core-join:3"), { "command:core-join:3": promote })).toHaveLength(1);
   });
 
+  it("accepts a later one that somebody started from the line", () => {
+    const log = [
+      ...agentsTurnRuns,
+      ...twoWait,
+      agentsTurnEnds,
+      run(60, 3, "later", "queued", { queuePosition: 1 }, "start"),
+      run(60, 2, "owners", "queued", { queuePosition: 2 }, "start"),
+      run(61, 3, "later", "running", {}, "command:system:start-queued:run:3"),
+      item(61, 3, "later", "completed"),
+      opens(61, 3),
+      run(90, 3, "later", "completed"),
+      ...reads(91, 2, "owners"),
+    ];
+    expect(check(log, { start: "queued-run.start" })).toMatchObject({
+      unexplained: [],
+      wentBefore: { "somebody moved the other one ahead": 1 },
+    });
+  });
+
+  it("lets only the owner's own later message join past one queued for a turn of its own", () => {
+    const joinsPast = (by: "user" | "agent", queued: Payload, owners = "owners") =>
+      check([
+        ...agentsTurnRuns,
+        writes(10, owners),
+        run(10, 2, owners, "queued", queued),
+        writes(20, "later", by),
+        item(30, 1, "later", "completed", "steer"),
+        agentsTurnEnds,
+        ...reads(61, 2, owners),
+      ]);
+    for (const queued of [
+      { explicitQueue: true, nukoWaitsFor: undefined },
+      { nukoWaitsFor: undefined },
+      { nukoOwnTurnFrom: iso(0) },
+    ]) {
+      expect(joinsPast("user", queued).unexplained).toEqual([]);
+      expect(joinsPast("agent", queued).unexplained).toHaveLength(1);
+    }
+    expect(joinsPast("user", {}).unexplained).toHaveLength(1);
+    expect(
+      joinsPast("user", { nukoWaitsFor: undefined }, "nuko-question-answer:1").unexplained,
+    ).toHaveLength(1);
+  });
+
+  it("knows whether the Bot was archived at the end of the hours, not today", () => {
+    const waits = [
+      ...agentsTurnRuns,
+      writes(10, "owners"),
+      run(10, 2, "owners", "queued"),
+      agentsTurnEnds,
+    ];
+    expect(check(waits, {}, HOUR, [], iso(2 * HOUR)).unexplained).toHaveLength(1);
+    expect(check(waits, {}, HOUR, [], iso(120)).unexplained).toEqual([]);
+  });
+
   it("finds one that was read in two turns", () => {
     const log = [
       writes(0, "owners"),
@@ -217,15 +277,18 @@ describe("the check of a Bot's line from its log", () => {
     const droppedLater = [
       writes(0, "owners"),
       ...reads(1, 1, "owners"),
-      [
-        20,
-        "provider-turn.updated",
-        { runAttemptId: "attempt:1", status: "interrupted", promptDropped: true },
-      ] as const,
+      opens(20, 1, "interrupted", { promptDropped: true }),
       run(30, 1, "owners", "interrupted"),
       ...reads(31, 2, "owners"),
     ];
     expect(found(droppedLater)).toEqual([]);
+    const aLaterTurnDropped = [
+      writes(0, "owners"),
+      ...reads(1, 1, "owners"),
+      opens(20, 1, "interrupted", { id: "turn:goal", promptDropped: true }),
+      run(30, 1, "owners", "completed"),
+    ];
+    expect(check(aLaterTurnDropped)).toMatchObject({ unexplained: [], becameOfThem: { read: 1 } });
   });
 
   it("accepts a later one that somebody moved ahead", () => {
