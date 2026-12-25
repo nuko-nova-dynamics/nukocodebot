@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for canonical pre-check parameter hashing.
 import * as NodeCrypto from "node:crypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -1117,7 +1118,7 @@ export const getRsiBudget = Effect.fn("NukoRsi.getBudget")(function* (
     ...DEFAULT_RSI_BUDGET_VALUES,
     updatedAt: DEFAULT_BUDGET_UPDATED_AT,
   } satisfies RsiBudgetConfig;
-});
+}, NodeSqliteClient.readOnly);
 
 export const upsertRsiBudget = Effect.fn("NukoRsi.upsertBudget")(function* (
   sql: SqlClient.SqlClient,
@@ -1345,7 +1346,7 @@ export const listWeaknesses = Effect.fn("NukoRsi.listWeaknesses")(function* (
     LIMIT ${limit}
   `;
   return rows.map(weaknessFromRow);
-});
+}, NodeSqliteClient.readOnly);
 
 export const updateWeaknessStatus = Effect.fn("NukoRsi.updateWeaknessStatus")(function* (
   sql: SqlClient.SqlClient,
@@ -1754,7 +1755,7 @@ export const listImprovements = Effect.fn("NukoRsi.listImprovements")(function* 
     ORDER BY updated_at DESC
   `;
   return rows.map(improvementFromRow);
-});
+}, NodeSqliteClient.readOnly);
 
 export const listActiveImprovementsAllBots = Effect.fn("NukoRsi.listActiveImprovementsAllBots")(
   function* (sql: SqlClient.SqlClient) {
@@ -1765,6 +1766,7 @@ export const listActiveImprovementsAllBots = Effect.fn("NukoRsi.listActiveImprov
     `;
     return rows.map(improvementFromRow);
   },
+  NodeSqliteClient.readOnly,
 );
 
 /**
@@ -1803,7 +1805,7 @@ export const findNextQueuedEvaluatableImprovement = Effect.fn(
     LIMIT 1
   `;
   return rows[0] === undefined ? null : improvementFromRow(rows[0]);
-});
+}, NodeSqliteClient.readOnly);
 
 export const countActiveExperiments = Effect.fn("NukoRsi.countActiveExperiments")(function* (
   sql: SqlClient.SqlClient,
@@ -1886,7 +1888,7 @@ export const listPolicyCheckpoints = Effect.fn("NukoRsi.listPolicyCheckpoints")(
     ORDER BY created_at DESC, version DESC
   `;
   return rows.map(policyFromRow);
-});
+}, NodeSqliteClient.readOnly);
 
 const decodeMemoryPolicy = Schema.decodeUnknownOption(RsiMemoryPolicy);
 const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
@@ -1953,7 +1955,7 @@ export const getActivePolicyCheckpoint = Effect.fn("NukoRsi.getActivePolicyCheck
     LIMIT 1
   `;
   return rows[0] === undefined ? null : policyFromRow(rows[0]);
-});
+}, NodeSqliteClient.readOnly);
 
 export const savePolicyCheckpoint = Effect.fn("NukoRsi.savePolicyCheckpoint")(function* (
   sql: SqlClient.SqlClient,
@@ -2144,7 +2146,7 @@ export const listEvaluations = Effect.fn("NukoRsi.listEvaluations")(function* (
     LIMIT ${limit}
   `;
   return rows.map(evaluationFromRow);
-});
+}, NodeSqliteClient.readOnly);
 
 export interface KnowledgeRow {
   readonly id: string;
@@ -2303,7 +2305,7 @@ export const listDreamReports = Effect.fn("NukoRsi.listDreamReports")(function* 
     LIMIT ${limit}
   `;
   return rows.map(dreamReportFromRow);
-});
+}, NodeSqliteClient.readOnly);
 
 export const recordTelemetryRow = Effect.fn("NukoRsi.recordTelemetryRow")(function* (
   sql: SqlClient.SqlClient,
@@ -2912,7 +2914,7 @@ export const readTelemetrySummary = Effect.fn("NukoRsi.readTelemetrySummary")(fu
     dailyTrend,
     avoidedWork,
   } satisfies RsiTelemetrySummary;
-});
+}, NodeSqliteClient.readOnly);
 
 interface RecipeSummaryRow {
   readonly id: string;
@@ -3009,7 +3011,7 @@ export const listRecipeSummaries = Effect.fn("NukoRsi.listRecipeSummaries")(func
       updatedAt: row.updated_at,
     };
   });
-});
+}, NodeSqliteClient.readOnly);
 
 export const readRecipeTotals = Effect.fn("NukoRsi.readRecipeTotals")(function* (
   sql: SqlClient.SqlClient,
@@ -3033,7 +3035,7 @@ export const readRecipeTotals = Effect.fn("NukoRsi.readRecipeTotals")(function* 
     adoptedCount: row?.adopted_count ?? 0,
     unchangedCount: row?.unchanged_count ?? 0,
   };
-});
+}, NodeSqliteClient.readOnly);
 
 export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function* (
   sql: SqlClient.SqlClient,
@@ -3058,7 +3060,7 @@ export const listKnownRsiBotIds = Effect.fn("NukoRsi.listKnownBotIds")(function*
     SELECT DISTINCT bot_thread_id FROM nuko_rsi_live_eval_cases
   `;
   return rows.map((row) => ThreadId.make(row.bot_thread_id));
-});
+}, NodeSqliteClient.readOnly);
 
 const roundRate3 = (value: number): number => Math.round(Math.max(0, value) * 1000) / 1000;
 
