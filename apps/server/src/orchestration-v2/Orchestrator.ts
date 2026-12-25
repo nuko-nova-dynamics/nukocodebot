@@ -5355,11 +5355,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return plan.parentRun?.id;
     }
-    // task_status and t3_thread_read use distinct command IDs, so two
-    // valid observations can race after their read preflight. Re-emit the
-    // existing task row so the second dispatch is a successful idempotent
-    // no-op rather than "already acknowledged/disposed" or empty-events.
-    // nuko: unless the turn that had read it ended without use; then this one is its reader
+    // nuko: the turn that had read it ended without use, so this one is its reader now
     const nukoReader = task.completionDelivery?.observedByRunId;
     const nukoReadAgain =
       task.completionDelivery?.state === "acknowledged" &&
@@ -5367,8 +5363,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       resolution.observedByRunId !== null &&
       (yield* nukoReaderEnded(nukoSql, nukoReader).pipe(mapDispatchError(command))) ===
         "without use";
+    // task_status and t3_thread_read use distinct command IDs, so two
+    // valid observations can race after their read preflight. Re-emit the
+    // existing task row so the second dispatch is a successful idempotent
+    // no-op rather than "already acknowledged/disposed" or empty-events.
     if (
-      !nukoReadAgain &&
+      !nukoReadAgain && // nuko:
       task.completionDelivery?.state === resolution.state &&
       !task.completionDelivery.sharedRemoteResult
     ) {
