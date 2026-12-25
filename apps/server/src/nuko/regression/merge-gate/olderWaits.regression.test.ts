@@ -183,6 +183,22 @@ describe("an older wait in other words than Nuko's refusals", () => {
   );
 
   // Regression for #538
+  it.effect(
+    "#538 about this very pull request holds a direct order only when the Bot says so",
+    () =>
+      play((world) =>
+        Effect.gen(function* () {
+          const way = { isPassedOn: false, isLinked: false };
+          yield* orderAfter(world, way, ["Don't merge #88"]);
+          const { listedTexts, autoMerge } = yield* checks(world, way);
+          assert.include(listedTexts, "Don't merge #88");
+          assert.isTrue(autoMerge);
+          assert.isFalse((yield* checks(world, way, { "Don't merge #88": "holds" })).autoMerge);
+        }),
+      ),
+  );
+
+  // Regression for #538
   it.effect("#538 comes with what the Bot had written just before it", () =>
     play((world) =>
       Effect.gen(function* () {

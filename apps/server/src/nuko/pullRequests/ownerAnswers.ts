@@ -120,7 +120,8 @@ export const decideByOwnerAnswers = (
       const isElsewhere = isKnownElsewhere || (means === "otherJob" && !refuses);
       const latestMs = Math.max(sentAtMs, tappedAtMs ?? sentAtMs);
       const isHeldHere =
-        pullRequestUrls.some((url) => holdsByName(message, url)) ||
+        (message.isOnlyAsked !== true &&
+          pullRequestUrls.some((url) => holdsByName(message, url))) ||
         (means === "allows" &&
           message.isCardAnswer &&
           !reachesOneOf(pullRequestUrls, message) &&

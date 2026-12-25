@@ -2137,6 +2137,7 @@ const make = Effect.gen(function* () {
           const before = yield* readBotWordsBefore(
             sql,
             said.flatMap(({ message, isOlder }) => (isOlder ? [message.id] : [])),
+            isPrivate,
           );
           const shown = yield* Effect.forEach(said, ({ message, turnRunIds, isOlder }) =>
             Effect.gen(function* () {
