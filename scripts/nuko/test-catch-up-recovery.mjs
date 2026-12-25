@@ -125,6 +125,7 @@ export async function verifyOnMac({ step }) {
   step("Verify on instabox boxes");
   FS.appendFileSync(${JSON.stringify(at("checks.log"))}, "ran\\n");
   if (FS.existsSync(${JSON.stringify(at("checks-take-an-hour"))})) passAnHour();
+  while (FS.existsSync(${JSON.stringify(at("checks-wait"))})) await new Promise((done) => setTimeout(done, 50));
   if (FS.existsSync(${JSON.stringify(at("checks-edit"))})) FS.writeFileSync(FS.readFileSync(${JSON.stringify(at("checks-edit"))}, "utf8") + "/late.txt", "late");
   if (FS.existsSync(${JSON.stringify(at("checks-away"))})) return undefined;
   if (FS.existsSync(${JSON.stringify(checksFail)})) throw new Error(FS.readFileSync(${JSON.stringify(checksFail)}, "utf8"));
@@ -741,6 +742,29 @@ NodeTest.test(
     NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: .*could not try again: Another maintenance/);
     await lockedOut();
     NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a 7:00 AM run reports nothing while a start by hand still checks the merge",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("undecided");
+    write(box.at("checks-wait"), "");
+    const checks = () => NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
+    const before = checks();
+    box.moveClockTo(6);
+    const byHand = box.byHand();
+    while (checks() === before) await new Promise((done) => setTimeout(done, 50));
+    box.moveClockTo(7);
+    const { log } = await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    NodeAssert.match(log, /^skipped: Another maintenance job/m);
+    NodeAssert.notEqual(box.last().gaveUp, true);
+    NodeAssert.equal(NodeFS.existsSync(box.at("maintenance-failures")), false);
+    NodeFS.rmSync(box.at("checks-wait"));
+    await byHand;
   },
 );
 

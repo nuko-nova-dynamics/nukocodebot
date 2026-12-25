@@ -539,6 +539,7 @@ await job(
       : undefined;
     let tries = tried?.cycle === cycle ? tried.tries : 0;
     let trying = false;
+    let undecidedNow: string | undefined;
     const resumed =
       action === "fallback" &&
       done &&
@@ -790,7 +791,7 @@ await job(
       }
       if (outcome === "undecided") {
         prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
-        prepared.nobodyCould = nobodyCould(asked.refused, detail);
+        undecidedNow = nobodyCould(asked.refused, detail);
         save(prepared);
         return false;
       }
@@ -823,7 +824,6 @@ await job(
 
     async function verify(prepared: Prepared) {
       verifying = true;
-      prepared.nobodyCould = undefined;
       if (readGitHub(prepared)) {
         verifying = false;
         return;
@@ -831,6 +831,7 @@ await job(
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
       prepared.failedOnGitHub = undefined;
+      prepared.nobodyCould = undefined;
       save(prepared);
       step("Check for running threads");
       idle();
@@ -1265,8 +1266,9 @@ await job(
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
       if (error instanceof TestedOnGitHub) throw error;
-      if (error instanceof NobodyCould && state) {
-        state.nobodyCould = error.message;
+      const unplaced = error instanceof NobodyCould ? error.message : undecidedNow;
+      if (error instanceof Skip && unplaced && state) {
+        state.nobodyCould = unplaced;
         save(state);
       }
       const noTimerRunLeft =
