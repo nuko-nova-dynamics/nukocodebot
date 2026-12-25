@@ -18,7 +18,9 @@ import {
   triggerPhraseMatchesText,
 } from "./activeRecall.ts";
 import {
+  addMemoryControlRule,
   attachMemoryControlStore,
+  loadActiveControlRulesReadOnly,
   recordForgetTombstone,
   resetMemoryControlStoreForTest,
 } from "./controlRules.ts";
@@ -276,5 +278,98 @@ describe("Two-Lane Active Recall, PrefEval Triggers, Semantic Dedup & SIRA", () 
         expect(open.block ?? "").toContain("cold starts");
       }),
     ),
+  );
+
+  it.effect(
+    "reuses caller-provided activeControlRules without duplicate SQL and enforces rule expiry",
+    () =>
+      withTestDb((rawSql) =>
+        Effect.gen(function* () {
+          const botId = ThreadId.make("bot-lane2-reuse");
+          const t0 = Date.parse("2026-12-10T12:00:00.000Z");
+          yield* TestClock.setTime(t0);
+
+          yield* addMemoryControlRule(
+            {
+              botThreadId: botId,
+              mode: "withhold",
+              claim: "Temporary project Orion caused the migration.",
+              createdAtMs: t0,
+              expiresAtMs: t0 + 10_000,
+              reason: "temporary withhold",
+            },
+            rawSql,
+          );
+
+          let controlRuleQueries = 0;
+          const countingSql = new Proxy(rawSql as unknown as Record<string | symbol, unknown>, {
+            apply(_target, thisArg, argArray) {
+              const strings = argArray[0];
+              const text = Array.isArray(strings) ? strings.join("?") : String(strings ?? "");
+              if (text.includes("nuko_memory_control_rules")) controlRuleQueries += 1;
+              return (
+                rawSql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+              ).apply(thisArg === countingSql ? rawSql : thisArg, argArray);
+            },
+            get(target, prop, receiver) {
+              const value = Reflect.get(target, prop, receiver);
+              if (typeof value === "function") return value.bind(rawSql);
+              return value;
+            },
+          }) as unknown as SqlClient.SqlClient;
+
+          const preloadedRules = yield* loadActiveControlRulesReadOnly(rawSql, botId, {
+            modes: ["forget", "withhold"],
+            nowMs: t0,
+          });
+          expect(preloadedRules.length).toBe(1);
+
+          const kgHit = () =>
+            Effect.succeed([
+              {
+                text: "Temporary project Orion caused the migration.",
+                citation: "kg:orion",
+                score: 0.92,
+              },
+            ]);
+
+          const withoutPreloaded = yield* runActiveRecallLane2({
+            botThreadId: botId,
+            query: "Why did we switch hosting providers last month?",
+            sql: countingSql,
+            allowedProjectIds: [],
+            lane1Matches: [],
+            queryCausalGraph: kgHit,
+          });
+          const queriesWithoutPreloaded = controlRuleQueries;
+          expect(withoutPreloaded.block ?? "").not.toContain("Orion");
+
+          controlRuleQueries = 0;
+          const withPreloaded = yield* runActiveRecallLane2({
+            botThreadId: botId,
+            query: "Why did we switch hosting providers last month?",
+            sql: countingSql,
+            allowedProjectIds: [],
+            activeControlRules: preloadedRules,
+            lane1Matches: [],
+            queryCausalGraph: kgHit,
+          });
+          const queriesWithPreloaded = controlRuleQueries;
+          expect(withPreloaded.block ?? "").not.toContain("Orion");
+          expect(queriesWithoutPreloaded - queriesWithPreloaded).toBe(2);
+
+          yield* TestClock.adjust("15 seconds");
+          const afterExpiry = yield* runActiveRecallLane2({
+            botThreadId: botId,
+            query: "Why did we switch hosting providers last month?",
+            sql: countingSql,
+            allowedProjectIds: [],
+            activeControlRules: preloadedRules,
+            lane1Matches: [],
+            queryCausalGraph: kgHit,
+          });
+          expect(afterExpiry.block ?? "").toContain("Orion");
+        }),
+      ),
   );
 });

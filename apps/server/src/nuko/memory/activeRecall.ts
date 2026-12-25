@@ -1,4 +1,5 @@
 import { type ProjectId, type ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -9,7 +10,11 @@ import {
   detectOutboundCommunicationContext,
   evaluateContextualIntegrity,
 } from "./contextualIntegrity.ts";
-import { isClaimSuppressedByControlRules, loadActiveControlRulesReadOnly } from "./controlRules.ts";
+import {
+  isClaimSuppressedByControlRules,
+  loadActiveControlRulesReadOnly,
+  type MemoryControlRule,
+} from "./controlRules.ts";
 import { factWords, sameFact } from "./hygiene.ts";
 import { evaluateMemoryScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
@@ -520,6 +525,7 @@ export const runActiveRecallLane2 = Effect.fn("ActiveRecall.runLane2")(function*
   readonly query: string;
   readonly sql?: SqlClient.SqlClient | undefined;
   readonly allowedProjectIds?: ReadonlyArray<ProjectId> | undefined;
+  readonly activeControlRules?: ReadonlyArray<MemoryControlRule> | undefined;
   readonly lane1Matches: ReadonlyArray<{
     readonly text: string;
     readonly confidence?: number | undefined;
@@ -558,9 +564,14 @@ export const runActiveRecallLane2 = Effect.fn("ActiveRecall.runLane2")(function*
   const timeoutMs = Math.max(200, Math.min(8_000, input.timeoutMs ?? DEFAULT_LANE2_TIMEOUT_MS));
 
   const work = Effect.gen(function* () {
-    const activeControlRules = yield* loadActiveControlRulesReadOnly(input.sql, input.botThreadId, {
-      modes: ["forget", "withhold"],
-    }).pipe(Effect.orElseSucceed(() => []));
+    const lane2NowMs = yield* Clock.currentTimeMillis;
+    const activeControlRules =
+      input.activeControlRules !== undefined
+        ? input.activeControlRules
+        : yield* loadActiveControlRulesReadOnly(input.sql, input.botThreadId, {
+            modes: ["forget", "withhold"],
+            nowMs: lane2NowMs,
+          }).pipe(Effect.orElseSucceed(() => []));
 
     const evidence: ActiveRecallLane2Match[] = [];
     const seen = new Set<string>(input.lane1Matches.map((m) => m.text.toLowerCase().trim()));
@@ -572,8 +583,8 @@ export const runActiveRecallLane2 = Effect.fn("ActiveRecall.runLane2")(function*
       if (evaluateMemoryScope(gateText, input.query).status === "out_of_scope") return;
       if (
         activeControlRules.length > 0 &&
-        (isClaimSuppressedByControlRules(activeControlRules, item.text) ||
-          isClaimSuppressedByControlRules(activeControlRules, gateText))
+        (isClaimSuppressedByControlRules(activeControlRules, item.text, undefined, lane2NowMs) ||
+          isClaimSuppressedByControlRules(activeControlRules, gateText, undefined, lane2NowMs))
       ) {
         return;
       }
@@ -590,73 +601,77 @@ export const runActiveRecallLane2 = Effect.fn("ActiveRecall.runLane2")(function*
       evidence.push(item);
     };
 
-    // Primitive 1: Local causal/bitemporal KG traversal (when provided).
-    if (input.queryCausalGraph !== undefined) {
-      const kgHits = yield* input
-        .queryCausalGraph(input.query)
-        .pipe(Effect.orElseSucceed(() => []));
-      for (const hit of kgHits.slice(0, 4)) {
-        pushEvidence(
-          {
-            source: "kg",
-            text: hit.text,
-            citation: hit.citation,
-            confidence: Math.min(1, Math.max(0.5, hit.score)),
-          },
-          hit.claim,
-        );
-      }
+    const residualQueryTerms = decision.uncertainty.missingFacets
+      .filter((f) => f.startsWith("term:"))
+      .map((f) => f.slice("term:".length));
+    const drillQuery = residualQueryTerms.length > 0 ? residualQueryTerms.join(" ") : input.query;
+    const historyTokens = tokenizeForMatching(drillQuery)
+      .filter((t) => t.length >= 3)
+      .slice(0, 4);
+
+    const [kgHits, knowledgeHits, historyResult] = yield* Effect.all(
+      [
+        // Primitive 1: Local causal/bitemporal KG traversal (when provided).
+        input.queryCausalGraph !== undefined
+          ? input.queryCausalGraph(input.query).pipe(Effect.orElseSucceed(() => []))
+          : Effect.succeed([]),
+        // Primitive 2: Targeted residual-term query over nuko_rsi_knowledge (broader threshold).
+        input.sql !== undefined
+          ? searchKnowledgeScored(input.sql, {
+              botThreadId: input.botThreadId,
+              allowedProjectIds: input.allowedProjectIds ?? [],
+              query: drillQuery,
+              includeStale: false,
+              activeOnly: true,
+              limit: 5,
+            }).pipe(Effect.orElseSucceed(() => []))
+          : Effect.succeed([]),
+        // Primitive 3: Targeted local FTS5 history search using discriminative query tokens.
+        input.sql !== undefined && historyTokens.length > 0
+          ? searchBotHistory(input.sql, {
+              botThreadId: input.botThreadId,
+              query: historyTokens.join(" "),
+              scope: "own_threads",
+              limit: 4,
+            }).pipe(Effect.orElseSucceed(() => ({ hits: [], truncated: false })))
+          : Effect.succeed({ hits: [], truncated: false }),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    for (const hit of kgHits.slice(0, 4)) {
+      pushEvidence(
+        {
+          source: "kg",
+          text: hit.text,
+          citation: hit.citation,
+          confidence: Math.min(1, Math.max(0.5, hit.score)),
+        },
+        hit.claim,
+      );
     }
 
-    // Primitive 2: Targeted residual-term query over nuko_rsi_knowledge (broader threshold).
-    if (input.sql !== undefined) {
-      const residualQueryTerms = decision.uncertainty.missingFacets
-        .filter((f) => f.startsWith("term:"))
-        .map((f) => f.slice("term:".length));
-      const drillQuery = residualQueryTerms.length > 0 ? residualQueryTerms.join(" ") : input.query;
+    for (const { entry, score } of knowledgeHits) {
+      // Live recall states current facts only; a superseded claim is history.
+      if (entry.status !== "active" || score <= 0) continue;
+      pushEvidence({
+        source: "knowledge",
+        text: entry.claim,
+        citation: `knowledge:${entry.id} (${entry.topic})`,
+        confidence: entry.effectiveConfidence,
+      });
+    }
 
-      const knowledgeHits = yield* searchKnowledgeScored(input.sql, {
-        botThreadId: input.botThreadId,
-        allowedProjectIds: input.allowedProjectIds ?? [],
-        query: drillQuery,
-        includeStale: false,
-        activeOnly: true,
-        limit: 5,
-      }).pipe(Effect.orElseSucceed(() => []));
-      for (const { entry, score } of knowledgeHits) {
-        // Live recall states current facts only; a superseded claim is history.
-        if (entry.status !== "active" || score <= 0) continue;
-        pushEvidence({
-          source: "knowledge",
-          text: entry.claim,
-          citation: `knowledge:${entry.id} (${entry.topic})`,
-          confidence: entry.effectiveConfidence,
-        });
-      }
-
-      // Primitive 3: Targeted local FTS5 history search using discriminative query tokens.
-      const historyTokens = tokenizeForMatching(drillQuery)
-        .filter((t) => t.length >= 3)
-        .slice(0, 4);
-      if (historyTokens.length > 0) {
-        const historyResult = yield* searchBotHistory(input.sql, {
-          botThreadId: input.botThreadId,
-          query: historyTokens.join(" "),
-          scope: "own_threads",
-          limit: 4,
-        }).pipe(Effect.orElseSucceed(() => ({ hits: [], truncated: false })));
-        for (const hit of historyResult.hits) {
-          // A snippet clipped at its start may have lost a scope header, so the scope gate
-          // cannot judge it.
-          if (hit.snippet.startsWith("…")) continue;
-          pushEvidence({
-            source: "history",
-            text: hit.snippet,
-            citation: `history:${hit.messageId} (${hit.createdAt.slice(0, 10)}, ${hit.role})`,
-            confidence: hit.automated ? 0.65 : 0.8,
-          });
-        }
-      }
+    for (const hit of historyResult.hits) {
+      // A snippet clipped at its start may have lost a scope header, so the scope gate
+      // cannot judge it.
+      if (hit.snippet.startsWith("…")) continue;
+      pushEvidence({
+        source: "history",
+        text: hit.snippet,
+        citation: `history:${hit.messageId} (${hit.createdAt.slice(0, 10)}, ${hit.role})`,
+        confidence: hit.automated ? 0.65 : 0.8,
+      });
     }
 
     // Optional fast-model synthesizer (strictly bounded inside the same timeout).
