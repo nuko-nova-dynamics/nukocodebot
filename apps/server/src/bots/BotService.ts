@@ -1096,6 +1096,7 @@ const make = Effect.gen(function* () {
   });
 
   const tellFailedAgain = Effect.fn("BotService.tellFailedAgain")(function* (now: number) {
+    yield* wakeBatch.forgetTold();
     for (const { botThreadId, batchId, heldRunId, tries } of yield* wakeBatch.toTellAgain(now))
       yield* Effect.gen(function* () {
         if (!(yield* wakeable(botThreadId))) return;
@@ -1322,6 +1323,8 @@ const make = Effect.gen(function* () {
     if (noticeFate({ known: told.state === "told" || unasked || hasReadIt }) !== "never")
       return "no" as const;
     const acknowledge = told.state === "told" ? told.acknowledge : [];
+    const toldInBotRun =
+      told.state === "told" && !unasked && !hasReadIt ? told.inBotRun : undefined;
     for (const { taskId, observedByRunId } of acknowledge) {
       yield* threads
         .dispatch({
@@ -1335,7 +1338,13 @@ const make = Effect.gen(function* () {
     }
     const batch = yield* sql
       .withTransaction(
-        Effect.andThen(wakeBatch.told(input.botThreadId, input.key, now, worker), holdFor(input)),
+        Effect.gen(function* () {
+          if (!(yield* wakeBatch.told(input.botThreadId, input, now, worker, toldInBotRun)))
+            return { urgent: false };
+          const held = yield* holdFor(input);
+          if (held.hold !== undefined) yield* wakeBatch.holdTold(input.key, held.hold);
+          return held;
+        }),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
     if (batch.urgent)
