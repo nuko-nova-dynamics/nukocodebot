@@ -30,7 +30,11 @@ import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSen
 import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
-import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
+import {
+  NUKO_AGENT_FORCE_STOP_REASON,
+  nukoIsOwnersNextMessage,
+  nukoIsOwnersOwnStop,
+} from "./ownerRunsNext.ts";
 import { nukoCameWithTheStart } from "./readWithTheStart.ts";
 
 type Threads = Pick<ThreadManagementServiceShape, "getThreadShell" | "getThreadRecords">;
@@ -338,19 +342,55 @@ const anotherAgentStopped = (
   threads
     .getThreadRecords(threadId, ["turnItems"], {
       turnItemRunIds: [runId],
-      turnItemTypes: ["run_interrupt_request"],
-      turnItemStatuses: ["completed"],
+      turnItemTypes: ["run_interrupt_request", "run_interrupt_result"],
     })
     .pipe(
-      Effect.map(({ turnItems }) =>
-        turnItems.some(
+      Effect.map(({ turnItems }) => {
+        const asked = turnItems.flatMap((item) =>
+          item.type === "run_interrupt_request" && item.status === "completed" ? [item] : [],
+        );
+        const wasForced = turnItems.some(
           (item) =>
-            item.type === "run_interrupt_request" &&
-            !nukoIsOwnersOwnStop(item) &&
-            !nukoIsOwnersNextMessage(item),
-        ),
-      ),
+            item.type === "run_interrupt_result" && item.message === NUKO_AGENT_FORCE_STOP_REASON,
+        );
+        return asked.length === 0
+          ? wasForced
+          : asked.some((item) => !nukoIsOwnersOwnStop(item) && !nukoIsOwnersNextMessage(item));
+      }),
     );
+
+/**
+ * The owner's messages the Bot had read, but not answered, when another agent stopped its turn. They
+ * count as unread again, so they go back in line like any message the agent never got.
+ */
+export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgentsStop")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const bot = yield* threads.getThreadShell(threadId);
+  if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return [];
+  if (!(yield* anotherAgentStopped(threads, threadId, runId))) return [];
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const run = runs.find(({ id }) => id === runId);
+  // A crash before the agent stopped leaves the turn cancelled.
+  const wasStopped = run?.status === "interrupted" || run?.status === "cancelled";
+  if (!wasStopped || runs.some((later) => nukoContinues(later) === runId)) return [];
+  const { ofOwner } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
+  if (ofOwner.length === 0) return [];
+  const itemIds = new Set(
+    ofOwner.map(({ id }) => IdAllocator.derive.userTurnItem({ messageId: id })),
+  );
+  const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunIds: [...new Set(ofOwner.flatMap((message) => message.runId ?? []))],
+    turnItemTypes: ["user_message"],
+  });
+  return turnItems.flatMap((item) =>
+    item.type === "user_message" && itemIds.has(item.id)
+      ? [{ ...item, inputIntent: "steer" as const, status: "pending" as const, completedAt: null }]
+      : [],
+  );
+});
 
 export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (
   threads: Threads,

@@ -2,9 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { type Step, steerTaken } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { NUKO_AGENT_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
 import {
   answers,
   createsBots,
+  forceStops,
   linkedTurnEnds,
   messagesBot,
   ownerStarts,
@@ -19,9 +21,14 @@ const QUESTION = "Which hall is free?";
 type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
-const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
+const story = (
+  name: string,
+  { core }: { readonly core?: boolean },
+  ...steps: ReadonlyArray<Nested>
+) =>
   Story.make({
     name,
+    ...(core === undefined ? {} : { settings: { nukoCoreDecidesBotTurns: core } }),
     openEnded: true,
     continueThreadsAfterServerUpdate: true,
     providers: {
@@ -47,6 +54,18 @@ const turnEnds = [
   later,
 ];
 const anotherBotStops = [stopsBot(other, bot), turnEnds];
+const answered = [
+  Story.turnStarts(bot, /Which hall is free/),
+  answers(bot, "The big one."),
+  later,
+];
+const assertAtRest = Story.projection(bot, ({ runs }) => {
+  assert.notInclude(
+    runs.map(({ status }) => status),
+    "running",
+  );
+  assert.isFalse(runs.some(({ status, queueHeld }) => status === "queued" && queueHeld !== true));
+});
 const assertNotices = (count: number) =>
   Story.projection(bot, ({ turnItems }) => {
     const shown = turnItems.flatMap((item) =>
@@ -59,36 +78,115 @@ const assertNotices = (count: number) =>
     }
   });
 
+type Case = { readonly when: string; readonly steps: Nested };
+
 // Regression for edf89e2638
 describe("a turn with the owner's message that another Bot stops", () => {
-  it.effect.each([
-    {
-      when: "the owner started it",
-      steps: [ownerStarts(bot, QUESTION), anotherBotStops, crashes, crashes],
-    },
-    {
-      when: "the owner joined it",
-      steps: [
-        anotherBotAsks,
-        Story.when(Thread.send(bot, QUESTION, { deliveryIntent: "auto" })),
-        steerTaken(bot),
+  // Regression for 2613e49d34
+  describe.each([{ core: true }, { core: false }])("with the core on: $core", ({ core }) => {
+    it.effect.each([
+      { when: "the owner started it", steps: [ownerStarts(bot, QUESTION), anotherBotStops] },
+      {
+        when: "the owner joined it",
+        steps: [
+          anotherBotAsks,
+          Story.when(Thread.send(bot, QUESTION, { deliveryIntent: "auto" })),
+          steerTaken(bot),
+          anotherBotStops,
+        ],
+      },
+      {
+        when: "the Bot had only said what it would do",
+        steps: [
+          ownerStarts(bot, QUESTION),
+          Story.emit(Provider.assistantMessage(bot, "I'll look.", { phase: "commentary" })),
+          anotherBotStops,
+        ],
+      },
+      {
+        when: "the server restarts before the agent stopped",
+        steps: [
+          ownerStarts(bot, QUESTION),
+          stopsBot(other, bot),
+          Story.call(Provider.interruptTurn, { threadId: bot }),
+          crashes,
+        ],
+      },
+      {
+        when: "the agent forces the stop",
+        steps: [
+          ownerStarts(bot, QUESTION),
+          forceStops(bot, NUKO_AGENT_FORCE_STOP_REASON),
+          later,
+        ],
+      },
+      {
+        when: "the agent stops the whole thread",
+        steps: [ownerStarts(bot, QUESTION), stopsBot(other, bot, "the thread"), turnEnds],
+      },
+    ] as ReadonlyArray<Case>)(
+      "2613e49d34 the Bot gets that message again and answers, when $when",
+      ({ when, steps }) =>
+        story(`${when}, core ${core}`, { core }, steps, answered, assertNotices(0)),
+    );
+
+    it.effect("2613e49d34 what the owner wrote first is answered first", () =>
+      story(
+        `a newer message waits, core ${core}`,
+        { core },
+        ownerStarts(bot, QUESTION),
+        Story.when(Thread.queue(bot, "And the garden?")),
         anotherBotStops,
-      ],
-    },
-    {
-      when: "the server restarts before the agent stopped",
-      steps: [
+        Story.turnStarts(bot, /Which hall is free/),
+        answers(bot, "The big one."),
+        Story.turnStarts(bot, /And the garden/),
+        answers(bot, "Free too."),
+        later,
+        assertNotices(0),
+      ),
+    );
+
+    it.effect("2613e49d34 a second stop by an agent does not end it either", () =>
+      story(
+        `stopped twice, core ${core}`,
+        { core },
+        ownerStarts(bot, QUESTION),
+        anotherBotStops,
+        Story.turnStarts(bot, /Which hall is free/),
+        stopsBot(other, bot, "the turn", "again"),
+        turnEnds,
+        answered,
+        assertNotices(0),
+      ),
+    );
+
+    it.effect("2613e49d34 the owner's Stop ends the turn that brought it back", () =>
+      story(
+        `the owner stops it then, core ${core}`,
+        { core },
+        ownerStarts(bot, QUESTION),
+        anotherBotStops,
+        Story.turnStarts(bot, /Which hall is free/),
+        Story.when(Thread.stop(bot)),
+        turnEnds,
+        assertAtRest,
+        assertNotices(0),
+      ),
+    );
+
+    it.effect("2613e49d34 the owner's Stop also counts right after an agent's", () =>
+      story(
+        `both stop it, core ${core}`,
+        { core },
         ownerStarts(bot, QUESTION),
         stopsBot(other, bot),
-        Story.call(Provider.interruptTurn, { threadId: bot }),
-        crashes,
-        crashes,
-      ],
-    },
-  ] as ReadonlyArray<{ readonly when: string; readonly steps: Nested }>)(
-    "edf89e2638 shows that message as open, once, when $when",
-    ({ when, steps }) => story(when, steps, assertNotices(1)),
-  );
+        Story.when(Thread.stop(bot)),
+        turnEnds,
+        assertAtRest,
+        assertNotices(0),
+      ),
+    );
+  });
 
   it.effect.each([
     {
@@ -128,6 +226,6 @@ describe("a turn with the owner's message that another Bot stops", () => {
     },
   ] as ReadonlyArray<{ readonly when: string; readonly steps: Nested }>)(
     "edf89e2638 shows nothing when $when",
-    ({ when, steps }) => story(when, steps, assertNotices(0)),
+    ({ when, steps }) => story(when, {}, steps, assertNotices(0)),
   );
 });

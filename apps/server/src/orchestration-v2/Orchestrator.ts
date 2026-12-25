@@ -342,7 +342,12 @@ import { nukoIsSendNow, nukoSendNowRefusal, nukoWithEarlierTurns } from "../nuko
 import { nukoLimitAhead, nukoLimitRefusal } from "../nuko/usageLimitSend.ts"; // nuko:
 import { makeNukoOwnerTurn, type NukoAdvance, nukoIsCoreJoin } from "../nuko/core/ownerTurn.ts"; // nuko:
 import { nukoIsUnread, nukoKeepsItsPlace, nukoNamesNoModel } from "../nuko/core/ownerFacts.ts"; // nuko:
-import { nukoOpenOwnerMessages, nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
+// nuko:
+import {
+  nukoOpenOwnerMessages,
+  nukoShowOpenOwnerMessages,
+  nukoUnansweredByAnAgentsStop,
+} from "../nuko/openOwnerMessages.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
@@ -5161,10 +5166,47 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  // nuko: only the owner's own Stop ends what they asked. After an agent's stop it goes back in line.
+  const nukoReopenAfterAnAgentsStop = Effect.fn("Orchestrator.nukoReopenAfterAnAgentsStop")(
+    function* (threadId: ThreadId, runId: RunId) {
+      const failsWith = Effect.mapError(
+        (cause: object) => new OrchestratorProjectionError({ threadId, cause }),
+      );
+      const items = yield* nukoUnansweredByAnAgentsStop(
+        {
+          getThreadShell: (id) => projectionStore.getThreadShell(id).pipe(failsWith),
+          getThreadRecords: (id, fields, filter) =>
+            projectionStore.getThreadRecords(id, fields, filter).pipe(failsWith),
+        },
+        threadId,
+        runId,
+      );
+      if (items.length === 0) return [];
+      const now = yield* DateTime.now;
+      yield* writeSystemEvents(
+        items.map((item) => ({
+          type: "turn-item.updated" as const,
+          threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt: now,
+          payload: { ...item, updatedAt: now },
+        })),
+      );
+      return [...new Set(items.flatMap((item) => item.runId ?? []))];
+    },
+  );
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
-    runIds?: ReadonlyArray<RunId>,
+    endedRunIds?: ReadonlyArray<RunId>,
   ) {
+    // nuko:
+    const reopened = yield* Effect.forEach(endedRunIds ?? [], (runId) =>
+      nukoReopenAfterAnAgentsStop(threadId, runId),
+    );
+    const runIds =
+      endedRunIds === undefined ? undefined : [...new Set([...endedRunIds, ...reopened.flat()])]; // nuko:
     if (yield* nukoDecidesFor(threadId))
       return yield* nukoOwnerTurn.putBackUnread(threadId, runIds); // nuko:
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
@@ -24202,6 +24244,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     resumeQueuedRuns,
     nukoTellWhoWaits: Effect.fn("OrchestratorV2.nukoTellWhoWaits")(
       function* (threadId, endedRunId) {
+        // The reaction to the turn's end does this first; after a crash only this look is left.
+        if (endedRunId !== undefined)
+          yield* threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [endedRunId]));
         if (!(yield* nukoDecidesFor(threadId))) return false;
         yield* threadDispatch.withLock(threadId, nukoOwnerTurn.tellWhoWaits(threadId, endedRunId));
         return true;

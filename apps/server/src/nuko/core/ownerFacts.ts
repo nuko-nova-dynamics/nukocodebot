@@ -427,7 +427,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
     ...(opensStill ? [{ message: opener, run: active, place: "Opens" as const, item: -1 }] : []),
     ...rows.turnItems.flatMap((item) => {
       const message = isUnreadIn(item) ? byItem.get(item.id) : undefined;
-      return message === undefined || message.id === opener?.id
+      return message === undefined || (opensStill && message.id === opener.id)
         ? []
         : [
             {

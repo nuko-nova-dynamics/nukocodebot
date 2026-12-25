@@ -269,6 +269,7 @@ export const stopsBot = (
   by: ThreadId,
   bot: ThreadId,
   how: "the turn" | "the thread" = "the turn",
+  time = "once",
 ): Steps =>
   Story.perform(
     `another Bot stops ${how}`,
@@ -277,13 +278,25 @@ export const stopsBot = (
       const shell = yield* threads.getThreadShell(bot);
       const stop = {
         threadId: bot,
-        commandId: CommandId.make("command:other-bot-stops"),
+        commandId: CommandId.make(`command:other-bot-stops:${time}`),
         reason: "Stopped by an agent",
         stoppedBy: { threadId: by },
       };
       if (how === "the turn")
         yield* threads.interruptThread({ ...stop, projectId: shell!.projectId });
       else yield* threads.dispatch({ ...stop, type: "thread.stop" });
+    }),
+  );
+
+export const forceStops = (bot: ThreadId, nukoReason?: string): Steps =>
+  Story.perform(
+    `${nukoReason ?? "the owner"} force stops ${bot}`,
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.forceStopThread({
+        threadId: bot,
+        ...(nukoReason === undefined ? {} : { nukoReason }),
+      });
     }),
   );
 
