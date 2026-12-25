@@ -19,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -28,6 +29,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { nukoAlertTextOf, nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
+import { makeNukoStoreOldTexts } from "../../oldTexts.ts";
 import { makeNukoRunVisibility } from "../../runVisibility.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -65,9 +67,11 @@ type Step =
   | { readonly saves: string }
   | { readonly end: OrchestrationV2Run["status"] };
 
+let written = 0;
 const startRun = Effect.fnUntraced(function* (bot: ThreadId, by: "owner" | "routine" | "studio") {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const messageId = MessageId.make(`start:${bot}:${by}`);
+  written += 1;
+  const messageId = MessageId.make(`start:${bot}:${by}:${written}`);
   yield* orchestrator.dispatch({
     type: "message.dispatch",
     commandId: CommandId.make(`dispatch:${messageId}`),
@@ -114,7 +118,6 @@ const newBot = Effect.fnUntraced(function* (name: string) {
   return bot;
 });
 
-let written = 0;
 const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: ReadonlyArray<Step>) {
   const sink = yield* EventSink.EventSinkV2;
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -617,6 +620,81 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       yield* setOpening(source, "owner");
       yield* play(bot, runId, ANSWERS);
       assert.deepStrictEqual(yield* values(bot, runId), { "The list is printed.": null });
+    }),
+  );
+
+  // Regression for #483
+  it.effect("#483 stores for old turns what the chat showed, and changes nothing else", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const bot = yield* newBot("old turns");
+      const owners = yield* startRun(bot, "owner");
+      yield* play(bot, owners, [
+        { text: "Looking.", phase: "commentary" },
+        { tool: "list" },
+        { text: "On it.", phase: "final_answer" },
+        { end: "completed" },
+      ]);
+      const NOTE: ReadonlyArray<Step> = [
+        { tool: "mail" },
+        { text: "Private note.", phase: "final_answer" },
+      ];
+      const THEN_ALEX: ReadonlyArray<Step> = [
+        { owner: "Any news?" },
+        { tool: "calendar" },
+        { text: "Friday." },
+        { end: "completed" },
+      ];
+      const noted = yield* startRun(bot, "routine");
+      yield* play(bot, noted, [...NOTE, { studio: "Is it done?" }, ...THEN_ALEX]);
+      const asked = yield* startRun(bot, "studio");
+      yield* play(bot, asked, [{ text: "It is free.", phase: "final_answer" }, ...THEN_ALEX]);
+      const alone = yield* startRun(bot, "routine");
+      yield* play(bot, alone, [{ text: "Nothing new." }, { end: "completed" }]);
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_remove(payload_json, '$.nukoShows') WHERE thread_id = ${bot}
+      `;
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_remove(payload_json, '$.nukoVisibility', '$.nukoOwnerJoinedItemId')
+        WHERE thread_id = ${bot}
+      `;
+      const everythingElse = Effect.all([
+        sql`SELECT count(*) AS events FROM orchestration_v2_events`,
+        sql`SELECT * FROM orchestration_v2_projection_threads ORDER BY thread_id`,
+        sql`SELECT * FROM orchestration_v2_projection_runs ORDER BY run_id`,
+        sql`SELECT * FROM orchestration_v2_projection_messages ORDER BY message_id`,
+        sql`
+          SELECT turn_item_id, ordinal, status, json_remove(payload_json, '$.nukoShows') AS payload
+          FROM orchestration_v2_projection_turn_items ORDER BY turn_item_id
+        `,
+      ]);
+      const before = yield* everythingElse;
+      const storesOldTexts = TestClock.withLive(makeNukoStoreOldTexts(sql, store)());
+      yield* storesOldTexts;
+      assert.deepStrictEqual(yield* values(bot, owners), {
+        "Looking.": "kept",
+        "On it.": "answer",
+      });
+      assert.deepStrictEqual(yield* values(bot, noted), {
+        "Private note.": "kept",
+        "Friday.": "answer",
+      });
+      assert.deepStrictEqual(yield* values(bot, asked), {
+        "It is free.": "answer",
+        "Friday.": "answer",
+      });
+      assert.deepStrictEqual(yield* values(bot, alone), { "Nothing new.": "kept" });
+      assert.deepStrictEqual(yield* everythingElse, before);
+
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_remove(payload_json, '$.nukoShows') WHERE run_id = ${alone}
+      `;
+      yield* storesOldTexts;
+      assert.deepStrictEqual(yield* values(bot, alone), { "Nothing new.": null });
     }),
   );
 

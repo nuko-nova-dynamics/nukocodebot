@@ -19,6 +19,7 @@ import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; 
 import { NUKO_WAKE_MILESTONES, nukoBackfillApprovalLapses } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
+import { makeNukoStoreOldTexts } from "../nuko/oldTexts.ts";
 import {
   ensureUserDeliveryOutboxTable,
   makeNukoUserDeliveryProcessor,
@@ -218,6 +219,10 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true })),
     );
     yield* forkParked(nukoChatLine.backfill().pipe(Effect.ignoreCause({ log: true }))); // nuko:
+    if (Option.isSome(sql))
+      yield* forkParked(
+        makeNukoStoreOldTexts(sql.value, projections)().pipe(Effect.ignoreCause({ log: true })),
+      );
     // nuko: ensure outbox table and drain any unconfirmed Bot-to-user replies from before restart.
     if (Option.isSome(sql) && nukoUserDelivery !== null) {
       yield* forkParked(
