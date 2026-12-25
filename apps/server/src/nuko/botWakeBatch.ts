@@ -26,7 +26,6 @@ export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 // Well under the 120,000 characters a dispatched message may carry.
 const BATCH_MAX_CHARS = 100_000;
 
-
 export const JOIN_COMMAND_PREFIX = "bot-wake-join:";
 export const WITHDRAW_COMMAND_PREFIX = "bot-wake-withdraw:";
 
