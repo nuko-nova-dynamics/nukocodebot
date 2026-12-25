@@ -58,7 +58,9 @@ describe("tests that lint leaves to the split jobs", () => {
         NodePath.join(root, "apps/server"),
         `${shard}/${shards.length}`,
       );
-      for (const file of files) server.add(NodePath.relative(root, file));
+      for (const file of files) {
+        server.add(NodePath.relative(root, file).replaceAll("\\", "/"));
+      }
     }
     expect([...split].filter((file) => file.startsWith("apps/server/")).sort()).toEqual(
       [...server].sort(),

@@ -5,6 +5,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
+import { vitePlusCommand } from "../check-changed-command.ts";
+
 export const SPLIT_TEST_JOBS = ["test", "test_web", "test_server"] as const;
 type Outputs = { test_packages: string } & Record<(typeof SPLIT_TEST_JOBS)[number], boolean>;
 type Plan = {
@@ -26,17 +28,17 @@ export async function splitJobTests(outputs: Outputs, root: string) {
     test_web: "@t3tools/web",
     test_server: "t3",
   };
-  const vp = NodePath.join(root, "node_modules/.bin/vp");
   const commands: Array<{ cwd: string; program: string; args: string[] }> = [];
   for (const job of SPLIT_TEST_JOBS.filter((name) => outputs[name])) {
     const filters = packages[job].split(" ").flatMap((name) => ["--filter", name]);
-    const { stdout } = await execFile(vp, ["run", "--dry-run", "--json", ...filters, "test"], {
+    const plan = vitePlusCommand(["run", "--dry-run", "--json", ...filters, "test"]);
+    const { stdout } = await execFile(...plan, {
       cwd: root,
       maxBuffer: 64 * 1024 * 1024,
     });
     for (const task of Object.values((JSON.parse(stdout) as Plan).plan)) {
       for (const { program, args } of task.steps) {
-        if (!args[0]?.endsWith("/vitest.mjs") || args[1] !== "run") continue;
+        if (!args[0] || !/[\\/]vitest\.mjs$/.test(args[0]) || args[1] !== "run") continue;
         const list = [args[0], "list", "--filesOnly", ...args.slice(2)];
         commands.push({ cwd: NodePath.join(root, task.package), program, args: list });
       }
