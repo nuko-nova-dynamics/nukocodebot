@@ -1,5 +1,4 @@
-import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as DateTime from "effect/DateTime";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -7,22 +6,31 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
-import { nukoStoredPreview } from "../notifications/messagedKind.ts";
-import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { ownerWords } from "../owner.ts";
 import {
-  ensureCardOrders,
-  fileUnderOrder,
-  markOwnWork,
+  ensureOrderWorkers,
+  filedWorker,
+  fileLaunched,
+  fileWorker,
+  mayBeANewOrder,
+  newOrder,
+  orderForLaunch,
   orderOfTurn,
-  ownerOrderInTurn,
-  recordLaunch,
+  type Worker,
 } from "./cardOrders.ts";
-import { ensureOrderNames, nameOrder, namedOrder } from "./orderName.ts";
+import { ensureOrderNames, namedOrder, orderNamed } from "./orderName.ts";
+import { nukoStatusCardSwitch } from "./switch.ts";
 
-const UNNAMED =
-  "This order has no name on the owner's status card yet. Call t3_bot_order_name once with what they asked for, in their words.";
+interface LaunchInput {
+  readonly ownWork?: boolean | undefined;
+  readonly orderName?: string | undefined;
+}
 
-const QUOTE_MAX_CHARS = 80;
+const nameIt = () =>
+  `This worker is running, but their status card leaves it out: it has no order of ${ownerWords().name}'s yet. If it is part of one, call t3_bot_order_name now with this worker's threadId and the order's name: what they asked for, in plain words, at most 45 characters. Use the same name for every worker of one order.`;
+
+const stillUnder = (name: string) =>
+  `This worker still counts as "${name}" on the status card. If what ${ownerWords().name} just wrote is a different order, call t3_bot_order_name with this worker's threadId and that order's name.`;
 
 const NOTHING: { readonly filedUnder?: string; readonly orderUnnamed?: string } = {};
 
@@ -37,55 +45,53 @@ const botTurn = Effect.gen(function* () {
   const run = invocation?.nukoCallerRun;
   if (sql === undefined || threads === undefined || invocation?.thread?.bot !== true || run == null)
     return undefined;
+  if (!(yield* yield* nukoStatusCardSwitch)) return undefined;
+  yield* ensureOrderWorkers(sql);
+  yield* ensureOrderNames(sql);
   return { sql, threads, botThreadId: invocation.thread.threadId, runId: run.id };
 });
 
-const wordsOfOrder = Effect.fnUntraced(function* (
-  threads: ThreadManagementService.ThreadManagementServiceShape,
-  botThreadId: ThreadId,
-  order: string,
+const quietly = <A, E, R>(effect: Effect.Effect<A, E, R>, otherwise: A) =>
+  effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not file work for the status card.", { cause }).pipe(
+        Effect.as(otherwise),
+      ),
+    ),
+  );
+
+export const nukoCardAfterLaunch = Effect.fn("Nuko.cardAfterLaunch")(function* (
+  input: LaunchInput,
+  worker: { readonly environmentId: string; readonly threadId: ThreadId } | null,
 ) {
-  const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
-    messageRunIds: [RunId.make(order)],
-    messageRoles: ["user"],
-  });
-  const words = nukoStoredPreview(messages.find(nukoIsOwnerMessage)?.text)?.trim();
-  return words ? { filedUnder: words.slice(0, QUOTE_MAX_CHARS) } : {};
+  return yield* quietly(
+    Effect.gen(function* () {
+      const turn = yield* botTurn;
+      if (turn === undefined) return NOTHING;
+      const { sql, threads, botThreadId, runId } = turn;
+      if (input.ownWork === true) {
+        if (worker !== null) yield* fileLaunched(sql, input, { botThreadId, ...worker });
+        return NOTHING;
+      }
+      const orderName =
+        input.orderName !== undefined && holdsSecretValue(input.orderName)
+          ? undefined
+          : input.orderName;
+      const traced = yield* orderForLaunch(sql, threads, botThreadId, runId, orderName);
+      const place = worker === null ? undefined : { botThreadId, ...worker };
+      const filed = place && (yield* filedWorker(sql, place));
+      if (place !== undefined && (filed === undefined || orderName !== undefined))
+        yield* fileWorker(sql, place, traced);
+      const order = filed === undefined || orderName !== undefined ? traced.order : filed.order_id;
+      const name = order === null ? undefined : yield* namedOrder(sql, botThreadId, order);
+      return name === undefined ? { orderUnnamed: nameIt() } : { filedUnder: name };
+    }),
+    NOTHING,
+  );
 });
 
-export const nukoCardAfterLaunch = Effect.fn("Nuko.cardAfterLaunch")(
-  function* (
-    input: { readonly ownWork?: boolean | undefined },
-    worker: { readonly environmentId: string; readonly threadId: ThreadId } | null,
-  ) {
-    const turn = yield* botTurn;
-    if (turn === undefined) return NOTHING;
-    const { sql, threads, botThreadId, runId } = turn;
-    if (worker !== null) yield* markOwnWork(sql, input, { botThreadId, ...worker });
-    if (input.ownWork === true) return NOTHING;
-    yield* ensureCardOrders(sql);
-    const from = yield* orderOfTurn(sql, threads, botThreadId, runId);
-    if (from === null) return NOTHING;
-    const at = DateTime.formatIso(yield* DateTime.now);
-    const order =
-      worker === null
-        ? from.order
-        : yield* recordLaunch(sql, { botThreadId, ...worker }, from.order, at);
-    if (order === null) return NOTHING;
-    yield* ensureOrderNames(sql);
-    const name = yield* namedOrder(sql, botThreadId, order);
-    if (name !== undefined) return { filedUnder: name };
-    return { ...(yield* wordsOfOrder(threads, botThreadId, order)), orderUnnamed: UNNAMED };
-  },
-  Effect.catchCause((cause) =>
-    Effect.logWarning("Could not note a launch for the status card.", { cause }).pipe(
-      Effect.as(NOTHING),
-    ),
-  ),
-);
-
 export const nukoCardOnAnswer =
-  (input: Parameters<typeof nukoCardAfterLaunch>[0], environmentId: string) =>
+  (input: LaunchInput, environmentId: string) =>
   <A extends object, E, R>(launch: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
       const answer = yield* launch;
@@ -95,22 +101,55 @@ export const nukoCardOnAnswer =
       return { ...answer, ...(yield* nukoCardAfterLaunch(input, worker)) };
     });
 
-export const nameOrderOfTurn = Effect.fn("Nuko.nameOrderOfTurn")(function* (
+export const nukoCardOnSend =
+  (threadId: ThreadId, environmentId: string) =>
+  <A extends object, E, R>(send: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const note = yield* quietly(
+        Effect.gen(function* () {
+          const turn = yield* botTurn;
+          if (turn === undefined) return undefined;
+          const { sql, threads, botThreadId, runId } = turn;
+          const worker: Worker = { botThreadId, environmentId, threadId };
+          const filed = yield* filedWorker(sql, worker);
+          if (filed === undefined || filed.own_work === 1) return undefined;
+          if (filed.order_id === null) return nameIt();
+          if (!(yield* mayBeANewOrder(sql, threads, worker, runId))) return undefined;
+          const name = yield* namedOrder(sql, botThreadId, filed.order_id);
+          return name === undefined ? nameIt() : stillUnder(name);
+        }),
+        undefined,
+      );
+      const sent = yield* send;
+      return note === undefined ? sent : { ...sent, orderUnnamed: note };
+    });
+
+export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
   name: string,
-  worker?: string,
+  threadId: string,
 ) {
   const turn = yield* botTurn;
   if (turn === undefined || holdsSecretValue(name)) return false;
   const { sql, threads, botThreadId, runId } = turn;
-  yield* ensureCardOrders(sql);
-  const order =
-    worker === undefined
-      ? (yield* orderOfTurn(sql, threads, botThreadId, runId))?.order
-      : yield* ownerOrderInTurn(threads, botThreadId, runId);
-  if (order == null) return false;
-  if (worker !== undefined && !(yield* fileUnderOrder(sql, botThreadId, worker, order)))
-    return false;
-  yield* ensureOrderNames(sql);
-  yield* nameOrder(sql, botThreadId, order, name);
-  return (yield* namedOrder(sql, botThreadId, order)) !== undefined;
+  const [place] = yield* sql<{
+    readonly environment_id: string;
+    readonly order_id: string | null;
+    readonly given_run: string | null;
+  }>`
+    SELECT environment_id, order_id, given_run FROM nuko_order_workers
+    WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId}
+  `;
+  if (place === undefined) return false;
+  const known = yield* orderNamed(sql, botThreadId, name);
+  const { given } = yield* orderOfTurn(sql, threads, botThreadId, runId);
+  const run = place.order_id === null ? (place.given_run ?? given) : (given ?? place.given_run);
+  const order = known ?? (run === null ? null : yield* newOrder(sql, botThreadId, run, name));
+  if (order === null) return false;
+  const environmentId = place.environment_id;
+  yield* fileWorker(
+    sql,
+    { botThreadId, environmentId, threadId: ThreadId.make(threadId) },
+    { order },
+  );
+  return true;
 });

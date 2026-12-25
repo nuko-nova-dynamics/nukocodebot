@@ -20,6 +20,7 @@ import {
   nukoWithBoxDescription, // nuko:
 } from "@t3tools/contracts/nuko/boxes";
 import {
+  NukoOrderName, // nuko:
   NukoOwnWork, // nuko:
 } from "@t3tools/contracts/nuko/jobStatus";
 import {
@@ -256,6 +257,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     // nuko: a Bot's worker gets only the Bot's own tools it is handed here by name.
     botTools: Schema.optional(NukoBotWorkerToolNames),
+    orderName: NukoOrderName, // nuko:
     ownWork: Schema.optional(NukoOwnWork), // nuko:
     box: Schema.optional(NukoBoxOption), // nuko: a new instabox box for this thread (nuko/boxes)
     // nuko: Bots pass true to bypass the already-handled advisory guard when distinct or requested.

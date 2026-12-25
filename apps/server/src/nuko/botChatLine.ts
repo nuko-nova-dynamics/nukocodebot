@@ -8,6 +8,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { nukoQuestionAnswerQuestionId, nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
+import { nukoJobStatusFromToolItem } from "@t3tools/shared/nuko/chatEvent";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -57,6 +58,7 @@ const itemAt = (item: OrchestrationV2TurnItem) =>
 /** What the Bot sent with `send_to_user`, which its chat shows as soon as the tool completes. */
 const sentLine = (item: OrchestrationV2TurnItem): ShownLine | null => {
   if (item.type !== "dynamic_tool" || item.status !== "completed") return null;
+  if (nukoJobStatusFromToolItem(item) !== undefined) return null;
   const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
   if (text === undefined) return null;
   return {

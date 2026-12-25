@@ -25,3 +25,9 @@ export const namedOrder = (sql: SqlClient.SqlClient, botThreadId: ThreadId, orde
   sql<{ readonly name: string }>`
     SELECT name FROM nuko_order_names WHERE bot_thread_id = ${botThreadId} AND order_id = ${order}
   `.pipe(Effect.map(([row]) => row?.name));
+
+export const orderNamed = (sql: SqlClient.SqlClient, botThreadId: ThreadId, name: string) =>
+  sql<{ readonly order_id: string }>`
+    SELECT order_id FROM nuko_order_names
+    WHERE bot_thread_id = ${botThreadId} AND name = ${name} COLLATE NOCASE LIMIT 1
+  `.pipe(Effect.map(([row]) => row?.order_id));

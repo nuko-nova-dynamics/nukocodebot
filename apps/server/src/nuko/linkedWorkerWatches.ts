@@ -46,7 +46,10 @@ import { makeNukoAskSourcePort } from "./askSourcePort.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { awaitedWorkActivityAt, OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerStillWorking } from "./openWork/stillWorking.ts";
 import { isManagedBox, setAwakeBoxReadListener } from "./boxes/registry.ts";
 import { isDeletedBox } from "./boxes/store.ts";
@@ -318,6 +321,12 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         ? awaitedWorkActivityAt(lastStepAtMs, nowMs)
         : effectiveActivityAtMs,
       waitingForInput: thread.pendingRequestCount > 0,
+      waitsOnChecks:
+        activeRun === undefined &&
+        (thread.pendingBackgroundTasks ?? []).length > 0 &&
+        (thread.pendingBackgroundTasks ?? []).every(isPullRequestWatchTask),
+      merged: thread.nukoMergedPullRequests,
+      lastTurnEndedAt: thread.nukoLastTurnEndedAt,
     });
   }
 

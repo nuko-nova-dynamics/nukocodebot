@@ -40,6 +40,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { noticeFate, noticeForLater } from "../wakeNews.ts";
@@ -89,8 +90,9 @@ import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedKind.ts";
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
-import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
-import { ensureOrderNames } from "../jobStatus/orderName.ts";
+import { recordLinkedParts, recordWork } from "../jobStatus/cardOrders.ts";
+import { makeNukoJobStatus } from "../jobStatus/jobStatus.ts";
+import { nukoStatusCardSwitch } from "../jobStatus/switch.ts";
 import { isNoToSomethingElse } from "../pullRequests/namedPullRequests.ts";
 import {
   answerIdOf,
@@ -160,6 +162,11 @@ export class OpenWork extends Context.Service<
       /** The newest new item on the thread, in epoch ms, when the read found any. */
       readonly activityAtMs: number | undefined;
       readonly waitingForInput: boolean;
+      readonly waitsOnChecks?: boolean;
+      readonly lastTurnEndedAt?: string | undefined;
+      readonly merged?:
+        | ReadonlyArray<{ readonly url: string; readonly linkedAt: string }>
+        | undefined;
     }) => Effect.Effect<void>;
     readonly linkedEnded: (input: {
       readonly botThreadId: ThreadId;
@@ -477,10 +484,13 @@ const make = Effect.gen(function* () {
   yield* ensureOpenWorkTable(sql);
   yield* ensurePassedOnTable(sql);
   yield* ensureMergeAnswersTable(sql);
-  yield* ensureCardOrders(sql).pipe(
-    Effect.andThen(ensureOrderNames(sql)),
-    Effect.ignoreCause({ log: true }),
-  );
+  const jobStatus = yield* makeNukoJobStatus({
+    sql,
+    projections,
+    eventSink: yield* EventSink.EventSinkV2,
+    newId,
+    isOn: yield* nukoStatusCardSwitch,
+  });
   const continuationEnd = yield* makeRestartContinuationEnd;
 
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
@@ -497,6 +507,7 @@ const make = Effect.gen(function* () {
   const seen = new Set<string>();
   let localOpen = new Map<string, ReadonlyArray<string>>();
   const pendingActivity = new Map<string, number>();
+  const compactingRuns = new Set<RunId>();
 
   const refreshLocalOpen = store.allOpen.pipe(
     Effect.map((rows) => {
@@ -546,7 +557,11 @@ const make = Effect.gen(function* () {
       Effect.andThen(
         Effect.forEach(
           new Set(botThreadIds),
-          (id) => syncConfig(ThreadId.make(id)).pipe(Effect.ignoreCause({ log: true })),
+          (id) =>
+            syncConfig(ThreadId.make(id)).pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.andThen(jobStatus.sync(ThreadId.make(id))),
+            ),
           { discard: true },
         ),
       ),
@@ -808,35 +823,6 @@ const make = Effect.gen(function* () {
     return row.job_by_owner === null ? null : { kind: "unrequested" };
   };
 
-  const cardOrder = Effect.fn("OpenWork.cardOrder")(
-    function* (
-      worker: {
-        readonly botThreadId: ThreadId;
-        readonly environmentId: string;
-        readonly threadId: ThreadId;
-        readonly runId: RunId | null;
-      },
-      kind: "assignment" | "followUp",
-      turnRunId: RunId | undefined,
-      grantedRunId: string | undefined,
-      at: string,
-    ) {
-      const { botThreadId, environmentId, threadId, runId } = worker;
-      const before = yield* store.byKey(botThreadId, environmentId, threadId);
-      const sameRun = before !== undefined && runId !== null && before.run_id === runId;
-      const startsJob =
-        before === undefined || (!sameRun && (kind === "assignment" || !isOpen(before)));
-      const turn =
-        turnRunId === undefined
-          ? null
-          : yield* orderOfTurn(sql, projections, botThreadId, turnRunId);
-      const from =
-        turn ?? (grantedRunId === undefined ? null : { order: grantedRunId, byOwner: true });
-      yield* recordCardOrder(sql, worker, from, startsJob, at);
-    },
-    Effect.ignoreCause({ log: true }),
-  );
-
   const openItem = Effect.fn("OpenWork.openItem")(function* (
     input: {
       readonly botThreadId: ThreadId;
@@ -987,13 +973,13 @@ const make = Effect.gen(function* () {
             return merged === undefined ? undefined : serializeStoredGrant(merged);
           }
         : undefined;
-    yield* cardOrder(
+    yield* recordWork(
+      sql,
+      projections,
       input,
-      kind,
       input.dispatchedBotTurn?.personRunId ?? callerRun?.id,
-      isOnlyAHold ? undefined : derivedGrant?.originRunId,
-      iso(now),
-    );
+      input.launched === true,
+    ).pipe(Effect.ignoreCause({ log: true }));
     const opened = yield* store.open(
       {
         id: yield* newId,
@@ -1060,9 +1046,20 @@ const make = Effect.gen(function* () {
 
   const onDomainEvent: OpenWork["Service"]["onDomainEvent"] = Effect.fnUntraced(
     function* (event) {
+      yield* jobStatus.onDomainEvent(event);
       if (event.type === "turn-item.updated") {
         const ids = localOpen.get(event.threadId);
         if (ids === undefined) return;
+        const { runId, type } = event.payload;
+        if (
+          type === "user_message" &&
+          event.payload.idleCompaction !== undefined &&
+          runId !== null
+        ) {
+          if (compactingRuns.size >= SEEN_LIMIT) compactingRuns.clear();
+          compactingRuns.add(runId);
+        }
+        if (type === "compaction" || (runId !== null && compactingRuns.has(runId))) return;
         const at = DateTime.toEpochMillis(event.payload.updatedAt);
         for (const id of ids) pendingActivity.set(id, Math.max(pendingActivity.get(id) ?? 0, at));
         return;
@@ -1467,7 +1464,13 @@ const make = Effect.gen(function* () {
           : !input.waitingForInput && row.state === "needsInput"
             ? yield* store.transition(row.id, expect, "running", at, { touchActivity: true })
             : false;
-      if (moved || (title !== "" && title !== row.title)) yield* changed([input.botThreadId]);
+      const hasNewParts = yield* recordLinkedParts(sql, input, {
+        waits: input.waitsOnChecks === true,
+        merged: input.merged,
+        lastTurnEndedAt: input.lastTurnEndedAt,
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (moved || hasNewParts || (title !== "" && title !== row.title))
+        yield* changed([input.botThreadId]);
     },
     Effect.ignoreCause({ log: true }),
   );

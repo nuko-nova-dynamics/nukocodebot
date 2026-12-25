@@ -2,7 +2,10 @@ import { deliverLaunchNotice, launchNoticeClaimed } from "../../../nuko/autoSett
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
-import { nukoCardAfterLaunch, nukoCardOnAnswer } from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
+import {
+  nukoCardAfterLaunch, // nuko:
+  nukoCardOnAnswer, // nuko:
+} from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:

@@ -9,7 +9,10 @@ import {
   NukoListedOpenWorkDismissInput,
 } from "@t3tools/contracts/nuko/botChat";
 import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import { WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
@@ -61,7 +64,9 @@ export interface Shell {
     openWork?: ReadonlyArray<NukoOpenWorkItem>;
     openWorkHidden?: number;
     messagedAt?: string;
+    chatLine?: { at: string; text?: string };
   } | null;
+  pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
   archivedAt: string | null;
   deletedAt: string | null;
   activeRunId: RunId | null;

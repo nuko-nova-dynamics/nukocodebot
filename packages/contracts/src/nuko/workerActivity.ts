@@ -30,6 +30,10 @@ export const nukoWorkerActivityFields = {
   /** True while the active run awaits a declared background task or subagent; absent from older peers. */
   nukoAwaitingBackgroundWork: Schema.optional(Schema.Boolean),
   nukoCommandRunning: Schema.optional(Schema.Boolean),
+  nukoLastTurnEndedAt: Schema.optional(IsoDateTime),
+  nukoMergedPullRequests: Schema.optional(
+    Schema.Array(Schema.Struct({ url: Schema.String, linkedAt: Schema.String })),
+  ),
   /** Bounded, redacted recent settled tool outcomes for active livelock detection; opt-in for watch polls only. */
   nukoRecentToolOutcomes: Schema.optional(Schema.Array(NukoWorkerToolOutcome)),
 };

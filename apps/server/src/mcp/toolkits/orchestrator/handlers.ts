@@ -35,7 +35,10 @@ import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { nukoCardAfterLaunch } from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
+import {
+  nukoCardAfterLaunch, // nuko:
+  nukoCardOnSend, // nuko:
+} from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
@@ -282,9 +285,10 @@ const handlers = {
             text: input.message,
             includeOwnerMessage: input.includeOwnerMessage,
           }); // nuko:
-          return yield* service
-            .sendToThread(scope, input)
-            .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:
+          return yield* service.sendToThread(scope, input).pipe(
+            Effect.flatMap((sent) => nukoMarkHandoff(input, sent)),
+            nukoCardOnSend(input.threadId, ""), // nuko:
+          );
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
@@ -297,7 +301,7 @@ const handlers = {
           happened: sent.happened ?? nukoDeliveryNote(sent.delivery, {}), // nuko: older machine
         });
         return nukoStampForwardedHandoffEnvironment(next, environmentId); // nuko:
-      }),
+      }).pipe(nukoCardOnSend(input.threadId, environmentId)), // nuko:
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
