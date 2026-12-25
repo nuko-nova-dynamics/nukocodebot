@@ -139,17 +139,21 @@ const missingIn = (seed: number) =>
       const missing = expected.filter((words) => !listed.has(words));
       return missing.length === 0
         ? []
-        : [`${seed}: ${isLinked ? "linked" : "local"}, ${starts}, ${worker}, ${mark}, ${said.length}: ${missing.join(" | ")}`];
+        : [
+            `${seed}: ${isLinked ? "linked" : "local"}, ${starts}, ${worker}, ${mark}, ${said.length}: ${missing.join(" | ")}`,
+          ];
     }),
   );
 
 describe("the owner's words a Bot passes to a worker", () => {
   // Regression for #521
-  it.effect.each([0, 1, 2, 3])("#521 are never missing from what the check lists, group %i", (group) =>
-    Effect.gen(function* () {
-      const seeds = Array.from({ length: 20 }, (_, n) => group * 20 + n);
-      const missing = yield* Effect.forEach(seeds, missingIn);
-      assert.deepStrictEqual(missing.flat(), []);
-    }),
+  it.effect.each([0, 1, 2, 3])(
+    "#521 are never missing from what the check lists, group %i",
+    (group) =>
+      Effect.gen(function* () {
+        const seeds = Array.from({ length: 20 }, (_, n) => group * 20 + n);
+        const missing = yield* Effect.forEach(seeds, missingIn);
+        assert.deepStrictEqual(missing.flat(), []);
+      }),
   );
 });

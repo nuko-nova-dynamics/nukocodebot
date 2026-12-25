@@ -35,7 +35,8 @@ const markedIn = (text: string): ReadonlyArray<string> => {
     .filter((words) => words.trim() !== "");
 };
 
-const typedIn = ({ text }: Pick<OwnerText, "text">) => ownerSaid(text.replace(CITATION, " ")).trim();
+const typedIn = ({ text }: Pick<OwnerText, "text">) =>
+  ownerSaid(text.replace(CITATION, " ")).trim();
 
 const openingOf = (typed: string) => onlyWords(typed.split(/[.,;:!?\n]/u)[0] ?? "");
 
@@ -54,7 +55,12 @@ export const ownerTextsPassedOn = (
   const newestFirst = owners
     .map((owner) => {
       const typed = typedIn(owner);
-      return { owner, words: onlyWords(typed), opening: openingOf(typed), all: onlyWords(owner.text) };
+      return {
+        owner,
+        words: onlyWords(typed),
+        opening: openingOf(typed),
+        all: onlyWords(owner.text),
+      };
     })
     .toSorted((left, right) => right.owner.sentAtMs - left.owner.sentAtMs);
   const unmarked = new Map<string, OwnerText>();
@@ -127,7 +133,8 @@ export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function*
   const owners = yield* store.ownerTexts(botThreadId, enteredAt);
   const turn =
     isPassing && run !== null && threads !== undefined
-      ? yield* nukoAttestedTurn(threads, botThreadId, run) : undefined;
+      ? yield* nukoAttestedTurn(threads, botThreadId, run)
+      : undefined;
   const newest = owners.toSorted((left, right) => right.sentAtMs - left.sentAtMs)[0];
   const messageIds = new Set([
     ...ownerTextsPassedOn(text, owners).map(({ id }) => id),

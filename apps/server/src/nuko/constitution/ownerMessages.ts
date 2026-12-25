@@ -75,7 +75,10 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
       };
     });
     const isBeforeAll = own[0] !== undefined && sentAt(own[0]) < Math.min(sinceMs, passedSinceMs);
-    if (messages.length < limit || (isBeforeAll && passed.length === passedOn.size && !said[0]!.counts))
+    if (
+      messages.length < limit ||
+      (isBeforeAll && passed.length === passedOn.size && !said[0]!.counts)
+    )
       return said.filter(({ counts }) => counts);
   }
 });

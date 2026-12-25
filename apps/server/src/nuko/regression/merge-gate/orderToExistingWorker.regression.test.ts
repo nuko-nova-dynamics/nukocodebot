@@ -634,25 +634,27 @@ describe("an order handed to a worker the Bot already has", () => {
   );
 
   // Regression for #521
-  it.effect("#521 lists an older hold quoted to a worker started from an ordered one's report", () =>
-    play((world) =>
-      Effect.gen(function* () {
-        const hold = "Don't merge the menu changes.";
-        yield* world.says("owner", harbor, "turn-1", hold, pm(1));
-        yield* world.endTurn;
-        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
-        yield* world.messages(checkout, "Menu", pm(3, 1));
-        yield* world.endTurn;
-        yield* world.says("bot", harbor, "turn-4", "The list is ready.", pm(4), {
-          senderThreadId: checkout,
-        });
-        const text = `The owner wrote before: "${hold}"`;
-        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
-        yield* world.endTurn;
-        assert.include(yield* listed(world, menu), hold);
-        assert.strictEqual(verdict(yield* world.check(menu)), "waits: withheld");
-      }),
-    ),
+  it.effect(
+    "#521 lists an older hold quoted to a worker started from an ordered one's report",
+    () =>
+      play((world) =>
+        Effect.gen(function* () {
+          const hold = "Don't merge the menu changes.";
+          yield* world.says("owner", harbor, "turn-1", hold, pm(1));
+          yield* world.endTurn;
+          yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+          yield* world.messages(checkout, "Menu", pm(3, 1));
+          yield* world.endTurn;
+          yield* world.says("bot", harbor, "turn-4", "The list is ready.", pm(4), {
+            senderThreadId: checkout,
+          });
+          const text = `The owner wrote before: "${hold}"`;
+          yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
+          yield* world.endTurn;
+          assert.include(yield* listed(world, menu), hold);
+          assert.strictEqual(verdict(yield* world.check(menu)), "waits: withheld");
+        }),
+      ),
   );
 
   // Regression for #521
