@@ -20,7 +20,7 @@ const step = (name: string, holds: string) =>
   job(name)
     .split(/\n {6}- /)
     .find((text) => `${text}\n`.includes(holds)) ?? "";
-const conditions = (text: string) => text.match(/^ {8}if:.*$/gm) ?? [];
+const conditions = (text: string) => text.match(/^(?: {8})?if:.*$/gm) ?? [];
 const everything = { test: true, test_packages: "", test_web: true, test_server: true };
 
 const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "-z"], {
