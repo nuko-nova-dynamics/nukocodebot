@@ -402,6 +402,7 @@ export function nukoExtractPeerChat(
   const peerHandoffIds = new Set<string>();
   const peersByKey = new Map<string, NukoPeerRef>();
   const runHasPhaseLabel = new Set<string>();
+  const runHasFinalAnswer = new Set<string>();
 
   const registerPeer = (candidate: NukoPeerRef): NukoPeerRef => {
     const merged = mergePeerRef(peersByKey.get(candidate.key), candidate);
@@ -513,6 +514,7 @@ export function nukoExtractPeerChat(
     } else if (entry.kind === "assistant") {
       if (entry.runId !== null && entry.phase !== undefined) {
         runHasPhaseLabel.add(entry.runId);
+        if (entry.phase === "final_answer") runHasFinalAnswer.add(entry.runId);
       }
     }
   }
@@ -572,11 +574,13 @@ export function nukoExtractPeerChat(
     return { kind: "other" };
   };
 
+  const closingTextByRun = new Map<string, string>();
   const settledFinalAnswerId = (runId: string) => {
     const candidate = finalAnswerByRun.get(runId);
     if (candidate === undefined || peerReplyPeerById.has(candidate.id)) return undefined;
     const settled = runHasPhaseLabel.has(runId)
-      ? candidate.phase === "final_answer"
+      ? candidate.phase === "final_answer" ||
+        (!runHasFinalAnswer.has(runId) && closingTextByRun.get(runId) === candidate.id)
       : !candidate.followedByWork;
     return settled ? candidate.id : undefined;
   };
@@ -585,6 +589,7 @@ export function nukoExtractPeerChat(
     if (runId == null) {
       lastTextByRun.clear();
       pendingAnswerByRun.clear();
+      closingTextByRun.clear();
       for (const [key, candidate] of lastPeerCandidateByRun) {
         lastPeerCandidateByRun.set(key, { ...candidate, followedByWork: true });
       }
@@ -597,6 +602,7 @@ export function nukoExtractPeerChat(
     if (!bookkeeping) lastTextByRun.delete(runId);
     else if (lastText !== undefined) lastText.thenNoted = true;
     pendingAnswerByRun.delete(runId);
+    closingTextByRun.delete(runId);
     if (sentTextsByRun.has(runId) && commentaryIds.has(lastHumanCandidateByRun.get(runId) ?? "")) {
       const answered = answeredBeforeJoinByRun.get(runId);
       if (answered === undefined) lastHumanCandidateByRun.delete(runId);
@@ -673,6 +679,7 @@ export function nukoExtractPeerChat(
           }
         }
         lastPeerCandidateByRun.delete(runId);
+        closingTextByRun.delete(runId);
       }
     } else if (entry.kind === "handoff" || entry.kind === "group-outbound") {
       noteWork(entry.runId);
@@ -694,6 +701,8 @@ export function nukoExtractPeerChat(
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);
+      if (eligible) closingTextByRun.set(runId, entry.id);
+      else closingTextByRun.delete(runId);
       const showsToOwner =
         owner.kind === "human" || owner.kind === "setup" || finalAnswerOnly(runId);
       if (showsToOwner && sentTextsByRun.get(runId)?.has(entry.text.trim())) continue;

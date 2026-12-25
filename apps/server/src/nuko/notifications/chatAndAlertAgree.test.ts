@@ -78,6 +78,17 @@ const UNLABELLED: ReadonlyArray<Step> = [
   "note",
   "listed",
 ];
+const CLAUDE: ReadonlyArray<Step> = [
+  "comment",
+  "plain",
+  "tool",
+  "note",
+  "listed",
+  "send",
+  "news",
+  "owner",
+  "relay",
+];
 const LONGEST_TURN = 4;
 
 const runId = RunId.make("run:1");
@@ -250,33 +261,66 @@ const chatEntryOf = (item: Shown): NukoPeerScanEntry => {
     : { kind: "sent-to-user", runId, text, listOnly: sentListOnlyFromToolItem(item) };
 };
 
+const repliesOf = Effect.fnUntraced(function* (start: Start, steps: ReadonlyArray<Step>) {
+  const { turnItems, messages, run } = recordsOf(start, steps);
+  const store = makeMemoryProjectionStore({
+    runs: [run],
+    messages,
+    turnItems: [...turnItems],
+    botConfig: {},
+  });
+  const alert = (yield* nukoLoadRunHumanReplies(store as never, botId, runId, messages[0])).map(
+    (reply) => reply.id,
+  );
+  const projection = { messages, runs: [run] } as never;
+  const chat = nukoExtractPeerChat(turnItems.map(chatEntryOf), {
+    activeRunId: null,
+    knownHumanChatRunIds: botChatRunIds(projection),
+    finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
+  });
+  const shown = [
+    ...new Set([...chat.humanAnsweredReplyIds, ...chat.humanFinalReplyIds]),
+  ].toSorted();
+  return { alert, shown };
+});
+
+const EXPECTED: ReadonlyArray<readonly [Start, ReadonlyArray<Step>, ReadonlyArray<number>]> = [
+  ["result joined", ["comment", "tool", "plain"], [4]],
+  ["result joined", ["comment", "tool", "comment", "tool", "plain"], [6]],
+  ["final only", ["comment", "tool", "plain"], [4]],
+  ["final only", ["comment", "tool", "plain", "owner"], [4]],
+  ["result joined", ["comment", "send", "final"], [4]],
+  ["result joined", ["comment", "send", "plain"], [4]],
+  ["final only", ["comment", "send", "final"], [4]],
+  ["final only", ["comment", "send", "plain"], [4]],
+  ["result joined", ["comment", "tool"], []],
+  ["result joined", ["comment", "plain", "tool"], []],
+  ["result joined", ["comment", "plain", "news"], []],
+  ["final only", ["comment", "plain", "news", "comment"], []],
+  ["private", ["comment", "tool", "plain"], []],
+  ["private", ["comment", "tool", "plain", "owner"], []],
+];
+
+it.effect("shows the answer of a turn that labels only its progress notes", () =>
+  Effect.gen(function* () {
+    for (const [start, steps, expected] of EXPECTED) {
+      const { alert, shown } = yield* repliesOf(start, steps);
+      const order = `${start}: ${steps.join(", ")}`;
+      const ids = expected.map((ordinal) => `message-${ordinal}`);
+      assert.deepStrictEqual([order, "chat", ...shown], [order, "chat", ...ids]);
+      assert.deepStrictEqual([order, "alert", ...alert], [order, "alert", ...ids]);
+    }
+  }),
+);
+
 it.effect("the alert picks the replies the chat shows, in every short turn", () =>
   Effect.gen(function* () {
     const differences: string[] = [];
     for (const start of STARTS)
-      for (const steps of [LABELLED, UNLABELLED].flatMap((all) => turnsOf(all, LONGEST_TURN))) {
-        const { turnItems, messages, run } = recordsOf(start, steps);
-        const store = makeMemoryProjectionStore({
-          runs: [run],
-          messages,
-          turnItems: [...turnItems],
-          botConfig: {},
-        });
-        const alert = (yield* nukoLoadRunHumanReplies(
-          store as never,
-          botId,
-          runId,
-          messages[0],
-        )).map((reply) => reply.id);
-        const projection = { messages, runs: [run] } as never;
-        const chat = nukoExtractPeerChat(turnItems.map(chatEntryOf), {
-          activeRunId: null,
-          knownHumanChatRunIds: botChatRunIds(projection),
-          finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
-        });
-        const shown = [
-          ...new Set([...chat.humanAnsweredReplyIds, ...chat.humanFinalReplyIds]),
-        ].toSorted();
+      for (const steps of [LABELLED, UNLABELLED, CLAUDE].flatMap((all) =>
+        turnsOf(all, LONGEST_TURN),
+      )) {
+        const { alert, shown } = yield* repliesOf(start, steps);
         if (alert.join() !== shown.join())
           differences.push(`${start}: ${steps.join(", ")} -> alert ${alert}, chat ${shown}`);
       }
