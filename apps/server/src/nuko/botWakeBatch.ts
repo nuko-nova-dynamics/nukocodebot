@@ -51,7 +51,8 @@ export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
       origin_run_id TEXT,
       needs_you INTEGER NOT NULL DEFAULT 0,
       join_to TEXT,
-      failed_tries INTEGER NOT NULL DEFAULT 0
+      failed_tries INTEGER NOT NULL DEFAULT 0,
+      told_in_run TEXT
     )
   `.pipe(
     // A table from an earlier build of this change lacks the later columns.
@@ -70,6 +71,7 @@ export const ensureBotWakeBatch = (sql: SqlClient.SqlClient) =>
           ["needs_you", "INTEGER NOT NULL DEFAULT 0"],
           ["join_to", "TEXT"],
           ["failed_tries", "INTEGER NOT NULL DEFAULT 0"],
+          ["told_in_run", "TEXT"],
         ] as const,
         ([name, type]) =>
           present.has(name)
@@ -417,6 +419,9 @@ export const untoldBatches = (sql: SqlClient.SqlClient, wakes = sql`wake.text <>
       ON message.message_id = ${NUKO_UPDATE_PREFIX} || wake.batch_id
     WHERE wake.sent_at IS NOT NULL AND ${wakes}
     UNION
+    SELECT wake.batch_id, wake.told_in_run FROM nuko_bot_wakes AS wake
+    WHERE wake.told_in_run IS NOT NULL AND wake.sent_at IS NOT NULL AND ${wakes}
+    UNION
     SELECT carrying.batch_id, later.run_id
     FROM carrying
     JOIN orchestration_v2_projection_runs AS earlier
@@ -576,22 +581,45 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
     `;
     return batch;
   }),
-  told: (botThreadId: ThreadId, key: string, at: number, ended: BatchMember) =>
-    sql`
+  told: Effect.fn("Nuko.toldBotWake")(function* (
+    botThreadId: ThreadId,
+    wake: QueuedWake,
+    at: number,
+    ended: BatchMember,
+    inBotRun?: RunId,
+  ) {
+    const added = yield* sql`
       INSERT OR IGNORE INTO nuko_bot_wakes (
         wake_key, bot_thread_id, text, notification_json, queued_at, sent_at,
-        worker_key, subject_key, is_terminal
+        worker_key, subject_key, is_terminal, told_in_run, batch_id
       ) VALUES (
-        ${key}, ${botThreadId}, '', '{}', ${at}, ${at}, ${workerKey(ended)}, ${workerKey(ended)}, 1
+        ${wake.key}, ${botThreadId}, ${inBotRun === undefined ? "" : wake.text},
+        ${inBotRun === undefined ? "{}" : encodeNotification(wake.notification)}, ${at}, ${at},
+        ${workerKey(ended)}, ${workerKey(ended)}, 1, ${inBotRun ?? null},
+        ${inBotRun === undefined ? null : `told:${wake.key}`}
       )
-    `.pipe(
-      Effect.andThen(sql`
-        UPDATE nuko_bot_wakes SET sent_at = ${at}, text = '', notification_json = '{}'
-        WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND batch_id IS NULL
-          AND supersedable = 1 AND subject_key = ${workerKey(ended)}
-      `),
-      Effect.asVoid,
-    ),
+      RETURNING wake_key
+    `;
+    yield* sql`
+      UPDATE nuko_bot_wakes SET sent_at = ${at}, text = '', notification_json = '{}'
+      WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND batch_id IS NULL
+        AND supersedable = 1 AND subject_key = ${workerKey(ended)}
+    `;
+    yield* sql`
+      UPDATE nuko_bot_wakes SET text = '', notification_json = '{}'
+      WHERE bot_thread_id = ${botThreadId} AND told_in_run IS NOT NULL AND text <> ''
+        AND batch_id NOT IN (
+          SELECT batch_id
+          FROM (${untoldBatches(sql, sql`wake.told_in_run IS NOT NULL AND wake.text <> ''`)})
+        )
+    `;
+    return added.length > 0;
+  }),
+  holdTold: (key: string, group: string) =>
+    sql`
+      UPDATE nuko_bot_wakes SET hold_group = ${group}
+      WHERE wake_key = ${key} AND told_in_run IS NOT NULL
+    `.pipe(Effect.asVoid),
   sent: (batchId: string, at: number) =>
     sql`UPDATE nuko_bot_wakes SET sent_at = ${at} WHERE batch_id = ${batchId}`.pipe(Effect.asVoid),
   forgetSentExcept: (botThreadId: ThreadId, waitingId: string | undefined) =>
@@ -649,7 +677,7 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
   tellAgain: (batchId: string, tries: number) =>
     sql`
       UPDATE nuko_bot_wakes AS wake SET
-        failed_tries = failed_tries + 1, batch_id = NULL,
+        failed_tries = failed_tries + 1, batch_id = NULL, told_in_run = NULL,
         sent_at = CASE WHEN supersedable = 1 AND EXISTS (
           SELECT 1 FROM nuko_bot_wakes AS ended
           WHERE ended.bot_thread_id = wake.bot_thread_id AND ended.is_terminal = 1
@@ -793,7 +821,7 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
   /** Lets a batch's held ends go out; returns how many there were. */
   release: Effect.fn("Nuko.releaseBotWakeGroup")(function* (groupId: string) {
     const held = yield* sql<{ n: number }>`
-      SELECT count(*) AS n FROM nuko_bot_wakes WHERE hold_group = ${groupId}
+      SELECT count(*) AS n FROM nuko_bot_wakes WHERE hold_group = ${groupId} AND sent_at IS NULL
     `;
     yield* sql`UPDATE nuko_bot_wakes SET hold_group = NULL WHERE hold_group = ${groupId}`;
     return held[0]?.n ?? 0;
@@ -803,8 +831,8 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
       UPDATE nuko_bot_wakes SET hold_group = NULL
       WHERE bot_thread_id = ${botThreadId} AND hold_group IS NOT NULL
         AND worker_key = ${workerKey(member)}
-      RETURNING wake_key
-    `.pipe(Effect.map((rows) => rows.length)),
+      RETURNING sent_at
+    `.pipe(Effect.map((rows) => rows.filter((row) => row.sent_at === null).length)),
   /** Lets every held end of the Bot go out, as a question does. */
   releaseBot: (botThreadId: ThreadId) =>
     sql`
@@ -848,7 +876,7 @@ export const makeBotWakeBatch = (sql: SqlClient.SqlClient) => ({
           hold_group NOT IN (SELECT group_id FROM nuko_bot_wake_groups)
           OR hold_group IN (
             SELECT hold_group FROM nuko_bot_wakes
-            WHERE hold_group IS NOT NULL AND queued_at <= ${cutoff}
+            WHERE hold_group IS NOT NULL AND sent_at IS NULL AND queued_at <= ${cutoff}
           )
         )
       `),
