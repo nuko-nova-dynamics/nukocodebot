@@ -192,6 +192,15 @@ describe("what a Bot hears of a worker's job", () => {
     assert.isFalse(ledger.laterEndArrived(asked!, BOT));
   });
 
+  it("counts an update that only points to a worker's reply, not another worker's", () => {
+    const ledger = makeLedger();
+    const mark = endOf(ledger, "run-1");
+    ledger.starts("run-2", BOT, "Watch update. Job 2 replied and is still working.");
+    assert.isFalse(ledger.pointedTo(mark));
+    ledger.starts("run-3", BOT, "Watch update. Job 1 replied and is still working.");
+    assert.isTrue(ledger.pointedTo(mark));
+  });
+
   it("knows that the last thing a worker heard was that no answer came", () => {
     const ledger = makeLedger();
     ledger.starts("run-1", WORKER, `${BOT} has not answered your message.`);

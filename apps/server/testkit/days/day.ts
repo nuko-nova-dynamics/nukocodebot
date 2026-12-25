@@ -927,6 +927,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
             );
           } else {
             heldQueues.add(job.thread);
+            ledger.stoppedWorkers.add(job.thread);
             yield* accepted("the owner stops a worker", Story.when(Thread.stop(job.thread)));
           }
         }

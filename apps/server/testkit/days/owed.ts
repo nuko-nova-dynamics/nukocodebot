@@ -94,6 +94,8 @@ export const makeLedger = () => {
   const workerQuestions: Array<WorkerQuestion> = [];
   const quietEnds = new Set<string>();
   const lastToldNoAnswer = new Set<string>();
+  const stoppedWorkers = new Set<string>();
+  const repliesPointedTo = new Set<string>();
 
   const nextId = () => (lastId += 1);
   const turnsReachedBy = (mark: string) =>
@@ -217,6 +219,10 @@ export const makeLedger = () => {
         turn.remindedOf.push(worker!);
     const text = withoutNotes.replace(REMINDER, "");
     turn.mustAnswerItself.push(...askersToAnswer(text));
+    for (const [, job] of text.matchAll(/\bJob (\d+) replied and is still working/g))
+      for (const [mark, { from }] of results)
+        if (from === `thread:hired-${job}` && arrivals.get(mark) === turn.thread)
+          repliesPointedTo.add(mark);
     for (const [, held] of text.matchAll(/Your message to "([^"]+)" is waiting/g))
       toldThatTheyWait.add(`${turn.thread} ${held}`);
     const news = [
@@ -276,6 +282,9 @@ export const makeLedger = () => {
     writerKnowsItWaits: (mark: string, thread: string) =>
       toldThatTheyWait.has(`${writers.get(mark)} ${thread}`),
     quietEnds,
+    stoppedWorkers,
+    /** The Bot was told that the worker replied, and where to read it. */
+    pointedTo: (mark: string) => repliesPointedTo.has(mark),
     /** The worker went on after an end without a question, and the Bot heard a later end. */
     laterEndArrived: (mark: string, thread: string) =>
       quietEnds.has(mark) &&

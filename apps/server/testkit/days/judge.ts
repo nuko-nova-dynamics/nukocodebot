@@ -142,6 +142,12 @@ export const judge = Effect.fnUntraced(function* (
         way: "its writer was told that it waits behind a failed turn",
         detail: `${mark} to ${thread}`,
       });
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.pointedTo(mark))
+      notes.push({
+        about: "TOLD",
+        way: "an update says that the worker replied, and where",
+        detail: `${mark} to ${thread}`,
+      });
     else if (ledger.turnsReachedBy(mark).length === 0 && ledger.laterEndArrived(mark, thread))
       notes.push({
         about: "TOLD",
@@ -229,7 +235,9 @@ export const judge = Effect.fnUntraced(function* (
       });
   for (const { bot, mark, worker } of ledger.unheardWorkers()) {
     const detail = `${mark} by ${worker} to ${bot}`;
-    if (ledger.lastToldNoAnswer(worker))
+    if (ledger.stoppedWorkers.has(worker))
+      notes.push({ about: "TOLD", way: "the owner stopped the worker that asked", detail });
+    else if (ledger.lastToldNoAnswer(worker))
       notes.push({ about: "TOLD", way: "it had just heard that no answer came", detail });
     else found.push({ check: "UNHEARD", way: "a worker asked, heard no answer", detail });
   }
