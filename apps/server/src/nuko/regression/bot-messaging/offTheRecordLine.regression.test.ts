@@ -136,6 +136,45 @@ describe("the chat says when a message turns saving off", () => {
     ),
   );
 
+  it.effect("6c1cce9906 the line stays under a message that waits for the next turn", () =>
+    Story.make({
+      name: "off-the-record-waits",
+      providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+    })(
+      ...createsBot,
+      starts(ORDINARY),
+      Story.when(Thread.steer(bot, "And is it in stock?")),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      Story.when(Thread.steer(bot, JOINS)),
+      Story.call(Provider.steerTurn, { threadId: bot }),
+      Story.succeed(Provider.steerTurn),
+      ...answers,
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          JOINS,
+          line("6:00 PM", "do not log this"),
+          "The blue one.",
+          "And is it in stock?",
+        ]),
+      ),
+      ...Story.turnStarts(bot, /in stock/),
+      ...answers,
+      ...Story.turnStarts(bot, /ring is silver/),
+      Story.projection(bot, (projection) =>
+        assert.deepEqual(chatFromTopToBottom(projection), [
+          ORDINARY,
+          "The blue one.",
+          "And is it in stock?",
+          "The blue one.",
+          JOINS,
+          line("6:00 PM", "do not log this"),
+        ]),
+      ),
+    ),
+  );
+
   it.effect("6c1cce9906 a second such message gets its own line with the later end", () =>
     story("off-the-record-extends")(
       ...createsBot,

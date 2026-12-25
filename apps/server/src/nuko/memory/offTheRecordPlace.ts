@@ -34,6 +34,8 @@ export const makeNukoOffTheRecordPlace = (
     for (const event of events) {
       withLines.push(event);
       if (event.type !== "turn-item.updated" || event.payload.type !== "user_message") continue;
+      const waitsForItsTurn = event.payload.status === "pending";
+      if (waitsForItsTurn) continue;
       const { threadId, messageId, runId } = event.payload;
       const line = yield* projections.getTurnItem({
         threadId,
