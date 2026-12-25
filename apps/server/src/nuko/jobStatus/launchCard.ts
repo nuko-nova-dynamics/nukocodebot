@@ -52,7 +52,7 @@ const botTurn = Effect.gen(function* () {
   return { sql, threads, botThreadId: invocation.thread.threadId, runId: run.id };
 });
 
-const CARD_WAIT_MS = 2_000;
+const CARD_WAIT_MS = 1_000;
 
 const quietly = <A, E, R>(effect: Effect.Effect<A, E, R>, otherwise: A) =>
   effect.pipe(
@@ -143,8 +143,9 @@ export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
     WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId}
   `;
   if (place === undefined) return false;
-  const { given } = yield* orderOfTurn(sql, threads, botThreadId, runId);
-  const known = yield* orderMeant(sql, botThreadId, name, given);
+  const asking = yield* orderOfTurn(sql, threads, botThreadId, runId);
+  const { given } = asking;
+  const known = yield* orderMeant(sql, botThreadId, name, asking);
   const run = place.order_id === null ? (place.given_run ?? given) : (given ?? place.given_run);
   const order = known ?? (run === null ? null : yield* newOrder(sql, botThreadId, run, name));
   if (order === null) return false;

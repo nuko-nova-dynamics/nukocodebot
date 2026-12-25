@@ -1,10 +1,4 @@
-import {
-  CommandId,
-  EventId,
-  type RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   NUKO_JOB_STATUS_OUTPUT_KEY,
@@ -180,6 +174,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       botThreadId: ThreadId,
       rows: ReadonlyArray<CardRow>,
       words: ReadonlyArray<OrchestrationV2ConversationMessage>,
+      activeRunId: RunId | null,
     ) {
       const merged: Array<Merged[number]> = [];
       const shown: Array<CardRow> = [];
@@ -189,7 +184,12 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
             ? yield* projections.getThreadShell(ThreadId.make(row.thread_id))
             : null;
         if (nukoIsBot(shell, true)) continue;
-        if (yield* askedOffTheRecord(sql, botThreadId, row.started_at, words)) continue;
+        const { asked_run: asked, order_id: order } = row;
+        const asking =
+          asked === null || asked === runOfOrder(order)
+            ? words
+            : [...words, ...(yield* messagesOf(botThreadId, RunId.make(asked), activeRunId))];
+        if (yield* askedOffTheRecord(sql, botThreadId, row.started_at, asking)) continue;
         shown.push(
           shell === null
             ? row
@@ -239,7 +239,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       const title = yield* namedOrder(sql, botThreadId, order);
       if (title === undefined) continue;
       const words = yield* messagesOf(botThreadId, runOfOrder(order), activeRunId);
-      const { rows, merged } = yield* shownRows(botThreadId, stored, words);
+      const { rows, merged } = yield* shownRows(botThreadId, stored, words, activeRunId);
       const first = rows[0];
       if (first === undefined) continue;
       const givenAt = words
@@ -377,11 +377,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
   });
 
   const syncOne = (botThreadId: ThreadId) =>
-    sync(botThreadId).pipe(
-      writing.withPermits(1),
-      Effect.timeout(SYNC_WAIT_MS),
-      Effect.ignoreCause({ log: true }),
-    );
+    sync(botThreadId).pipe(writing.withPermits(1), Effect.ignoreCause({ log: true }));
 
   const onDomainEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
     if (event.type !== "thread.metadata-updated") return;
@@ -389,8 +385,14 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
     if (at === undefined || lines.get(event.threadId) === at) return;
     if (lines.size >= 2_000) lines.clear();
     lines.set(event.threadId, at);
-    yield* syncOne(event.threadId);
+    yield* syncAll([event.threadId]);
   });
 
-  return { sync: syncOne, onDomainEvent };
+  const syncAll = (botThreadIds: ReadonlyArray<ThreadId>) =>
+    Effect.forEach(botThreadIds, syncOne, { discard: true }).pipe(
+      Effect.timeoutOption(SYNC_WAIT_MS),
+      Effect.asVoid,
+    );
+
+  return { syncAll, onDomainEvent };
 });

@@ -208,6 +208,7 @@ it.effect("a scheduled turn has no order, also when the owner writes into it", (
       assert.deepStrictEqual(yield* orderOfTurn(sql, records, bot, laterRun), {
         behind: null,
         given: null,
+        asked: null,
       });
     }),
   ).pipe(provideSql),
@@ -293,6 +294,12 @@ it.effect("a new order with the name of one long over is a new order", () =>
       const fresh = ThreadId.make("thread-fresh");
       yield* launch(fresh);
       assert.strictEqual(yield* orderOf(sql, fresh), laterRun);
+
+      const onNews = inTurn(sql, RunId.make("run-bot-3"), turnOf(newsOf(worker)));
+      const late = ThreadId.make("thread-late");
+      const place = { environmentId: "", threadId: late };
+      yield* onNews(nukoCardAfterLaunch({ orderName: NAME }, place));
+      assert.strictEqual(yield* orderOf(sql, late), botRun);
     }),
   ).pipe(provideSql),
 );

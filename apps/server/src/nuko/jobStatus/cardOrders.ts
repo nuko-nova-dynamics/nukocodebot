@@ -28,6 +28,7 @@ export interface CardRow extends OpenWorkRow {
   readonly waits_on_checks: number;
   readonly merged_json: string | null;
   readonly last_turn_ended_at: string | null;
+  readonly asked_run: string | null;
 }
 
 interface TurnRecords<E> {
@@ -66,6 +67,7 @@ export const ensureOrderWorkers = (sql: SqlClient.SqlClient) => sql`
     waits_on_checks INTEGER NOT NULL DEFAULT 0,
     merged_json TEXT,
     last_turn_ended_at TEXT,
+    asked_run TEXT,
     PRIMARY KEY (bot_thread_id, environment_id, thread_id)
   )
 `;
@@ -119,13 +121,19 @@ const orderBehind = Effect.fn("NukoOrders.orderBehind")(function* (
   starter: OrchestrationV2ConversationMessage,
 ) {
   const workers = yield* workersBehind(sql, botThreadId, starter);
-  if (workers.length === 0) return null;
-  const orders = yield* sql<{ readonly order_id: string }>`
-    SELECT DISTINCT order_id FROM nuko_order_workers
+  if (workers.length === 0) return { behind: null, asked: null };
+  const filed = yield* sql<{ readonly order_id: string; readonly asked_run: string | null }>`
+    SELECT order_id, asked_run FROM nuko_order_workers
     WHERE bot_thread_id = ${botThreadId} AND ${sql.in("thread_id", workers)}
       AND order_id IS NOT NULL
+    ORDER BY filed_at DESC
   `;
-  return orders.length === 1 ? orders[0]!.order_id : null;
+  const [first] = filed;
+  const isOneOrder = filed.every(({ order_id }) => order_id === first?.order_id);
+  return {
+    behind: isOneOrder ? (first?.order_id ?? null) : null,
+    asked: filed.find(({ asked_run }) => asked_run !== null)?.asked_run ?? null,
+  };
 });
 
 export const orderOfTurn = Effect.fn("NukoOrders.orderOfTurn")(function* <E>(
@@ -136,9 +144,12 @@ export const orderOfTurn = Effect.fn("NukoOrders.orderOfTurn")(function* <E>(
 ) {
   const { runId, starter, ownerJoined } = yield* turnStart(records, botThreadId, latest);
   if (starter === undefined || starter.scheduledTaskId !== undefined)
-    return { behind: null, given: null };
-  const behind = nukoIsOwnerMessage(starter) ? null : yield* orderBehind(sql, botThreadId, starter);
-  return { behind, given: ownerJoined ? (runId as string) : null };
+    return { behind: null, given: null, asked: null };
+  const { behind, asked } = nukoIsOwnerMessage(starter)
+    ? { behind: null, asked: null }
+    : yield* orderBehind(sql, botThreadId, starter);
+  const given = ownerJoined ? (runId as string) : null;
+  return { behind, given, asked: given ?? asked };
 });
 
 export const newOrder = Effect.fn("NukoOrders.newOrder")(function* (
@@ -176,8 +187,10 @@ export const orderMeant = Effect.fn("NukoOrders.orderMeant")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   name: string,
-  given: string | null,
+  { behind, given }: { readonly behind: string | null; readonly given: string | null },
 ) {
+  const nameBehind = behind === null ? undefined : yield* namedOrder(sql, botThreadId, behind);
+  if (behind !== null && nameBehind?.toLowerCase() === name.toLowerCase()) return behind;
   const known = yield* orderNamed(sql, botThreadId, name);
   if (known === undefined || given === null || runOfOrder(known) === given) return known;
   return (yield* isOnCard(sql, botThreadId, known)) ? known : undefined;
@@ -190,13 +203,15 @@ export const orderForLaunch = Effect.fn("NukoOrders.orderForLaunch")(function* <
   latest: RunId,
   name: string | undefined,
 ) {
-  const { behind, given } = yield* orderOfTurn(sql, records, botThreadId, latest);
-  const known = name === undefined ? undefined : yield* orderMeant(sql, botThreadId, name, given);
-  if (known !== undefined) return { order: known, given };
-  if (given === null) return { order: name === undefined ? behind : null, given };
+  const turn = yield* orderOfTurn(sql, records, botThreadId, latest);
+  const { behind, given, asked } = turn;
+  const known = name === undefined ? undefined : yield* orderMeant(sql, botThreadId, name, turn);
+  if (known !== undefined) return { order: known, given, asked };
+  if (given === null) return { order: name === undefined ? behind : null, given, asked };
   return {
     order: name === undefined ? null : yield* newOrder(sql, botThreadId, given, name),
     given,
+    asked,
   };
 });
 
@@ -206,19 +221,27 @@ export const fileWorker = Effect.fn("NukoOrders.fileWorker")(function* (
   {
     order,
     given = null,
+    asked = given,
     ownWork = false,
-  }: { readonly order: string | null; readonly given?: string | null; readonly ownWork?: boolean },
+  }: {
+    readonly order: string | null;
+    readonly given?: string | null;
+    readonly asked?: string | null;
+    readonly ownWork?: boolean;
+  },
 ) {
   const at = DateTime.formatIso(yield* DateTime.now);
   yield* sql`
     INSERT INTO nuko_order_workers
-      (bot_thread_id, environment_id, thread_id, order_id, given_run, own_work, filed_at)
+      (bot_thread_id, environment_id, thread_id, order_id, given_run, own_work, filed_at, asked_run)
     VALUES (
-      ${botThreadId}, ${environmentId}, ${threadId}, ${order}, ${given}, ${ownWork ? 1 : 0}, ${at}
+      ${botThreadId}, ${environmentId}, ${threadId}, ${order}, ${given}, ${ownWork ? 1 : 0}, ${at},
+      ${asked}
     )
     ON CONFLICT (bot_thread_id, environment_id, thread_id) DO UPDATE SET
       order_id = excluded.order_id, own_work = excluded.own_work, filed_at = excluded.filed_at,
-      given_run = COALESCE(given_run, excluded.given_run)
+      given_run = COALESCE(given_run, excluded.given_run),
+      asked_run = COALESCE(asked_run, excluded.asked_run)
   `;
 });
 
@@ -383,7 +406,7 @@ export const rowsOfOrders = (
     ? Effect.succeed([])
     : sql<CardRow>`
         SELECT work.*, filed.order_id, filed.filed_at, filed.waits_on_checks, filed.merged_json,
-          filed.last_turn_ended_at
+          filed.last_turn_ended_at, filed.asked_run
         FROM nuko_open_work AS work
         JOIN nuko_order_workers AS filed USING (bot_thread_id, environment_id, thread_id)
         WHERE bot_thread_id = ${botThreadId} AND ${sql.in("order_id", orders)}

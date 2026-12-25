@@ -552,20 +552,17 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const changed = (botThreadIds: Iterable<string>) =>
-    refreshLocalOpen.pipe(
+  const changed = (botThreadIds: Iterable<string>) => {
+    const ids = [...new Set(botThreadIds)].map((id) => ThreadId.make(id));
+    return refreshLocalOpen.pipe(
       Effect.andThen(
-        Effect.forEach(
-          new Set(botThreadIds),
-          (id) =>
-            syncConfig(ThreadId.make(id)).pipe(
-              Effect.ignoreCause({ log: true }),
-              Effect.andThen(jobStatus.sync(ThreadId.make(id))),
-            ),
-          { discard: true },
-        ),
+        Effect.forEach(ids, (id) => syncConfig(id).pipe(Effect.ignoreCause({ log: true })), {
+          discard: true,
+        }),
       ),
+      Effect.andThen(jobStatus.syncAll(ids)),
     );
+  };
 
   const localStillWorking = Effect.fn("OpenWork.localStillWorking")(function* (
     threadId: ThreadId,

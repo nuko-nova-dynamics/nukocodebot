@@ -342,6 +342,48 @@ it.effect("an order and its name leave the card once its message is marked priva
   }).pipe(provideSql, Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
 );
 
+it.effect("private work under a public order's name changes nothing on the card", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    const { environmentId } = linkedAt;
+    const secret = RunId.make("run-private");
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        yield* named(sql, worker);
+        endsTurn(w);
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        w.shells.get(worker)!.activeRunId = null;
+        yield* service.onMilestone(settled(worker, workerRun));
+
+        w.runs.set(`${bot}:${secret}`, { ordinal: 2, status: "completed" });
+        w.starts.set(`${bot}:${secret}`, {
+          text: "Off the record: look into my own login",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "My own login",
+          machine: "vps",
+          kind: "assignment",
+          callerRun: { id: secret, enteredAt: START },
+        });
+        yield* fileWorker(
+          sql,
+          { botThreadId: bot, environmentId, threadId: worker },
+          { order: botRun, given: secret },
+        );
+        yield* TestClock.adjust(6 * MINUTE);
+        yield* service.sweep;
+        assert.deepStrictEqual(states(yield* readStatuses(sql)), [[`${NAME}: ended`]]);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
 it.effect("shows every order in the text, also when there are many", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
