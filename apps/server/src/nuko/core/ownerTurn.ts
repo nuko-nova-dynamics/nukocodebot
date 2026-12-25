@@ -106,6 +106,7 @@ export interface NukoAdvance {
   readonly nukoNotContinuedRunId?: RunId;
   readonly nukoBackupDecides?: boolean;
   readonly nukoNotTheOwner?: boolean;
+  readonly nukoUnreadInRunId?: RunId;
 }
 
 const position = (run: OrchestrationV2Run) => run.queuePosition ?? run.ordinal;
@@ -870,7 +871,13 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
               threadId,
               messageId,
               cause,
-            }).pipe(Effect.andThen(lookLater(threadId, "unread", LOOK_AGAIN_MS))),
+            }).pipe(
+              Effect.andThen(
+                lookLater(threadId, `unread ${run.id}`, LOOK_AGAIN_MS, {
+                  nukoUnreadInRunId: run.id,
+                }),
+              ),
+            ),
           ),
         );
       if (opened !== undefined) yield* tellOpeningFailed(threadId, run, message.id);
@@ -1090,6 +1097,12 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     options: NukoAdvance | undefined,
   ) {
     if (puttingBack.has(threadId)) return;
+    if (options?.nukoUnreadInRunId !== undefined) {
+      puttingBack.add(threadId);
+      yield* putBack(threadId, options.nukoUnreadInRunId, true).pipe(
+        Effect.ensuring(Effect.sync(() => puttingBack.delete(threadId))),
+      );
+    }
     const endedId = options?.endedRunId ?? options?.failedRunId;
     const { runs } =
       endedId !== undefined || options?.latestRunEnded === true

@@ -9,6 +9,7 @@ import {
   bot,
   done,
   joins,
+  joinsUnread,
   MORE_THAN_THE_CORE_CAN_READ,
   ownerStory,
   ownerWorks,
@@ -66,6 +67,42 @@ describe("when the core cannot decide", () => {
       ownerWrites("And the poster?"),
       assertWaits("And the poster?"),
       moveOrdinals(-MORE_THAN_THE_CORE_CAN_READ),
+      Story.advance("1 minute"),
+      starts(/And the poster/),
+      done,
+      assertAllRead("Check the deploy", "And the poster?"),
+    ),
+  );
+});
+
+const waitingRowsCanBeSaved = (can: boolean) =>
+  Story.perform(
+    can ? "waiting messages can be saved again" : "no waiting message can be saved",
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      can
+        ? sql`DROP TRIGGER no_waiting_rows`
+        : sql`
+            CREATE TRIGGER no_waiting_rows BEFORE INSERT ON orchestration_v2_projection_runs
+            WHEN NEW.status = 'queued'
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END
+          `,
+    ),
+  );
+
+// Regression for c596b6fa5e3
+describe("when an unread message cannot be put back in line", () => {
+  it.effect("c596b6fa5e3 it is tried again until it can, without the owner's help", () =>
+    ownerStory(
+      "put-back-fails",
+      {},
+      ownerWorks,
+      ownerWrites("And the poster?"),
+      joinsUnread(/And the poster/),
+      waitingRowsCanBeSaved(false),
+      done,
+      Story.advance("1 minute"),
+      assertWaits(),
+      waitingRowsCanBeSaved(true),
       Story.advance("1 minute"),
       starts(/And the poster/),
       done,
