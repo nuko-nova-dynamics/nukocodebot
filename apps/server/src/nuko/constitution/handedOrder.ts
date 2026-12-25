@@ -75,7 +75,7 @@ const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
 
 const sentAt = (message: Message) => DateTime.toEpochMillis(message.createdAt);
 
-export const ownerTextsQuotedIn = (
+const ownerTextsQuotedIn = (
   text: string,
   owners: ReadonlyArray<OwnerText>,
 ): ReadonlyArray<OwnerText & Pick<Quote, "inPlace">> => {
@@ -88,7 +88,7 @@ export const ownerTextsQuotedIn = (
   });
 };
 
-export const isForwarded = (inPlace: string, reports: ReadonlyArray<string>) =>
+const isForwarded = (inPlace: string, reports: ReadonlyArray<string>) =>
   reports.some((report) => onlyWords(report).includes(inPlace));
 
 export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHandedOver")(function* (

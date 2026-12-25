@@ -69,7 +69,7 @@ export const endsOrLifts = (message: Pick<OwnerText, "text">) => {
   return nukoTakesBack(own) || evaluateSingleOwnerMessage(own.text.trim()).explicitLift;
 };
 
-export const ownerTextsPassedOn = (
+const ownerTextsPassedOn = (
   text: string,
   owners: ReadonlyArray<OwnerText>,
 ): ReadonlyArray<OwnerText> => {

@@ -65,7 +65,7 @@ import {
 } from "../constitution/mergeHold.ts";
 import { ownerMessagesSince } from "../constitution/ownerMessages.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
-import { notePassedOn, readPassedOn } from "../constitution/passedOn.ts";
+import { ensurePassedOnTable, notePassedOn, readPassedOn } from "../constitution/passedOn.ts";
 import {
   grantOfOwnerWords,
   nukoDeriveBotTurnTaskGrant,
@@ -445,6 +445,7 @@ const make = Effect.gen(function* () {
   const store = makeOpenWorkStore(sql);
   const claims = workerLaunchClaims(sql);
   yield* ensureOpenWorkTable(sql);
+  yield* ensurePassedOnTable(sql);
   yield* ensureCardOrders(sql).pipe(
     Effect.andThen(ensureOrderNames(sql)),
     Effect.ignoreCause({ log: true }),
