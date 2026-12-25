@@ -40,6 +40,7 @@ const otherWorker = Thread.ref("other-worker");
 const release = RuntimeRequestId.make("release-approval");
 const deploy = RuntimeRequestId.make("deploy-approval");
 const mac = EnvironmentId.make("env:linked-mac");
+const storyStart = "1970-01-01T00:00:00.000Z";
 
 type OwnerMessage = Extract<
   Parameters<typeof nukoWithTypedApproval>[0],
@@ -227,15 +228,11 @@ describe("the owner types the answer to the one open approval", () => {
     { why: "sent before any question was shown", message: { nukoSeenApproval: undefined } },
     {
       why: "sent while an earlier question was shown",
-      message: {
-        nukoSeenApproval: { threadId: worker, requestId: deploy, askedAt: "2026-12-24T10:00:00Z" },
-      },
+      message: { nukoSeenApproval: { requestId: deploy, askedAt: storyStart } },
     },
     {
       why: "sent before the Bot asked again in other words",
-      message: {
-        nukoSeenApproval: { threadId: worker, requestId: release, askedAt: "2026-12-24T10:00:00Z" },
-      },
+      message: { nukoSeenApproval: { requestId: release, askedAt: "2026-12-24T10:00:00Z" } },
     },
     { why: "from a Bot", message: { senderThreadId: otherBot, createdBy: "agent" } },
     {
@@ -269,7 +266,7 @@ describe("the owner types the answer to the one open approval", () => {
         { threadId: worker, requestId: release },
         { threadId: worker, requestId: deploy },
       ),
-      types("Yes"),
+      types("Yes", { nukoSeenApproval: { requestId: release, askedAt: storyStart } }),
       stillWaits(),
       stillWaits(worker, deploy),
     ),
@@ -510,7 +507,14 @@ describe("the worker is on a linked machine", () => {
       return story("typed-linked-once")(
         ...askedAboutLinked,
         asks("the Bot asks about two", linked(release), linked(deploy)),
-        types("Yes", { commandId: CommandId.make("while-two-are-open") }, passes),
+        types(
+          "Yes",
+          {
+            commandId: CommandId.make("while-two-are-open"),
+            nukoSeenApproval: { requestId: release, askedAt: storyStart },
+          },
+          passes,
+        ),
         wentOver(),
         asks("one is left", linked(release)),
         types("Yes", {}, passes),

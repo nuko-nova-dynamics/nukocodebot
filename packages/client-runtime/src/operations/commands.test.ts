@@ -167,7 +167,6 @@ describe("V2 environment commands", () => {
         const commands: OrchestrationV2Command[] = [];
         const supervisor = yield* makeSupervisor({ commands, projects: [] });
         const nukoSeenApproval = {
-          threadId: ThreadId.make("worker"),
           requestId: RuntimeRequestId.make("release"),
           askedAt: "2026-12-24T10:00:00.000Z",
         };

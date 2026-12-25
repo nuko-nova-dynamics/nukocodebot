@@ -658,8 +658,6 @@ export const NukoApprovalQuestion = Schema.Struct({
 export type NukoApprovalQuestion = typeof NukoApprovalQuestion.Type;
 
 export const NukoSeenApproval = Schema.Struct({
-  environmentId: Schema.optional(EnvironmentId),
-  threadId: ThreadId,
   requestId: RuntimeRequestId,
   askedAt: IsoDateTime,
 });
@@ -677,9 +675,9 @@ export const nukoSeenApproval = (
     | undefined,
 ): NukoSeenApproval | undefined => {
   const [asked, ...more] = chat?.botConfig?.approvalQuestions ?? [];
-  if (asked === undefined || more.length > 0) return undefined;
-  const { question: _question, ...seen } = asked;
-  return seen;
+  return asked === undefined || more.length > 0
+    ? undefined
+    : { requestId: asked.requestId, askedAt: asked.askedAt };
 };
 
 /** Optional on a Bot's config, so an upstream Bot has none and reads the same. */

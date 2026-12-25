@@ -425,14 +425,10 @@ describe("mobile task permissions", () => {
 
   it("queues a message with the approval question that was on screen", async () => {
     state.grantedEnvironments.add("secondary");
-    const seen = {
-      threadId: "worker",
-      requestId: "release",
-      askedAt: "2026-12-24T10:00:00.000Z",
-    };
+    const seen = { requestId: "release", askedAt: "2026-12-24T10:00:00.000Z" };
     state.thread = {
       ...state.thread,
-      botConfig: { approvalQuestions: [{ ...seen, question: "Release it?" }] },
+      botConfig: { approvalQuestions: [{ ...seen, threadId: "worker", question: "Release it?" }] },
     } as never;
     await useThreadComposerState(NO_SIDE_CHATS).onSendMessage();
     expect(state.enqueue).toHaveBeenLastCalledWith(

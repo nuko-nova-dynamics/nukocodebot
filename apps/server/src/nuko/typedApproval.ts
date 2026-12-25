@@ -1,8 +1,8 @@
 import {
   CommandId,
   type EnvironmentId,
+  type NukoApprovalQuestion,
   type NukoSeenApproval,
-  nukoSeenApproval,
   nukoIsBot,
   type OrchestrationV2Command,
   type ThreadId,
@@ -43,12 +43,11 @@ const theOneOpenQuestion = Effect.fn("Nuko.theOneOpenQuestion")(function* (
   const sql = yield* SqlClient.SqlClient;
   const bot = yield* threads.getThreadShell(botId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return undefined;
-  const { openWork = [] } = bot.botConfig;
-  const asked = nukoSeenApproval(bot);
+  const { approvalQuestions = [], openWork = [] } = bot.botConfig;
+  const [asked] = approvalQuestions;
   if (
     asked === undefined ||
-    asked.environmentId !== seen.environmentId ||
-    asked.threadId !== seen.threadId ||
+    approvalQuestions.length > 1 ||
     asked.requestId !== seen.requestId ||
     asked.askedAt !== seen.askedAt
   )
@@ -82,7 +81,7 @@ const theOneOpenQuestion = Effect.fn("Nuko.theOneOpenQuestion")(function* (
 
 const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(function* (
   message: Message,
-  { threadId, environmentId }: NukoSeenApproval,
+  { threadId, environmentId }: NukoApprovalQuestion,
   why: "not-taken" | "ended-before",
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -110,7 +109,7 @@ const tellItChangedNothing = Effect.fn("Nuko.tellTypedAnswerChangedNothing")(fun
 
 const answerHere = Effect.fn("Nuko.typedAnswerHere")(function* <A, E, R>(
   message: Message,
-  asked: NukoSeenApproval,
+  asked: NukoApprovalQuestion,
   decision: NukoTypedDecision,
   press: (command: OrchestrationV2Command) => Effect.Effect<A, E, R>,
 ) {
@@ -148,7 +147,7 @@ const answerHere = Effect.fn("Nuko.typedAnswerHere")(function* <A, E, R>(
 
 const answerThere = Effect.fn("Nuko.typedAnswerThere")(function* (
   message: Message,
-  asked: NukoSeenApproval,
+  asked: NukoApprovalQuestion,
   environmentId: EnvironmentId,
   decision: NukoTypedDecision,
 ) {

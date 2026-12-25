@@ -382,7 +382,6 @@ describe("Bots-first layout", () => {
   it("opens Bots on the chief's chat, and says which approval question a message was sent under", async () => {
     using _style = useStylesheet();
     const seen = {
-      threadId: ThreadId.make("worker-layout"),
       requestId: RuntimeRequestId.make("release"),
       askedAt: "2026-12-24T10:00:00.000Z",
     };
@@ -391,7 +390,12 @@ describe("Bots-first layout", () => {
       [
         {
           ...bot,
-          botConfig: { ...BOT, approvalQuestions: [{ ...seen, question: "Release it?" }] },
+          botConfig: {
+            ...BOT,
+            approvalQuestions: [
+              { ...seen, threadId: ThreadId.make("worker-layout"), question: "Release it?" },
+            ],
+          },
         },
       ],
       { acceptCommands: true },
