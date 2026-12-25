@@ -792,7 +792,8 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))
           : [],
     };
-  const isByWords = isByPassedWords(taskGrant) && said.allows === undefined;
+  const newYes = said.allows?.isOnlyAsked === true ? undefined : said.allows;
+  const isByWords = isByPassedWords(taskGrant) && newYes === undefined;
   const named =
     !isByWords || !ofJob.isEveryChatRead
       ? []
@@ -844,7 +845,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : ofJob.orderedIn.filter(
           (message) => !said.elsewhere.includes(message) && !said.ordersOthers.includes(message),
         );
-  const restsOn = said.allows !== undefined ? [said.allows] : named.length > 0 ? named : orderedIn;
+  const restsOn = newYes !== undefined ? [newYes] : named.length > 0 ? named : orderedIn;
   const hasNoOrderLeft =
     taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
   const isOrderForOthers =

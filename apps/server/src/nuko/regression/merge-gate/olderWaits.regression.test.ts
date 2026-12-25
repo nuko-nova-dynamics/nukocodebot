@@ -237,6 +237,53 @@ describe("an older wait in other words than Nuko's refusals", () => {
   );
 
   // Regression for #538
+  it.effect.each(WAYS)(
+    "#538 can be ended by an older yes, which never replaces the order (%j)",
+    (way) =>
+      play((world) =>
+        Effect.gen(function* () {
+          const yes = "Merge the prices.";
+          yield* orderAfter(world, way, [WAIT, yes]);
+          const means = { [WAIT]: "holds", [yes]: "allows" } as const;
+          const read = { ...means, [ORDER]: way.isPassedOn ? "nothing" : "otherJob" } as const;
+          const without = yield* checks(world, way, read);
+          assert.include(without.listedTexts, yes);
+          assert.isFalse(without.autoMerge);
+          assert.isTrue((yield* checks(world, way, means)).autoMerge);
+        }),
+      ),
+  );
+
+  // Regression for #538
+  it.effect.each([false, true])(
+    "#538 leaves an older yes off the list when no wait came before it (linked: %s)",
+    (isLinked) =>
+      play((world) =>
+        Effect.gen(function* () {
+          const way = { isPassedOn: true, isLinked };
+          yield* orderAfter(world, way, ["Merge the prices."]);
+          const sql = yield* SqlClient.SqlClient;
+          const said = yield* sql<{ readonly messageId: string; readonly text: string }>`
+            SELECT message_id AS messageId, json_extract(payload_json, '$.text') AS text
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${harbor} AND json_extract(payload_json, '$.createdBy') = 'user'
+          `;
+          assert.lengthOf(said, 2);
+          const answers = said.map(({ messageId, text }) => ({
+            messageId,
+            means: text === ORDER ? ("nothing" as const) : ("allows" as const),
+          }));
+          const checked = yield* world.checkWith(menu, answers, undefined, isLinked, pm(6));
+          assert.isFalse(checked.autoMerge);
+          assert.deepStrictEqual(
+            (checked.ownerSaid ?? []).map(({ text }) => text),
+            [ORDER],
+          );
+        }),
+      ),
+  );
+
+  // Regression for #538
   it.effect("#538 is not taken for the order of a job that has no stored turn", () =>
     play((world) =>
       Effect.gen(function* () {
