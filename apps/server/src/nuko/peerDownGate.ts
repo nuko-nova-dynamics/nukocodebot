@@ -164,11 +164,51 @@ export const makeNukoDownPeerGate = (): NukoDownPeerGate => {
       lastSeenGeneration.set(environmentId, generation);
       const isIdleProbe = yield* NukoPeerIdleProbe;
 
+      const recordUnreachable = (
+        probeStartedAt: number,
+        finishedAt: number,
+        error: PeerLinkError,
+      ): void => {
+        noteNukoPeerReset(environmentId);
+        const prev = unreachable.get(environmentId);
+        const failures =
+          prev !== undefined && prev.generation === generation ? prev.failures + 1 : 1;
+        const probeElapsed = finishedAt - probeStartedAt;
+        const failedAt =
+          probeElapsed >= 0 && probeElapsed < NUKO_PEER_WAITING_RETRY_MS
+            ? probeStartedAt
+            : finishedAt;
+        unreachable.set(environmentId, {
+          failedAt,
+          failures,
+          generation,
+          error,
+        });
+        peerWaitingRetryAt.set(environmentId, failedAt + NUKO_PEER_WAITING_RETRY_MS);
+      };
+
       for (;;) {
         const now = yield* Clock.currentTimeMillis;
         const blocked = readUnreachableBlock(environmentId, generation, now, isIdleProbe);
         if (blocked !== undefined) {
           return yield* blocked;
+        }
+
+        const downBefore = isManagedBox(environmentId) ? undefined : unreachable.get(environmentId);
+        if (downBefore === undefined || downBefore.generation !== generation) {
+          return yield* links.resolve(environmentId).pipe(
+            Effect.tap(() => Effect.sync(() => markReachable(environmentId))),
+            Effect.tapError((error) =>
+              Effect.gen(function* () {
+                if (isUnreachableError(error) && !isManagedBox(environmentId)) {
+                  const finishedAt = yield* Clock.currentTimeMillis;
+                  recordUnreachable(now, finishedAt, error);
+                } else {
+                  markReachable(environmentId);
+                }
+              }),
+            ),
+          );
         }
 
         const settled: SettledDownFlight = yield* Effect.uninterruptibleMask<
@@ -190,28 +230,22 @@ export const makeNukoDownPeerGate = (): NukoDownPeerGate => {
           };
           inFlight.set(environmentId, flight);
 
-          const downBefore = isManagedBox(environmentId)
-            ? undefined
-            : unreachable.get(environmentId);
-          const probeEffect: Effect.Effect<PeerLinks.ResolvedPeerLink, PeerLinkError> =
-            downBefore !== undefined && downBefore.generation === generation
-              ? (() => {
-                  const waiting = !isIdleProbe || hasNukoPeerWaiting(environmentId);
-                  const timeoutMs =
-                    waiting && (downBefore.failures + 1) % NUKO_PEER_DOWN_PROBE_SLOW_EVERY === 0
-                      ? NUKO_PEER_DOWN_PROBE_SLOW_TIMEOUT_MS
-                      : NUKO_PEER_DOWN_PROBE_TIMEOUT_MS;
-                  return links.resolve(environmentId).pipe(
-                    Effect.timeoutOption(Duration.millis(timeoutMs)),
-                    Effect.flatMap(
-                      Option.match({
-                        onNone: () => Effect.fail(downBefore.error),
-                        onSome: Effect.succeed,
-                      }),
-                    ),
-                  );
-                })()
-              : links.resolve(environmentId);
+          const waiting = !isIdleProbe || hasNukoPeerWaiting(environmentId);
+          const timeoutMs =
+            waiting && (downBefore.failures + 1) % NUKO_PEER_DOWN_PROBE_SLOW_EVERY === 0
+              ? NUKO_PEER_DOWN_PROBE_SLOW_TIMEOUT_MS
+              : NUKO_PEER_DOWN_PROBE_TIMEOUT_MS;
+          const probeEffect: Effect.Effect<PeerLinks.ResolvedPeerLink, PeerLinkError> = links
+            .resolve(environmentId)
+            .pipe(
+              Effect.timeoutOption(Duration.millis(timeoutMs)),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.fail(downBefore.error),
+                  onSome: Effect.succeed,
+                }),
+              ),
+            );
 
           return restore(probeEffect).pipe(
             Effect.onExit((exit) =>
@@ -230,22 +264,7 @@ export const makeNukoDownPeerGate = (): NukoDownPeerGate => {
                 const failReason = exit.cause.reasons.find((reason) => reason._tag === "Fail");
                 const err = failReason?._tag === "Fail" ? failReason.error : undefined;
                 if (isUnreachableError(err) && !isManagedBox(environmentId)) {
-                  noteNukoPeerReset(environmentId);
-                  const prev = unreachable.get(environmentId);
-                  const failures =
-                    prev !== undefined && prev.generation === generation ? prev.failures + 1 : 1;
-                  const probeElapsed = finishedAt - probeStartedAt;
-                  const failedAt =
-                    probeElapsed >= 0 && probeElapsed < NUKO_PEER_WAITING_RETRY_MS
-                      ? probeStartedAt
-                      : finishedAt;
-                  unreachable.set(environmentId, {
-                    failedAt,
-                    failures,
-                    generation,
-                    error: err,
-                  });
-                  peerWaitingRetryAt.set(environmentId, failedAt + NUKO_PEER_WAITING_RETRY_MS);
+                  recordUnreachable(probeStartedAt, finishedAt, err);
                 } else {
                   markReachable(environmentId);
                 }

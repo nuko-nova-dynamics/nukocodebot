@@ -297,7 +297,18 @@ describe("peerDownGate", () => {
             }),
         };
 
-        const initialFive = yield* Effect.forkChild(
+        const initialFail = yield* Effect.forkChild(
+          Effect.exit(gate.resolve(links, envId)).pipe(
+            Effect.provideService(NukoPeerCoalescedProbe, true),
+            Effect.provideService(NukoPeerIdleProbe, true),
+          ),
+        );
+        yield* TestClock.adjust("10 seconds");
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(initialFail)));
+        assert.strictEqual(probeCalls, 1);
+
+        yield* TestClock.adjust("15 seconds");
+        const sharedFive = yield* Effect.forkChild(
           Effect.all(
             Array.from({ length: 5 }, () => Effect.exit(gate.resolve(links, envId))),
             { concurrency: "unbounded" },
@@ -306,10 +317,10 @@ describe("peerDownGate", () => {
             Effect.provideService(NukoPeerIdleProbe, true),
           ),
         );
-        yield* TestClock.adjust("10 seconds");
-        const firstExits = yield* Fiber.join(initialFive);
-        assert.strictEqual(probeCalls, 1);
-        assert.isTrue(firstExits.every(Exit.isFailure));
+        yield* TestClock.adjust("1 second");
+        const sharedExits = yield* Fiber.join(sharedFive);
+        assert.strictEqual(probeCalls, 2);
+        assert.isTrue(sharedExits.every(Exit.isFailure));
 
         for (let step = 0; step < 118; step += 1) {
           yield* TestClock.adjust("5 seconds");
@@ -765,5 +776,40 @@ describe("peerDownGate", () => {
         yield* port.offerSubjects!([offer1]);
         assert.strictEqual(listCalls, 6);
       }).pipe(Effect.ensuring(Effect.sync(() => clearNukoPeerWaiting("askSource")))),
+  );
+
+  it.effect(
+    "resolves concurrent calls to a healthy peer in parallel without serializing behind inFlight",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-healthy-parallel");
+        const gate = makeNukoDownPeerGate();
+        let resolveCalls = 0;
+        const links: Pick<PeerLinks.PeerLinks["Service"], "resolve" | "generation"> = {
+          generation: () => Effect.succeedSome("gen-par"),
+          resolve: () =>
+            Effect.gen(function* () {
+              resolveCalls += 1;
+              yield* Effect.sleep("1400 millis");
+              return resolvedFor(envId, "https://healthy.example", "tok-h", "gen-par");
+            }),
+        };
+
+        const startedAt = yield* Clock.currentTimeMillis;
+        const four = yield* Effect.forkChild(
+          Effect.all(
+            Array.from({ length: 4 }, () =>
+              gate.resolve(links, envId).pipe(Effect.provideService(NukoPeerCoalescedProbe, true)),
+            ),
+            { concurrency: "unbounded" },
+          ),
+        );
+        yield* TestClock.adjust("1400 millis");
+        const results = yield* Fiber.join(four);
+        const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+        assert.strictEqual(results.length, 4);
+        assert.strictEqual(resolveCalls, 4);
+        assert.strictEqual(elapsed, 1_400);
+      }),
   );
 });
