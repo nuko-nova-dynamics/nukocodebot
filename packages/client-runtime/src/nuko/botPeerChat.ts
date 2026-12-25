@@ -1,19 +1,23 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BotAvatarChoice,
-  type EnvironmentId,
   isBotChatMessage,
   isBotChatReplyInput,
   isBotPeerMessage,
+  isBotTextWithoutContent,
+  nukoLinkedBotIdentity,
+  nukoPrivateUntilJoined,
+} from "@t3tools/contracts/bots";
+import {
   type NukoBotGroupMember,
   type NukoBotGroupMeta,
   nukoBotGroupKey,
   nukoBotGroupMemberKey,
-  nukoLinkedBotIdentity,
-  nukoPrivateUntilJoined,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGroupChat";
+import type {
+  OrchestrationV2LinkedSender,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** Identifies the other Bot, thread, or named Bot group chat in the peer lane. */
@@ -328,7 +332,8 @@ export function nukoProgressLine(
 ): string | undefined {
   const latest = entries.findLast(
     (entry) =>
-      (entry.kind === "user" || (entry.kind === "assistant" && entry.text.trim() !== "")) &&
+      (entry.kind === "user" ||
+        (entry.kind === "assistant" && !isBotTextWithoutContent(entry.text))) &&
       entry.runId === runId,
   );
   if (latest?.kind !== "assistant") return undefined;
@@ -572,17 +577,20 @@ export function nukoExtractPeerChat(
     return { kind: "other" };
   };
 
+  const closingTextByRun = new Map<string, string>();
+  let latestRunId: string | null = null;
   const settledFinalAnswerId = (runId: string) => {
     const candidate = finalAnswerByRun.get(runId);
     if (candidate === undefined || peerReplyPeerById.has(candidate.id)) return undefined;
     const settled = runHasPhaseLabel.has(runId)
-      ? candidate.phase === "final_answer"
+      ? candidate.phase === "final_answer" || closingTextByRun.get(runId) === candidate.id
       : !candidate.followedByWork;
     return settled ? candidate.id : undefined;
   };
 
   const noteWork = (runId: string | null | undefined, bookkeeping = false) => {
     if (runId == null) {
+      if (latestRunId !== null) closingTextByRun.delete(latestRunId);
       lastTextByRun.clear();
       pendingAnswerByRun.clear();
       for (const [key, candidate] of lastPeerCandidateByRun) {
@@ -597,6 +605,7 @@ export function nukoExtractPeerChat(
     if (!bookkeeping) lastTextByRun.delete(runId);
     else if (lastText !== undefined) lastText.thenNoted = true;
     pendingAnswerByRun.delete(runId);
+    closingTextByRun.delete(runId);
     if (sentTextsByRun.has(runId) && commentaryIds.has(lastHumanCandidateByRun.get(runId) ?? "")) {
       const answered = answeredBeforeJoinByRun.get(runId);
       if (answered === undefined) lastHumanCandidateByRun.delete(runId);
@@ -613,6 +622,7 @@ export function nukoExtractPeerChat(
   };
 
   for (const entry of entries) {
+    if ("runId" in entry) latestRunId = entry.runId ?? latestRunId;
     if (entry.kind === "user") {
       const runId = entry.runId;
       if (runId !== null) {
@@ -673,6 +683,7 @@ export function nukoExtractPeerChat(
           }
         }
         lastPeerCandidateByRun.delete(runId);
+        closingTextByRun.delete(runId);
       }
     } else if (entry.kind === "handoff" || entry.kind === "group-outbound") {
       noteWork(entry.runId);
@@ -690,14 +701,21 @@ export function nukoExtractPeerChat(
     } else if (entry.kind === "work") {
       noteWork(entry.runId, entry.bookkeeping);
     } else if (entry.kind === "assistant") {
-      if (entry.text.trim() === "" || entry.runId === null) continue;
+      if (isBotTextWithoutContent(entry.text) || entry.runId === null) continue;
       const runId = entry.runId;
       const owner = getOwner(runId);
       const eligible = isEligibleAnswer(entry);
+      if (eligible) closingTextByRun.set(runId, entry.id);
+      else closingTextByRun.delete(runId);
       const showsToOwner =
         owner.kind === "human" || owner.kind === "setup" || finalAnswerOnly(runId);
       if (showsToOwner && sentTextsByRun.get(runId)?.has(entry.text.trim())) continue;
-      if (eligible && finalAnswerOnly(runId) && !humanJoinedRunIds.has(runId)) {
+      if (
+        eligible &&
+        finalAnswerOnly(runId) &&
+        !humanJoinedRunIds.has(runId) &&
+        (entry.phase === "final_answer" || finalAnswerByRun.get(runId)?.phase !== "final_answer")
+      ) {
         finalAnswerByRun.set(runId, { id: entry.id, phase: entry.phase, followedByWork: false });
       }
       if (owner.kind === "human" || owner.kind === "setup") {

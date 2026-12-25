@@ -4,16 +4,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  type BotWatch,
-  MilestoneId,
-  type NukoApprovalQuestion,
-  type OrchestrationV2ServerCommand,
   ProjectId,
-  ProviderInstanceId,
   RuntimeRequestId,
-  type ThreadBotConfig,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { BotWatch, ThreadBotConfig } from "@t3tools/contracts/bots";
+import { MilestoneId } from "@t3tools/contracts/milestones";
+import type { NukoApprovalQuestion } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

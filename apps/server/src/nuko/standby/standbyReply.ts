@@ -1,4 +1,6 @@
-import { CommandId, type ServerProvider, type StandbyExchange, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { StandbyExchange } from "@t3tools/contracts/nuko/standbyChat";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

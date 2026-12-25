@@ -1,4 +1,5 @@
-import type { OrchestrationV2ConversationMessage, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 
 import { queuedRunMoves } from "../state/threadWorkflows.ts";
 import { resolveUserMessagePresentation } from "../userMessage.ts";

@@ -14,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { type BotGroups, groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useState } from "react";
 
 import { useNowAfter } from "../../../lib/clock";

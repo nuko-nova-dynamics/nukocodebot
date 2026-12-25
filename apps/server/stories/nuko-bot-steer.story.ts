@@ -1,5 +1,5 @@
 import { describe, it } from "@effect/vitest";
-import { RuntimeRequestId } from "@t3tools/contracts";
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 

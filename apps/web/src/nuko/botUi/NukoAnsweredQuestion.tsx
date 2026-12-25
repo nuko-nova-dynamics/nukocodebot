@@ -2,7 +2,7 @@ import {
   nukoAnswerReading,
   nukoChatTellsAnswer,
 } from "@t3tools/client-runtime/nuko/answer-reading";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react";
 import { type ReactNode, useState } from "react";

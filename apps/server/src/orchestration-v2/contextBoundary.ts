@@ -1,11 +1,11 @@
 import { nukoLastReadOrdinal } from "../nuko/heldReports.ts"; // nuko:
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 

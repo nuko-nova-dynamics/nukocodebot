@@ -4,13 +4,10 @@ import type {
   NukoPeerConversation,
   NukoPeerRef,
 } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import type {
-  BotAvatarChoice,
-  EnvironmentId,
-  NukoBotGroupMember,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { NukoBotGroupMember } from "@t3tools/contracts/nuko/botGroupChat";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {

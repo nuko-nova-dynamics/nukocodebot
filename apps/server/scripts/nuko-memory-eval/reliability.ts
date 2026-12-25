@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
-import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import {

@@ -1,8 +1,6 @@
-import type {
-  EnvironmentId,
-  NukoOpenWorkItem,
-  OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 import { threadKey } from "../state/entities.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";

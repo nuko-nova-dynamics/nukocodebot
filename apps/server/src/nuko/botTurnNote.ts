@@ -1,24 +1,29 @@
 import {
+  MessageId,
+  type EnvironmentId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type BotAvatarChoice,
   isBotRestartBackgroundWorkNoticeMessage,
-  MessageId,
+  NukoLinkedBot,
+} from "@t3tools/contracts/bots";
+import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   NUKO_OWNER_QUOTE_MAX_CHARS,
   type NukoAskingRun,
   NukoBotTurn,
-  type NukoBotCandidate,
   nukoAgentText,
-  nukoIsBot,
-  NukoLinkedBot,
-  type EnvironmentId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2LinkedSender,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2ThreadShell,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { McpSchema } from "effect/ai";
+} from "@t3tools/contracts/nuko/botTurnNote";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2LinkedSender,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,6 +32,7 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { isServerNoticeMessage } from "./serverNotice.ts";
 import { nukoTakesBack } from "./takesBack.ts";
 import { ownerMessageWithholdsMerge } from "./constitution/lineage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -644,36 +650,6 @@ const nukoIsAttestedOwnerBotMessage = (
   message.nukoBotTurn.personRunId !== undefined &&
   message.nukoBotTurn.personOnly === true;
 
-/**
- * Status-only server notices that may arrive in-band during an active turn (a delegated completion
- * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
- * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
- */
-export const isServerNoticeMessage = (
-  message: Pick<
-    OrchestrationV2ConversationMessage,
-    | "id"
-    | "createdBy"
-    | "creationSource"
-    | "scheduledTaskId"
-    | "senderThreadId"
-    | "notification"
-    | "delegatedCompletion"
-    | "linkedSender"
-    | "nukoBotGroup"
-    | "context"
-  >,
-): boolean =>
-  message.creationSource === "server" &&
-  (message.createdBy === "agent" || message.createdBy === "system") &&
-  message.scheduledTaskId === undefined &&
-  message.senderThreadId === undefined &&
-  message.linkedSender === undefined &&
-  message.nukoBotGroup === undefined &&
-  message.context?.guest === undefined &&
-  !message.id.startsWith("nuko-bot-reply:") &&
-  (message.delegatedCompletion !== undefined || message.notification !== undefined);
-
 /** A message Nuko or the provider wrote to wake the Bot, never one a person, routine or other Bot sent. */
 const isWakeMessage = (message: OrchestrationV2ConversationMessage) =>
   (message.creationSource === "server" || message.creationSource === "provider") &&
@@ -772,7 +748,7 @@ const waitingHolds = Effect.fn("Nuko.waitingHolds")(function* (
   );
 });
 
-const trustedContinuationSourceRunId = (
+export const trustedContinuationSourceRunId = (
   run: Pick<
     OrchestrationV2Run,
     | "restartContinuationOfRunId"

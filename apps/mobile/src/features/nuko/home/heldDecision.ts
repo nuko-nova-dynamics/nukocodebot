@@ -1,7 +1,8 @@
 import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { RuntimeRequestId, ScopedThreadRef } from "@t3tools/contracts";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
 

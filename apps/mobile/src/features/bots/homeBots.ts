@@ -4,7 +4,7 @@ import {
   botHasUnseenMessage,
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {

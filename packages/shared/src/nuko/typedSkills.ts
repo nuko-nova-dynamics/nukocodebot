@@ -1,4 +1,5 @@
-import type { ComposerContextRecord, OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import type { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 
 import { collectAssistantCitations } from "../assistantCitations.ts";
 import { collectComposerContextReferences } from "../composerContextReferences.ts";

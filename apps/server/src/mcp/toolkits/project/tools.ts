@@ -1,36 +1,54 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
-  clampedPositiveInt,
   GitRefName,
+  NonBlankString,
   NonNegativeInt,
-  ModelSelection,
-  PROJECT_TRACKED_FOLDERS_MAX,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
+  ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  NukoBotWorkerToolNames, // nuko:
+} from "@t3tools/contracts/nuko/botTools";
+import {
+  NukoBoxOption, // nuko:
+} from "@t3tools/contracts/nuko/boxOption";
+import {
+  nukoBoxLaunchSuccess, // nuko:
+  nukoWithBoxDescription, // nuko:
+} from "@t3tools/contracts/nuko/boxes";
+import {
+  NukoOwnWork, // nuko:
+} from "@t3tools/contracts/nuko/jobStatus";
+import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2RunStatus,
-  RuntimeMode,
-  ProviderInteractionMode,
-  Project,
-  ProjectCreatePayload,
-  ProjectUpdatePayload,
-  ProjectId,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  clampedPositiveInt,
   OrchestratorMcpClientRequestId,
   NUKO_INCLUDE_OWNER_MESSAGE_DESCRIPTION,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
-  SourceControlCloneRepositoryInput,
-  SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
-  NukoBotWorkerToolNames, // nuko:
-  NukoBoxOption, // nuko:
-  nukoBoxLaunchSuccess, // nuko:
-  nukoWithBoxDescription, // nuko:
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  PROJECT_TRACKED_FOLDERS_MAX,
+  Project,
+  ProjectCreatePayload,
+  ProjectUpdatePayload,
+} from "@t3tools/contracts/project";
+import { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
+import {
+  SourceControlCloneRepositoryInput,
+  SourceControlCloneRepositoryResult,
+} from "@t3tools/contracts/sourceControl";
 import * as FileSystem from "effect/FileSystem";
 import { nukoThreadLaunchDescription } from "../../../nuko/threadWaitText.ts"; // nuko:
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -43,7 +61,10 @@ import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchServ
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as Struct from "effect/Struct";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -64,6 +85,27 @@ const shared = {
     SecureRandom.SecureRandom,
   ],
 };
+/**
+ * A listed project. Clients outside a thread get every `Project` field. An agent's rows only
+ * identify the project; `t3_project_read` returns the rest.
+ */
+const ProjectListRow = Schema.Struct({
+  ...Project.fields,
+  repositoryIdentity: Schema.optional(
+    Schema.NullOr(RepositoryIdentity.mapFields(Struct.mapPick(["locator"], Schema.optional))),
+  ),
+  ...Struct.map(
+    Struct.pick(Project.fields, [
+      "defaultModelSelection",
+      "scripts",
+      "createdAt",
+      "updatedAt",
+      "deletedAt",
+    ]),
+    Schema.optional,
+  ),
+});
+export type ProjectListRow = typeof ProjectListRow.Type;
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
   description: "List projects. Pages can shift.",
@@ -73,7 +115,7 @@ const ProjectListTool = Tool.make("t3_project_list", {
     limit: Schema.optional(clampedPositiveInt(100)),
   }),
   success: Schema.Struct({
-    projects: Schema.Array(Project),
+    projects: Schema.Array(ProjectListRow),
     nextCursor: Schema.NullOr(NonNegativeInt),
   }),
 })
@@ -158,7 +200,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
     branch: Schema.optional(GitRefName),
     startFromOrigin: Schema.optional(Schema.Boolean),
     repositories: Schema.optional(
-      Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+      Schema.Array(Schema.Struct({ path: NonBlankString }))
         .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
         .annotate({
           description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
@@ -214,6 +256,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     // nuko: a Bot's worker gets only the Bot's own tools it is handed here by name.
     botTools: Schema.optional(NukoBotWorkerToolNames),
+    ownWork: Schema.optional(NukoOwnWork), // nuko:
     box: Schema.optional(NukoBoxOption), // nuko: a new instabox box for this thread (nuko/boxes)
     // nuko: Bots pass true to bypass the already-handled advisory guard when distinct or requested.
     overrideAlreadyHandled: Schema.optional(
@@ -245,6 +288,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       modelSelection: ModelSelection,
       executedModel: Schema.optional(Schema.NullOr(Schema.String)),
       launchedAs: Schema.optional(Schema.String),
+      filedUnder: Schema.optional(Schema.String), // nuko:
+      orderUnnamed: Schema.optional(Schema.String), // nuko:
       runId: Schema.NullOr(RunId),
       status: Schema.NullOr(OrchestrationV2RunStatus),
     }),

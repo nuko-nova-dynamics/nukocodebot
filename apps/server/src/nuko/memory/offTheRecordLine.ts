@@ -1,12 +1,6 @@
-import {
-  EventId,
-  type MessageId,
-  nukoIsBot,
-  type NukoBotCandidate,
-  type OrchestrationV2Run,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EventId, type MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 

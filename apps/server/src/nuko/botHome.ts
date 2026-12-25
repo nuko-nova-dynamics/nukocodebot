@@ -1,14 +1,13 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { type NukoBotProject, nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
 import {
-  type NukoBotProject,
   type NukoBotTools,
   type NukoBotToolsChange,
-  type OrchestrationV2AppThread,
-  type ProjectId,
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
-  nukoIsBot,
-  nukoSameProject,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

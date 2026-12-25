@@ -1,38 +1,38 @@
+import { CommandId, IsoDateTime, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import {
   applyNukoBotChainUpdate,
-  type NukoApprovalRule,
   type NukoBotChainUpdate,
-  type NukoBotProject,
   type NukoNamedChainBot,
-  nukoApprovalRuleRefusal,
   nukoBotChainRefusal,
-  nukoChangesApprovalRules,
-  nukoBotGoalsListRefusal,
-  nukoBotGoalsRefusal,
-  nukoBotToolsRefusal,
   nukoChainOfConfig,
   nukoChief,
   nukoIsBot,
   nukoDirectReports,
-  nukoNotificationsRefusal,
   nukoReportsTo,
   nukoReportsUpTo,
   nukoRestoreRepair,
-  nukoSameProject,
+} from "@t3tools/contracts/nuko";
+import {
+  type NukoApprovalRule,
+  nukoApprovalRuleRefusal,
+  nukoChangesApprovalRules,
+} from "@t3tools/contracts/nuko/approvalRules";
+import { NukoBotQuestionId, NukoBotQuestionOption } from "@t3tools/contracts/nuko/botChat";
+import { nukoBotGoalsListRefusal, nukoBotGoalsRefusal } from "@t3tools/contracts/nuko/botGoals";
+import { type NukoBotProject, nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
+import {
+  nukoBotToolsRefusal,
   nukoSameToolRef,
-  NukoBotQuestionId,
-  NukoBotQuestionOption,
-  NukoOpenWorkItem,
   type NukoBotTools,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
-  type OrchestrationV2ServerCommand,
-  CommandId,
-  IsoDateTime,
-  type ProjectId,
-  ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
+import { nukoNotificationsRefusal } from "@t3tools/contracts/nuko/notifications";
+import { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

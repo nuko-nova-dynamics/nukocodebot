@@ -1,11 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_MEMORY_POLICY,
-  type ModelSelection,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { DayReviewGenerationInput } from "@t3tools/provider-core/server/textGeneration";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
