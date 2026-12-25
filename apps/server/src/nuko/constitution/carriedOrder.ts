@@ -57,6 +57,17 @@ const workersBehind = Effect.fnUntraced(function* (
   return wakes.map(({ subject }) => (subject === null ? undefined : memberOf(subject)));
 });
 
+export const workersBehindMessages = Effect.fn("NukoConstitution.workersBehindMessages")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) {
+  const agents = messages.filter((message) => !nukoIsOwnerMessage(message));
+  return (yield* Effect.forEach(agents, (message) =>
+    workersBehind(sql, botThreadId, message),
+  )).flatMap((workers) => (workers.every((worker) => worker !== undefined) ? workers : []));
+});
+
 const jobOf = (grant: LineageTaskGrant) => `${grant.originBotThreadId}\0${grant.originRunId}`;
 
 const orderOfJobs = (grants: ReadonlyArray<LineageTaskGrant>): LineageTaskGrant | undefined => {
