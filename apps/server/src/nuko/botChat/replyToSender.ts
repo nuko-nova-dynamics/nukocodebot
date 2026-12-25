@@ -59,9 +59,10 @@ import {
 } from "./sharedTurn.ts";
 import { nukoTellResultsAgain } from "./resultAgain.ts";
 import {
+  BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE,
   nukoBotReplyEffect,
+  type nukoCarriedOn,
   nukoEndedUnfinished,
-  nukoOnlyItsWorkReported,
   type nukoLookAgain,
   nukoWhyUnanswered,
 } from "./unfinishedTurn.ts";
@@ -470,6 +471,7 @@ interface DeliverOptions {
   readonly late?: boolean;
   readonly quiet?: NukoQuietNotices | undefined;
   readonly look?: ReturnType<typeof nukoLookAgain>;
+  readonly carriedOn?: ReturnType<typeof nukoCarriedOn>;
 }
 
 /**
@@ -483,7 +485,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     threads: Threads,
     botThreadId: ThreadId,
     runId: RunId,
-    { late = false, quiet, look }: DeliverOptions = {},
+    { late = false, quiet, look, carriedOn }: DeliverOptions = {},
   ) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
@@ -601,8 +603,16 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         message.nukoOwedTo !== undefined &&
         chain.some(({ userMessageId }) => userMessageId === message.id),
     );
+    const cutRunIds = new Set(
+      chain.flatMap(({ id, status }) => (status === "completed" ? [] : [id])),
+    );
     const lostResults = unfinished
-      ? records.messages.filter(({ delegatedCompletion }) => delegatedCompletion !== undefined)
+      ? records.messages.filter(
+          (message) =>
+            message.delegatedCompletion !== undefined &&
+            message.runId !== null &&
+            cutRunIds.has(message.runId),
+        )
       : [];
     if (
       senders.length === 0 &&
@@ -614,22 +624,25 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const why = unfinished
       ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, look)
       : undefined;
-    if (
-      look !== undefined &&
-      lostResults.length > 0 &&
-      (why !== undefined || (yield* nukoOnlyItsWorkReported(threads, run)))
-    )
-      yield* nukoTellResultsAgain(
-        threads,
-        {
-          botThreadId: bot.id,
-          run,
-          runIds,
-          messages: lostResults,
-          sendsToThreads: WRITES_TO_A_THREAD,
-        },
-        look,
-      );
+    if (look !== undefined && carriedOn !== undefined && lostResults.length > 0) {
+      const carried = yield* carriedOn;
+      if (why !== undefined && carried === "soon")
+        yield* look.at(
+          DateTime.addDuration(yield* DateTime.now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE),
+        );
+      else if (carried === "by its work" || (why !== undefined && carried === "by nothing"))
+        yield* nukoTellResultsAgain(
+          threads,
+          {
+            botThreadId: bot.id,
+            run,
+            runIds,
+            messages: lostResults,
+            sendsToThreads: WRITES_TO_A_THREAD,
+          },
+          look,
+        );
+    }
     if (unfinished && why === undefined) return;
     const noAnswer =
       why === undefined

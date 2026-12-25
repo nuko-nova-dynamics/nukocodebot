@@ -34,9 +34,7 @@ const reviewEnds: Nested = [
 ];
 const resultComesAgain = Story.turnStarts(bot, /APPROVED/);
 const botSends = (toolName: string, input: object, output: object) =>
-  Story.emit(
-    Provider.toolCompleted(bot, { toolName: `mcp__t3-code__${toolName}`, input, output }),
-  );
+  Story.emit(Provider.toolCompleted(bot, { toolName: `mcp__t3-code__${toolName}`, input, output }));
 
 const assertTurns = (statuses: string) =>
   Story.projection(bot, ({ runs }) =>
@@ -184,6 +182,27 @@ describe("a delegated result in a Bot turn that did not complete", () => {
       Story.advance("2 minutes"),
       resultComesAgain,
       assertResultCame(2),
+    ),
+  );
+
+  it.effect("177bcbd6a3 stays with the turn that completed when its later work fails", () =>
+    story(
+      "work-of-a-completed-turn-fails",
+      {},
+      botDelegates,
+      answers(bot, "The review runs."),
+      answers(child, "APPROVED"),
+      resultComesAgain,
+      answers(bot, "Read."),
+      Story.drive("a command of that turn ends", (live) =>
+        Effect.flatMap(live.projection(bot), ({ runs }) =>
+          live.play(backgroundWorkEnds(bot, runs[1]!.id, "The build is done")),
+        ),
+      ),
+      Story.turnStarts(bot, /The build is done/),
+      turnFails,
+      Story.advance("10 hours"),
+      assertResultCame(1),
     ),
   );
 

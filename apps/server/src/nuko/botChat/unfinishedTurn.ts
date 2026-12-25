@@ -19,7 +19,7 @@ import type { ThreadManagementServiceShape } from "../../orchestration-v2/Thread
 import { nukoContinues } from "./sharedTurn.ts";
 
 const LATER_RUNS = 100;
-const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
+export const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
 
 export const nukoBotReplyEffect = (
   run: { readonly runId: RunId; readonly threadId: ThreadId },
@@ -64,25 +64,30 @@ export const nukoEndedUnfinished = (run: OrchestrationV2Run) => {
   );
 };
 
-export const nukoOnlyItsWorkReported = (
-  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
-  run: OrchestrationV2Run,
-) =>
-  threads
-    .getThreadRecords(run.threadId, ["runs"], { latestRunLimit: LATER_RUNS })
-    .pipe(
-      Effect.map(({ runs }) => runs.filter((later) => nukoContinues(later) === run.id)),
-      Effect.map(
-        (later) =>
-          later.length > 0 &&
-          later.every(
-            (next) =>
-              next.restartContinuationOfRunId === undefined &&
-              next.usageLimitContinuationOfRunId === undefined &&
-              next.manualContinuationOfRunId === undefined,
-          ),
-      ),
-    );
+export const nukoCarriedOn = Effect.fn("Nuko.carriedOn")(function* (
+  sql: SqlClient.SqlClient,
+  runId: RunId,
+) {
+  const continued = yield* sql<{ readonly turn: number }>`
+    SELECT ${runId} IN (
+      json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(later.payload_json, '$.manualContinuationOfRunId')
+    ) IS 1 AS turn
+    FROM orchestration_v2_projection_runs AS run
+    JOIN orchestration_v2_projection_runs AS later
+      ON later.thread_id = run.thread_id AND later.ordinal > run.ordinal
+    WHERE run.run_id = ${runId} AND ${runId} IN (
+      json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+      json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+      json_extract(later.payload_json, '$.manualContinuationOfRunId'),
+      json_extract(later.payload_json, '$.backgroundContinuationOfRunId')
+    )
+  `;
+  if (continued.some(({ turn }) => turn === 1)) return "by a turn";
+  if (yield* nukoResumeIsDue(sql, runId)) return "soon";
+  return continued.length > 0 ? "by its work" : "by nothing";
+});
 
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
