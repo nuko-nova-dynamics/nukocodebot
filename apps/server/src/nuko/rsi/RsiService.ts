@@ -4614,10 +4614,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         sql,
         projections: projectionsOpt.value,
         onUpdated: notify,
-        resolveRateTable: () =>
-          Option.isSome(serverConfigOpt)
-            ? loadCachedUsageRateTable(serverConfigOpt.value.stateDir)
-            : undefined,
+        resolveRateTable: Option.isSome(serverConfigOpt)
+          ? () => loadCachedUsageRateTable(serverConfigOpt.value.stateDir)
+          : undefined,
         resolvePriceOverrides: Option.isSome(settingsOpt)
           ? () =>
               settingsOpt.value.getSettings.pipe(

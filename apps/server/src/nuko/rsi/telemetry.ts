@@ -1,5 +1,5 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Reads cached LiteLLM rate table from stateDir with mtime check.
-import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds usage-model-rates.json path inside stateDir.
 import * as NodePath from "node:path";
 
@@ -48,28 +48,25 @@ let cachedRateFile: CachedRateFile | undefined;
 /**
  * Loads the persisted LiteLLM rate table (`usage-model-rates.json`) from `stateDir` with an
  * mtime cache so RSI telemetry shares upstream Usage pricing without mutating `UsageService.ts`.
+ * The file is 5 MB: a synchronous read froze the server for 2 seconds on a busy disk.
  */
-export function loadCachedUsageRateTable(stateDir: string | undefined): RateTable | undefined {
-  if (stateDir === undefined || stateDir.trim() === "") return undefined;
-  const filePath = NodePath.join(stateDir, "usage-model-rates.json");
-  try {
-    const stat = NodeFS.statSync(filePath);
-    if (
-      cachedRateFile !== undefined &&
-      cachedRateFile.path === filePath &&
-      cachedRateFile.mtimeMs === stat.mtimeMs
-    ) {
-      return cachedRateFile.table;
+export const loadCachedUsageRateTable = (stateDir: string): Effect.Effect<RateTable | undefined> =>
+  Effect.promise(async () => {
+    if (stateDir.trim() === "") return undefined;
+    const filePath = NodePath.join(stateDir, "usage-model-rates.json");
+    try {
+      const { mtimeMs } = await NodeFSP.stat(filePath);
+      if (cachedRateFile?.path === filePath && cachedRateFile.mtimeMs === mtimeMs) {
+        return cachedRateFile.table;
+      }
+      const table = parsePersistedRatesCache(await NodeFSP.readFile(filePath, "utf8"));
+      if (table.size === 0) return undefined;
+      cachedRateFile = { path: filePath, mtimeMs, table };
+      return table;
+    } catch {
+      return undefined;
     }
-    const raw = NodeFS.readFileSync(filePath, "utf8");
-    const table = parsePersistedRatesCache(raw);
-    if (table.size === 0) return undefined;
-    cachedRateFile = { path: filePath, mtimeMs: stat.mtimeMs, table };
-    return table;
-  } catch {
-    return undefined;
-  }
-}
+  });
 
 export interface FallbackTokenRate {
   readonly inputPerToken: number;
@@ -1473,7 +1470,7 @@ export interface HandleOrchestrationDomainEventForRsiDeps {
   readonly projections: ProjectionStore.ProjectionStoreV2["Service"];
   readonly onUpdated?: ((botThreadId: ThreadId) => Effect.Effect<void>) | undefined;
   readonly rateTable?: ModelRateTable | undefined;
-  readonly resolveRateTable?: (() => ModelRateTable | undefined) | undefined;
+  readonly resolveRateTable?: (() => Effect.Effect<ModelRateTable | undefined>) | undefined;
   readonly resolvePriceOverrides?:
     | (() => Effect.Effect<Readonly<Record<string, UsageModelPriceOverride>> | undefined>)
     | undefined;
@@ -1611,7 +1608,7 @@ export function handleOrchestrationDomainEventForRsi(
         isWakeNotification: initiatingTrigger === "wake",
         isCompactionFlush: initiatingTrigger === "compaction",
       });
-      const rateTable = deps.rateTable ?? deps.resolveRateTable?.();
+      const rateTable = deps.rateTable ?? (yield* deps.resolveRateTable?.() ?? Effect.undefined);
       const priceOverrides =
         deps.resolvePriceOverrides === undefined
           ? undefined
