@@ -1,6 +1,7 @@
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat";
 import type { NukoAskingRun, NukoBotTurn, NukoOwedTo } from "@t3tools/contracts/nuko/botTurnNote";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 
 export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;
@@ -12,6 +13,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoOwedTo?: NukoOwedTo | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
   readonly nukoStoppedWorkOf?: ReadonlyArray<RunId | null> | undefined;
+  readonly nukoCutsByAgents?: number | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
@@ -22,6 +24,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoOwedTo?: NukoOwedTo;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
   readonly nukoStoppedWorkOf?: ReadonlyArray<RunId | null>;
+  readonly nukoCutsByAgents?: number;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
@@ -34,4 +37,16 @@ export const nukoCopyBotTurn = (source: {
   ...(source.nukoStoppedWorkOf === undefined
     ? {}
     : { nukoStoppedWorkOf: source.nukoStoppedWorkOf }),
+  ...(source.nukoCutsByAgents === undefined ? {} : { nukoCutsByAgents: source.nukoCutsByAgents }),
+});
+
+export const nukoOwnTurnOf = (
+  run: Pick<OrchestrationV2Run, "explicitQueue" | "nukoOwnTurnFrom" | "freshContext">,
+  message: { readonly nukoCutsByAgents?: number | undefined },
+) => ({
+  ...(run.freshContext === true && message.nukoCutsByAgents === undefined
+    ? { freshContext: true as const }
+    : {}),
+  ...(run.explicitQueue === true ? { explicitQueue: true as const } : {}),
+  ...(run.nukoOwnTurnFrom === undefined ? {} : { nukoOwnTurnFrom: run.nukoOwnTurnFrom }),
 });

@@ -961,7 +961,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
           ...(opened?.nukoOwnTurnFrom === undefined
             ? {}
             : { nukoOwnTurnFrom: opened.nukoOwnTurnFrom }),
-          ...(opened?.freshContext === true ? { freshContext: true } : {}),
+          ...(opened?.freshContext === true && message.nukoCutsByAgents === undefined
+            ? { freshContext: true }
+            : {}),
           ...(opened?.outputSchema === undefined ? {} : { outputSchema: opened.outputSchema }),
           ...(opened?.nukoAutoBotReply === true ? { nukoAutoBotReply: true as const } : {}),
           ...(opened?.nukoHolder === undefined ? {} : { nukoHolder: opened.nukoHolder }),

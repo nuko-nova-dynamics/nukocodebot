@@ -54,7 +54,7 @@ import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 
-export { nukoCopyBotTurn } from "./copyBotTurn.ts";
+export { nukoCopyBotTurn, nukoOwnTurnOf } from "./copyBotTurn.ts";
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,
@@ -595,7 +595,8 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     !("nukoNeedsAnswer" in input) &&
     !("nukoOwedTo" in input) &&
     !("nukoAskingRuns" in input) &&
-    !("nukoStoppedWorkOf" in input)
+    !("nukoStoppedWorkOf" in input) &&
+    !("nukoCutsByAgents" in input)
   )
     return input;
   const {
@@ -607,6 +608,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoOwedTo: _owedTo,
     nukoAskingRuns: _askingRuns,
     nukoStoppedWorkOf: _stoppedWorkOf,
+    nukoCutsByAgents: _cutsByAgents,
     ...rest
   } = input as T & {
     nukoBotTurn?: unknown;
@@ -617,6 +619,7 @@ export function nukoWithoutBotTurn<T extends object>(input: T): T {
     nukoOwedTo?: unknown;
     nukoAskingRuns?: unknown;
     nukoStoppedWorkOf?: unknown;
+    nukoCutsByAgents?: unknown;
   };
   return rest as T;
 }

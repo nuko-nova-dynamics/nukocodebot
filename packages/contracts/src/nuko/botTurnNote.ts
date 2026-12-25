@@ -100,6 +100,7 @@ export const nukoBotTurnFields = {
   nukoOwedTo: Schema.optional(NukoOwedTo),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   nukoStoppedWorkOf: Schema.optional(Schema.Array(Schema.NullOr(RunId))),
+  nukoCutsByAgents: Schema.optional(Schema.Int),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };
