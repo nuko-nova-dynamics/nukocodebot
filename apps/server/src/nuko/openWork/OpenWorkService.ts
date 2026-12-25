@@ -64,13 +64,15 @@ import {
   privateMessagesOf,
   type ShownHold,
 } from "../constitution/mergeHold.ts";
-import { ownerMessagesSince, refusalsOf } from "../constitution/ownerMessages.ts";
+import { readBotWordsBefore } from "../constitution/ownerTexts.ts";
+import { olderWaitsOf, ownerMessagesSince } from "../constitution/ownerMessages.ts";
 import { readOncePerStep } from "../constitution/readOncePerStep.ts";
 import type { HandedJob } from "../constitution/handedOrder.ts";
 import { notePassedOn } from "../constitution/passedOn.ts";
 import {
   botsThatWroteTo,
   carriersOf,
+  messagesGivenTo,
   ensurePassedOnTable,
   readPassedOn,
   saveCarried,
@@ -89,7 +91,8 @@ import { nukoLoadRunHumanReplies, nukoRunChat } from "../notifications/messagedK
 import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
 import { ensureOrderNames } from "../jobStatus/orderName.ts";
-import type { OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
+import { isNoToSomethingElse } from "../pullRequests/namedPullRequests.ts";
+import type { OwnerAnswer, OwnerMessagesOfJob } from "../pullRequests/ownerAnswers.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
@@ -244,7 +247,7 @@ export class OpenWork extends Context.Service<
       readonly openedAtMs?: number | undefined;
       readonly includeAllBots: boolean;
       readonly restsOnPassedWords?: boolean;
-      readonly namedOrders?: ReadonlyArray<string>;
+      readonly answers?: ReadonlyArray<OwnerAnswer>;
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,
@@ -2078,21 +2081,24 @@ const make = Effect.gen(function* () {
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
       const ownThreadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
-      const carriers = input.restsOnPassedWords
-        ? yield* carriersOf(sql, input.namedOrders ?? [])
-        : [];
+      const answered = (...meanings: ReadonlyArray<OwnerAnswer["means"]>) =>
+        (input.answers ?? []).flatMap(({ messageId, means }) =>
+          meanings.includes(means) ? [messageId] : [],
+        );
+      const holdsByItself = input.restsOnPassedWords === true;
+      const heldIds = new Set(answered("holds", "unclear"));
+      const given = holdsByItself ? [] : yield* messagesGivenTo(sql, ownThreadIds);
+      const carriers = yield* carriersOf(sql, [...answered("orders"), ...given]);
       const threadIds = [...new Set([...ownThreadIds, ...carriers])];
-      const passedOn = yield* readPassedOn(sql, threadIds);
-      const writers = input.restsOnPassedWords ? yield* botsThatWroteTo(sql, threadIds) : [];
+      const passedOn = yield* readPassedOn(sql, holdsByItself ? threadIds : ownThreadIds);
+      const senders = holdsByItself ? passedOn : yield* readPassedOn(sql, threadIds);
+      const writers = yield* botsThatWroteTo(sql, threadIds);
       const writersHere = writers.flatMap(({ bot, environment }) =>
         bot === null || environment !== null ? [] : [bot],
       );
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
-      const passers = [...passedOn].flatMap(([bot, ids]) =>
-        ids.size > 0 || input.restsOnPassedWords ? [bot] : [],
-      );
-      const chatsToRead = new Set([...bots, ...passers, ...writersHere]);
+      const chatsToRead = new Set([...bots, ...senders.keys(), ...writersHere]);
       const shells = yield* Effect.forEach(chatsToRead, (bot) =>
         threads.getThreadShell(ThreadId.make(bot)),
       );
@@ -2105,7 +2111,11 @@ const make = Effect.gen(function* () {
           const threadId = ThreadId.make(bot);
           const passed = passedOn.get(bot) ?? new Set();
           const hasTheJob = bots.has(bot);
-          const older = input.restsOnPassedWords ? yield* refusalsOf(threadId) : new Set<string>();
+          const older = yield* olderWaitsOf(threadId, {
+            holdsByItself,
+            heldIds,
+            openedAtMs: input.openedAtMs,
+          });
           const listed = yield* ownerMessagesSince(
             threads,
             threadId,
@@ -2116,13 +2126,19 @@ const make = Effect.gen(function* () {
           const said =
             hasTheJob || input.includeAllBots
               ? listed
-              : listed.filter(({ message }) => passed.has(message.id) || older.has(message.id));
+              : listed.filter(
+                  ({ message }) => passed.has(message.id) || older.includes(message.id),
+                );
           const isPrivate = yield* privateMessagesOf(sql, threadId);
           const chat = (yield* threads.getThreadShell(threadId))?.title;
           const privateRunIds = new Set(
             said.flatMap(({ message, turnRunIds }) => (isPrivate(message) ? turnRunIds : [])),
           );
-          return yield* Effect.forEach(said, ({ message, turnRunIds }) =>
+          const before = yield* readBotWordsBefore(
+            sql,
+            said.flatMap(({ message, isOlder }) => (isOlder ? [message.id] : [])),
+          );
+          const shown = yield* Effect.forEach(said, ({ message, turnRunIds, isOlder }) =>
             Effect.gen(function* () {
               const sentAtMs = DateTime.toEpochMillis(message.createdAt);
               const isCardAnswer = nukoIsQuestionAnswerMessage(message.id);
@@ -2137,8 +2153,15 @@ const make = Effect.gen(function* () {
                 text: message.text,
                 chat,
                 isPrivate: isPrivate(message) || turnRunIds.some((id) => privateRunIds.has(id)),
+                after: before.get(message.id),
+                isOnlyAsked:
+                  isOlder && !(holdsByItself && ownerMessageWithholdsMerge(message.text)),
               };
             }),
+          );
+          return shown.filter(
+            (message) =>
+              !message.isOnlyAsked || !isNoToSomethingElse(message, input.pullRequestUrls),
           );
         }),
       );

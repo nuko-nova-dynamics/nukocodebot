@@ -117,6 +117,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       threadId: ThreadId,
       _fields: unknown,
       filter: {
+        readonly messageIds?: ReadonlyArray<string>;
         readonly messageRunIds?: ReadonlyArray<RunId>;
         readonly turnItemRunId?: RunId;
         readonly recentMessageLimit?: number;
@@ -127,7 +128,9 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
         messages: said
           .filter(
             (one) =>
-              one.threadId === threadId && (filter.messageRunIds?.includes(one.runId) ?? true),
+              one.threadId === threadId &&
+              (filter.messageIds?.includes(one.id) ?? true) &&
+              (filter.messageRunIds?.includes(one.runId) ?? true),
           )
           .slice(-(filter.recentMessageLimit ?? said.length)),
         turnItems: said
@@ -355,11 +358,12 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   const tapped = new Map<string, number>();
   const subjects = new Map<string, string>();
+  const askedBy = new Map<string, ThreadId>();
   const cards = {
     delivery: {
       find: (questionId: string) =>
         Effect.succeed({
-          botThreadId: harbor,
+          botThreadId: askedBy.get(questionId) ?? harbor,
           answer: {},
           closed: false,
           shared: null,
@@ -378,10 +382,12 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     tappedAtMs: number | undefined,
     atMs: number,
     subject?: string,
+    bot: ThreadId = harbor,
   ) => {
+    askedBy.set(question, bot);
     if (subject !== undefined) subjects.set(question, nukoSubjectKey(subject)!);
     if (tappedAtMs !== undefined) tapped.set(question, tappedAtMs);
-    return says("owner", harbor, turn, text, atMs, {
+    return says("owner", bot, turn, text, atMs, {
       id: MessageId.make(`nuko-question-answer:${question}`),
     });
   };

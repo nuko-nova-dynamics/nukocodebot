@@ -47,6 +47,8 @@ export interface OwnerMessage {
   readonly text: string;
   readonly chat?: string | undefined;
   readonly isPrivate: boolean;
+  readonly isOnlyAsked?: boolean;
+  readonly after?: string | undefined;
 }
 
 export interface OwnerMessagesOfJob {
@@ -59,8 +61,9 @@ export interface OwnerMessagesOfJob {
 
 export const isRefusalOf = (
   hold: LineageHold,
-  { threadId, turnRunIds, sentAtMs, text }: OwnerMessage,
+  { threadId, turnRunIds, sentAtMs, text, isOnlyAsked }: OwnerMessage,
 ): boolean =>
+  isOnlyAsked !== true &&
   threadId === hold.originBotThreadId &&
   (turnRunIds.includes(hold.originRunId) || sentAtMs === hold.grantedAtMs) &&
   ownerMessageWithholdsMerge(text);
@@ -102,7 +105,7 @@ export const decideByOwnerAnswers = (
     .map((message) => {
       const { means, job } = answerTo.get(message.id)!;
       const { sentAtMs, tappedAtMs, text } = message;
-      const refuses = ownerMessageWithholdsMerge(text);
+      const refuses = message.isOnlyAsked !== true && ownerMessageWithholdsMerge(text);
       const isNamed = pullRequestUrls.some((url) => refusalNames(message, url));
       const isSetAside =
         refuses &&
@@ -202,19 +205,30 @@ export interface ListedOwnerMessage {
   readonly chat?: string;
   readonly private?: boolean;
   readonly text?: string;
+  readonly after?: string;
 }
 
 const LISTED_CHARS = 40_000;
+const AFTER_CHARS = 150;
+
+const showAfter = (text: string) => {
+  const line = text.replace(/\s+/gu, " ").trim();
+  return line.length <= 2 * AFTER_CHARS
+    ? line
+    : `${line.slice(0, AFTER_CHARS)}…${line.slice(-AFTER_CHARS)}`;
+};
 
 export const listForBot = (
   messages: ReadonlyArray<OwnerMessage>,
 ): ReadonlyArray<ListedOwnerMessage> => {
   let room = LISTED_CHARS;
   const fitting = messages.filter(({ text }, index) => (room -= text.length) >= 0 || index === 0);
-  return fitting.map(({ id, sentAtMs, tappedAtMs = sentAtMs, chat, isPrivate, text }) => ({
+  return fitting.map(({ id, sentAtMs, tappedAtMs = sentAtMs, chat, isPrivate, text, after }) => ({
     messageId: id,
     at: DateTime.formatIso(DateTime.makeUnsafe(tappedAtMs)),
     ...(chat === undefined ? {} : { chat }),
-    ...(isPrivate ? { private: true } : { text }),
+    ...(isPrivate
+      ? { private: true }
+      : { text, ...(after === undefined ? {} : { after: showAfter(after) }) }),
   }));
 };

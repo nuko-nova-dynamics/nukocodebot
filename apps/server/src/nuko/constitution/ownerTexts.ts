@@ -14,6 +14,29 @@ export const ensureOwnerMessagesIndex = (sql: SqlClient.SqlClient) => sql`
   WHERE ${sql.literal(FROM_THE_OWNER)}
 `;
 
+export const readBotWordsBefore = (
+  sql: SqlClient.SqlClient,
+  messageIds: ReadonlyArray<MessageId>,
+) =>
+  messageIds.length === 0
+    ? Effect.succeed(new Map<MessageId, string>())
+    : sql<{ readonly id: MessageId; readonly before: string | null }>`
+        SELECT owner.message_id AS id, (
+          SELECT json_extract(bot.payload_json, '$.text')
+          FROM orchestration_v2_projection_messages AS bot
+          WHERE bot.thread_id = owner.thread_id AND bot.role = 'assistant'
+            AND bot.created_at < owner.created_at
+          ORDER BY bot.created_at DESC, bot.message_id DESC LIMIT 1
+        ) AS before
+        FROM orchestration_v2_projection_messages AS owner
+        WHERE ${sql.in("owner.message_id", messageIds)}
+      `.pipe(
+        Effect.map(
+          (rows) =>
+            new Map(rows.flatMap(({ id, before }) => (before === null ? [] : [[id, before]]))),
+        ),
+      );
+
 export const readOwnerTexts = (sql: SqlClient.SqlClient, botThreadId: ThreadId, before: number) =>
   sql<{ readonly id: MessageId; readonly text: string; readonly created_at: string }>`
     SELECT message_id AS id, json_extract(payload_json, '$.text') AS text, created_at

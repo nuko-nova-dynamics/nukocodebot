@@ -1,4 +1,4 @@
-import { ownerMessageWithholdsMerge, ownerSaid } from "./constitution/lineage.ts";
+import { ownerMessageWithholdsMerge, ownerSaid, splitCardAnswer } from "./constitution/lineage.ts";
 
 const TAKES_BACK = [
   /\b(?:don't|dont|do not|never|should not|shouldn't|must not|no longer)\b(?!\s+(?:know|think|care|mind|worry|forget|see|understand|believe)\b)/iu,
@@ -8,4 +8,84 @@ const TAKES_BACK = [
 export const nukoTakesBack = ({ text }: { readonly text: string }) => {
   const said = ownerSaid(text.trim());
   return ownerMessageWithholdsMerge(text) || TAKES_BACK.some((words) => words.test(said));
+};
+
+const BOT_WORDS = /\[[^\]]*\]\(t3-(?:citation|context):[^)\s]*\)|^\s*>.*$/gmu;
+const LINKS = /https?:\S+/gu;
+const PICK = /^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u;
+const DESCRIBES = new RegExp(
+  [
+    String.raw`\b(?:I|we|they|he|she|it|who|which|that|people|bots?)\s+(?:(?:really|just|still|even|also|usually|probably)\s+)*(?:don't|dont|do\s+not|never|shouldn't|should\s+not)\s+(?:(?:really|even|ever|just)\s+)*(?!(?:want|do|ship|merge|publish|release|deploy|push|send|launch|post|install|upload|start|touch|change|go|put|make|use|approve|agree|allow|let|need\s+(?:this|that|it|the))\b)\p{L}+`,
+    String.raw`\bnever\s+(?:\p{L}+ed|got|said|went|came|told|saw|had|was|were)\b(?!\s+(?:without|until|before))`,
+    String.raw`\b(?:can't|cannot|can\s+not|won't|doesn't)\s+(?:wait|stop)\b`,
+  ].join("|"),
+  "giu",
+);
+const ASKS_TO_WAIT = [
+  ...TAKES_BACK,
+  /\b(?:hold\s+(?:on|off|it|this|that)|on\s+hold|pause|not\s+(?:yet|now|today|before|until)|wait|cancel|stop)\b/iu,
+  /\b(?:let|lemme|show|send)\b(?:\s+me)?\s+(?:\p{L}+\s+){0,4}first\b|\b(?:let\s+me|lemme)\s+(?:see|look|check|review|read|approve|test|try)\b(?!\s+if\b)/iu,
+  /\b(?:after|until|till|before)\s+I(?:'ve|\s+have)?\s+(?:\p{L}+\s+)?(?:see|saw|seen|look|looked|check|checked|review|reviewed|approve|approved|say|said|ok|test|tested|read)\b/iu,
+  /(?:^|[.!?¡¿,;:\n]|\b(?:no|ok|oye|mejor|pero))\s*(?:para(?=\s*(?:$|[.!,;:\n]|(?:ya|ah[ií]|un\s+momento)(?!\p{L})))|(?:p[aá]ra(?:lo|la|los|las|le)|pare|alto|detente|det[eé]n(?:lo|la)?|cancela(?:lo|la)?)(?!\p{L}))/iu,
+  /(?<!\p{L})(?:esp[eé]r(?:a|ate|ame|alo|ala|e|en|emos)|aguanta(?:te)?|(?:todav[ií]a|a[uú]n)\s+no|no\s+hasta|hasta\s+que)(?!\p{L})/iu,
+  /(?<!\p{L})no(?!\p{L})[^.!?\n]{0,60}(?<!\p{L})(?:todav[ií]a|a[uú]n)(?!\p{L})/iu,
+  /(?<!\p{L})no\s+(?:(?:me|se|lo|la|los|las)\s+){0,2}(?:publi|lanc|sub[aie]|merge|mezcl|despl[ie]|instal|mand|env[ií]|hag|cambi|toqu|pong|saqu|actualic|apliqu|integr|fusion)/iu,
+  /(?<!\p{L})(?:d[eé]ja(?:me|melo|mela)|d[eé]jenme|quiero)\s+(?:ver|revisar|mirar)(?:l[oa]s?)?(?!\p{L})/iu,
+];
+
+const ownWordsOf = (text: string) => {
+  const { choices, replyText } = splitCardAnswer(text.trim());
+  const own =
+    choices.length > 0
+      ? [...choices.map(({ label }) => label), replyText.replace(PICK, "")].join("\n")
+      : text;
+  return own.replace(BOT_WORDS, " ").replace(/[‘’ʼ]/gu, "'").replace(LINKS, " ").trim();
+};
+
+export const nukoAsksToWait = (text: string): boolean => {
+  const asked = ownWordsOf(text).replace(DESCRIBES, " ").trim();
+  return ASKS_TO_WAIT.some((words) => words.test(asked));
+};
+
+const MERGES = "merge|ship|release|publish|deploy|install";
+const LEADS_IN =
+  "dude|please|yes|yeah|yep|ok|okay|just|now|then|so|and|go|ahead|you|can|let's|lets";
+const LIFT = new RegExp(
+  String.raw`^(?:(?:${LEADS_IN})[\s,]+)*(?:${MERGES})(?:(?:[\s,]+and)?[\s,]+(?:${MERGES}))*\s+(.+)$`,
+  "iu",
+);
+const NO_SUBJECT = new RegExp(
+  String.raw`^(?:${LEADS_IN}|${MERGES}|a|an|the|all|everything|of|for|on|in|with|to|tonight|today|already|fix|fixes|prs?|pull|requests?|changes?|updates?|hold|off|wait|stop|cancel|not|yet|do|don't|dont)$`,
+  "iu",
+);
+const EVERYTHING = /\b(?:all|everything)\b/iu;
+const ONLY_NUMBERS = /^#\d+(?: #\d+)*$/u;
+
+const subjectIn = (text: string) =>
+  [
+    ...new Set(
+      (text.toLowerCase().match(/#\d+|[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? []).filter(
+        (word) => !NO_SUBJECT.test(word),
+      ),
+    ),
+  ]
+    .toSorted()
+    .join(" ");
+
+export const nukoLiftsWaitsAbout = (text: string): ((wait: string) => boolean) | undefined => {
+  const own = ownWordsOf(text).replace(/[\s,]*\bstop\s+ask\p{L}*(?:\s+me)?/giu, "");
+  if (
+    splitCardAnswer(text.trim()).isCardAnswer ||
+    ownerMessageWithholdsMerge(own) ||
+    nukoAsksToWait(own)
+  )
+    return undefined;
+  const lifted = own.split(/[.!\n;]+/u).flatMap((sentence) => {
+    const what = LIFT.exec(sentence.trim())?.[1];
+    if (what === undefined || what.includes("?")) return [];
+    const subject = subjectIn(what);
+    return EVERYTHING.test(what) || ONLY_NUMBERS.test(subject) ? [subject] : [];
+  });
+  if (lifted.length === 0) return undefined;
+  return (wait) => lifted.includes("") || lifted.includes(subjectIn(ownWordsOf(wait)) || "-");
 };

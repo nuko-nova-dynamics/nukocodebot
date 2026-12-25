@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
@@ -10,7 +10,8 @@ import * as Effect from "effect/Effect";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { isLongEnough, onlyWords } from "./handedOrder.ts";
+import { nukoAsksToWait, nukoLiftsWaitsAbout, nukoTakesBack } from "../takesBack.ts";
+import { isLongEnough, onlyWords, type OwnerText } from "./handedOrder.ts";
 import {
   evaluateSingleOwnerMessage,
   ownerMessageWithholdsMerge,
@@ -40,25 +41,51 @@ const runsOfTurn = (runs: ReadonlyArray<OrchestrationV2Run>, first: RunId | null
 };
 
 const FIRST_READ = 256;
-const FIRST_READ_FOR_OLDER = 4096;
 const LINK_TARGET = /\]\([^)\s]*\)/gu;
 
-export const refusalsOf = Effect.fn("NukoOwnerMessages.refusalsOf")(function* (
+export const olderWaitsOf = Effect.fn("NukoOwnerMessages.olderWaitsOf")(function* (
   botThreadId: ThreadId,
+  {
+    holdsByItself,
+    heldIds,
+    openedAtMs = -Infinity,
+  }: {
+    readonly holdsByItself: boolean;
+    readonly heldIds: ReadonlySet<string>;
+    readonly openedAtMs?: number | undefined;
+  },
 ) {
   const texts = yield* activeConstitutionStore().ownerTexts(
     botThreadId,
     yield* Clock.currentTimeMillis,
   );
-  const refusals = texts.filter(({ text }) => ownerMessageWithholdsMerge(text));
-  const firstMs = Math.min(...refusals.map(({ sentAtMs }) => sentAtMs));
+  const yeses = texts.flatMap(({ text, sentAtMs }) => {
+    const lifts = nukoLiftsWaitsAbout(text);
+    return lifts === undefined ? [] : [{ sentAtMs, lifts }];
+  });
+  const isLifted = (wait: OwnerText) =>
+    yeses.some(({ sentAtMs, lifts }) => sentAtMs > wait.sentAtMs && lifts(wait.text));
+  const refusals = new Set(texts.filter(({ text }) => ownerMessageWithholdsMerge(text)));
+  const waits = texts.filter(
+    (one) =>
+      (holdsByItself && refusals.has(one)) ||
+      ((refusals.has(one) ||
+        nukoAsksToWait(one.text) ||
+        (one.sentAtMs >= openedAtMs && nukoTakesBack(one))) &&
+        !isLifted(one)),
+  );
+  const firstMs = Math.min(
+    ...waits
+      .filter((one) => heldIds.has(one.id) || (holdsByItself && refusals.has(one)))
+      .map(({ sentAtMs }) => sentAtMs),
+  );
   const lifts = texts.filter(
     ({ id, text, sentAtMs }) =>
       sentAtMs > firstMs &&
       (evaluateSingleOwnerMessage(text.trim()).explicitLift ||
         (!nukoIsQuestionAnswerMessage(id) && speaksOfMerging(text.replace(LINK_TARGET, "]")))),
   );
-  return new Set<string>([...refusals, ...lifts].map(({ id }) => id));
+  return [...new Set([...waits, ...lifts].map(({ id }) => id))];
 });
 
 export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(function* (
@@ -66,9 +93,16 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
   botThreadId: ThreadId,
   sinceMs: number | undefined,
   passedOn: ReadonlySet<string> = new Set(),
-  older: ReadonlySet<string> = new Set(),
+  olderIds: ReadonlyArray<MessageId> = [],
 ) {
-  for (let limit = older.size > 0 ? FIRST_READ_FOR_OLDER : FIRST_READ; ; limit *= 4) {
+  const older =
+    olderIds.length === 0
+      ? []
+      : (yield* threads.getThreadRecords(botThreadId, ["messages"], {
+          messageRoles: ["user"],
+          messageIds: olderIds,
+        })).messages.filter(nukoIsOwnerMessage);
+  for (let limit = FIRST_READ; ; limit *= 4) {
     const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
       messageRoles: ["user"],
       recentMessageLimit: limit,
@@ -76,7 +110,11 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
     const own = messages
       .filter(nukoIsOwnerMessage)
       .toSorted((left, right) => sentAt(left) - sentAt(right));
-    const runIds = [...new Set(messages.flatMap(({ runId }) => (runId === null ? [] : [runId])))];
+    const recentIds = new Set(own.map(({ id }) => id));
+    const missing = older.filter(({ id }) => !recentIds.has(id));
+    const runIds = [
+      ...new Set([...missing, ...messages].flatMap(({ runId }) => (runId === null ? [] : [runId]))),
+    ];
     const { runs } =
       runIds.length === 0
         ? { runs: [] }
@@ -88,7 +126,7 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
     const passedSinceMs = Math.min(
       ...passed.filter(({ text }) => isLongEnough(onlyWords(text))).map(sentAt),
     );
-    const said = own.map((message) => {
+    const withItsTurn = (message: Message) => {
       const turn = runsOfTurn(runs, message.runId);
       const isOpen = turn.some(
         ({ completedAt }) =>
@@ -100,17 +138,20 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
         counts:
           (sinceMs !== undefined && (sentAt(message) >= sinceMs || isOpen)) ||
           passedOn.has(message.id) ||
-          older.has(message.id) ||
           (sentAt(message) >= passedSinceMs && endsOrLifts(message)),
       };
-    });
-    const hasOlder = own.filter(({ id }) => older.has(id)).length === older.size;
+    };
+    const said = own.map(withItsTurn);
     const isBeforeAll =
       own[0] !== undefined && sentAt(own[0]) < Math.min(sinceMs ?? Infinity, passedSinceMs);
     if (
       messages.length < limit ||
-      (isBeforeAll && passed.length === passedOn.size && hasOlder && !said[0]!.counts)
-    )
-      return said.filter(({ counts }) => counts);
+      (isBeforeAll && passed.length === passedOn.size && !said[0]!.counts)
+    ) {
+      const isOlder = new Set<string>(olderIds);
+      return [...missing.map(withItsTurn), ...said].flatMap(({ message, turnRunIds, counts }) =>
+        counts || isOlder.has(message.id) ? [{ message, turnRunIds, isOlder: !counts }] : [],
+      );
+    }
   }
 });
