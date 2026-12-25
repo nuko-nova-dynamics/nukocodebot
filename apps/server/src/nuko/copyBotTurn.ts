@@ -1,3 +1,4 @@
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat";
 import type { NukoAskingRun, NukoBotTurn, NukoOwedTo } from "@t3tools/contracts/nuko/botTurnNote";
 
@@ -10,6 +11,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoNeedsAnswer?: boolean | undefined;
   readonly nukoOwedTo?: NukoOwedTo | undefined;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun> | undefined;
+  readonly nukoStoppedWorkOf?: ReadonlyArray<RunId> | undefined;
 }): {
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoBotGroup?: NukoBotGroupMeta;
@@ -19,6 +21,7 @@ export const nukoCopyBotTurn = (source: {
   readonly nukoNeedsAnswer?: boolean;
   readonly nukoOwedTo?: NukoOwedTo;
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>;
+  readonly nukoStoppedWorkOf?: ReadonlyArray<RunId>;
 } => ({
   ...(source.nukoBotTurn === undefined ? {} : { nukoBotTurn: source.nukoBotTurn }),
   ...(source.nukoBotGroup === undefined ? {} : { nukoBotGroup: source.nukoBotGroup }),
@@ -28,4 +31,7 @@ export const nukoCopyBotTurn = (source: {
   ...(source.nukoNeedsAnswer === undefined ? {} : { nukoNeedsAnswer: source.nukoNeedsAnswer }),
   ...(source.nukoOwedTo === undefined ? {} : { nukoOwedTo: source.nukoOwedTo }),
   ...(source.nukoAskingRuns === undefined ? {} : { nukoAskingRuns: source.nukoAskingRuns }),
+  ...(source.nukoStoppedWorkOf === undefined
+    ? {}
+    : { nukoStoppedWorkOf: source.nukoStoppedWorkOf }),
 });
