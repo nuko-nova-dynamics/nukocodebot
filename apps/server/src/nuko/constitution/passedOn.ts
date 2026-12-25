@@ -105,8 +105,9 @@ export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function*
   { text, includeOwnerMessage }: HandedJob,
 ) {
   const isPassing = includeOwnerMessage === true;
-  if (!isPassing && onlyWords(text).trim() === "") return;
   const store = activeConstitutionStore();
+  if (!isPassing && onlyWords(text).trim() === "")
+    return yield* store.savePassedOn(botThreadId, workerThreadId, []);
   const enteredAt = run?.enteredAt ?? (yield* Clock.currentTimeMillis);
   const owners = yield* store.ownerTexts(botThreadId, enteredAt);
   const turn =

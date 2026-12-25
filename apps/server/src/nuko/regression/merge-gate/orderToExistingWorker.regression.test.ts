@@ -863,27 +863,55 @@ describe("an order handed to a worker the Bot already has", () => {
   );
 
   // Regression for #521
-  it.effect("#521 waits when a Bot on another machine also wrote to the worker", () =>
+  it.effect.each([{}, { chief: true }] as const)(
+    "#521 waits when a Bot on another machine also wrote to the worker, whoever checks (%j)",
+    (role) =>
+      play(
+        (world) =>
+          Effect.gen(function* () {
+            yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+            yield* world.endTurn;
+            yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+            yield* world.messages(menu, "Menu", pm(4, 1), false, { text: HANDED });
+            yield* world.endTurn;
+            assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_messages
+                (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+              VALUES ('from-afar', ${menu}, 'run-afar', 'user', 0, '2026-12-23T22:00:00.000Z',
+                '2026-12-23T22:00:00.000Z', json_object('text', 'Go on.', 'createdBy', 'agent',
+                  'nukoBotTurn', json_object('bot', 'Dock'),
+                  'linkedSender', json_object('threadId', 'bot-dock', 'environmentId', 'env-dock')))
+            `;
+            const checked = yield* world.check(menu, undefined, orders);
+            assert.strictEqual(verdict(checked), ASKS);
+            assert.include(checked.reasons.join(" "), "Another Bot also wrote to this worker");
+          }),
+        role,
+      ),
+  );
+
+  // Regression for #521
+  it.effect("#521 lists an older no from a second Bot that sent the worker no words", () =>
     play((world) =>
       Effect.gen(function* () {
+        const refusal = "Finish the checkout changes, but don't merge.";
+        yield* world.says("owner", quay, "quay-1", refusal, pm(1));
+        yield* world.endTurn;
         yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
         yield* world.endTurn;
         yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
-        yield* world.messages(menu, "Menu", pm(4, 1), false, { text: HANDED });
+        yield* world.messagesLinked(menu, "Menu", pm(4, 1), "assignment", { text: HANDED });
         yield* world.endTurn;
-        assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`
-          INSERT INTO orchestration_v2_projection_messages
-            (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-          VALUES ('from-afar', ${menu}, 'run-afar', 'user', 0, '2026-12-23T22:00:00.000Z',
-            '2026-12-23T22:00:00.000Z', json_object('text', 'Go on.', 'createdBy', 'agent',
-              'nukoBotTurn', json_object('bot', 'Dock'),
-              'linkedSender', json_object('threadId', 'bot-dock', 'environmentId', 'env-dock')))
-        `;
-        const checked = yield* world.check(menu, undefined, orders);
-        assert.strictEqual(verdict(checked), ASKS);
-        assert.include(checked.reasons.join(" "), "Another Bot also wrote to this worker");
+        yield* world.says("report", quay, "quay-5", "Still running.", pm(5));
+        yield* world.sendsToAnothersWorker(menu, pm(5, 1), true, { text: "👍" });
+        yield* world.endTurn;
+        const { ownerSaid = [] } = yield* world.checkWith(menu, undefined, undefined, true);
+        assert.include(
+          ownerSaid.map(({ text }) => text),
+          refusal,
+        );
       }),
     ),
   );

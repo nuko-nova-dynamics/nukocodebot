@@ -801,7 +801,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               ({ messageId, means }) => messageId === id && means === "orders",
             ),
         );
-  const isChiefsCall = isByWords && named.length === 0 && callerIsChief;
+  const isChiefsCall = isByWords && named.length === 0 && callerIsChief && ofJob.isEveryChatRead;
   if (isChiefsCall) taskGrant = { kind: "chief" };
   const mustBeNamed = isByWords && !isChiefsCall;
   const bugFixGrant = yield* applyBugFixGrant(taskGrant, input.bugFix);
