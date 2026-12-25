@@ -71,7 +71,12 @@ const reads = (second: number, number: number, message: string) => [
   opens(second, number),
 ];
 
-const check = (log: ReadonlyArray<Entry>, commands: Record<string, string> = {}, end = HOUR) => {
+const check = (
+  log: ReadonlyArray<Entry>,
+  commands: Record<string, string> = {},
+  end = HOUR,
+  explain: ReadonlyArray<string> = [],
+) => {
   const db = new NodeSqlite.DatabaseSync(":memory:");
   db.exec(`
     CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT,
@@ -88,7 +93,7 @@ const check = (log: ReadonlyArray<Entry>, commands: Record<string, string> = {},
     insert.run(type, iso(second), command ?? null, JSON.stringify(payload));
   for (const [id, type] of Object.entries(commands))
     db.prepare("INSERT INTO orchestration_v2_command_receipts VALUES (?, ?)").run(id, type);
-  const report = checkLine(db, { hours: 24, until: START + end * 1000 });
+  const report = checkLine(db, { hours: 24, until: START + end * 1000, explain });
   db.close();
   return report;
 };
@@ -192,6 +197,18 @@ describe("the check of a Bot's line from its log", () => {
     expect(twice("running", "interrupted")).toHaveLength(1);
     expect(twice("running", "failed")).toHaveLength(1);
     expect(twice("pending", "failed")).toEqual([]);
+    const droppedLater = [
+      writes(0, "owners"),
+      ...reads(1, 1, "owners"),
+      [
+        20,
+        "provider-turn.updated",
+        { runAttemptId: "attempt:1", status: "interrupted", promptDropped: true },
+      ] as const,
+      run(30, 1, "owners", "interrupted"),
+      ...reads(31, 2, "owners"),
+    ];
+    expect(found(droppedLater)).toEqual([]);
   });
 
   it("accepts a later one that somebody moved ahead", () => {
@@ -210,6 +227,14 @@ describe("the check of a Bot's line from its log", () => {
       unexplained: [],
       wentBefore: { "somebody moved the later one ahead": 1 },
     });
+    const movedBack = [
+      ...log.slice(0, -8),
+      run(40, 2, "owners", "queued", { queuePosition: 1 }, "back"),
+      run(40, 3, "later", "queued", { queuePosition: 2 }, "back"),
+      ...log.slice(-8),
+    ];
+    const reorder = "queued-run.reorder";
+    expect(found(movedBack, { move: reorder, back: reorder })).toHaveLength(1);
   });
 
   it("finds a long wait beside a free Bot also when another turn ends it, not one behind a turn", () => {
@@ -225,6 +250,37 @@ describe("the check of a Bot's line from its log", () => {
     expect(check(waitsFor(990).slice(0, -1), {}, 1000).becameOfThem).toEqual({
       "waits: its turn comes next": 1,
     });
+  });
+
+  it("counts the hours with the core apart and names whose message waits outside its line", () => {
+    const outside = { nukoInLine: false };
+    const report = check(
+      [
+        writes(0, "before", "agent"),
+        run(0, 1, "before", "running", outside),
+        run(10, 1, "before", "completed", outside),
+        writes(20, "owners"),
+        run(20, 2, "owners", "queued", { ...outside, queueHeld: true }),
+        writes(1800, "with", "agent"),
+        ...reads(1800, 3, "with"),
+      ],
+      {},
+      HOUR,
+    );
+    expect(report).toMatchObject({ coreHours: 0.5, placedByTheCore: 1, notPlacedByTheCore: 0 });
+    expect(check([writes(0, "owners"), ...reads(1, 1, "owners")], {}, 60).coreHours).toBe(0);
+    expect(check([writes(0, "o"), run(1, 1, "o", "running", outside)]).coreHours).toBeUndefined();
+    expect(report.notInTheCoresLine).toMatchObject([
+      { by: "typed by the owner", hours: 1, held: true },
+    ]);
+  });
+
+  it("explains one finding without a text or an id", () => {
+    const log = [...agentsTurnRuns, ...twoWait, agentsTurnEnds, ...reads(61, 3, "later")];
+    const [finding] = check(log).unexplained;
+    const [timeline] = check(log, {}, HOUR, [finding!.reference]).timelines;
+    expect(timeline).toMatch(/typed by the owner[\s\S]*IT arrives[\s\S]*the server[\s\S]*running/u);
+    expect(timeline).not.toMatch(/owners|later|run:/u);
   });
 
   it("finds one that no turn read and that does not wait", () => {

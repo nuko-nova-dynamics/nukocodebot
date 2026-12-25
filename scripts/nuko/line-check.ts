@@ -8,9 +8,9 @@ import * as NodeUtil from "node:util";
 const USAGE = `Checks from the event log alone what became of the messages the owner wrote to a Bot.
 It uses no code of the server or its core. Prints counts, reasons and references. Never a text, a title, a name or an id.
 
-node scripts/nuko/line-check.ts --db <copy of state.sqlite> [--hours 24] [--until <ISO time>]
+node scripts/nuko/line-check.ts --db <copy of state.sqlite> [--hours 24] [--until <ISO time>] [--explain <reference>,<reference>]
 
-Reads a copy without its -wal file. Exits with 0 when nothing is unexplained, 1 when something is, 2 on an error.`;
+Reads a copy without its -wal file. Exits with 0 when nothing is unexplained since the core is on, 1 when something is, 2 on an error.`;
 
 const MINUTE = 60_000;
 const ARRIVED_TOGETHER_MS = 1_000;
@@ -23,6 +23,7 @@ const NAMES_ONE = new Set(["queued-message.promote-to-steer", "queued-run.start"
 const JOINS = new Set(["steer", "promoted_queued_to_steer"]);
 const CORE_JOIN = "command:core-join:";
 const CHIEF_CARD = "nuko-chief-question:";
+const CARD_ANSWER = "nuko-question-answer:";
 
 interface Run {
   readonly id: string;
@@ -35,6 +36,7 @@ interface Run {
   readonly goesOn: boolean;
   readonly workspaceHeld: boolean;
   readonly inLine: boolean;
+  readonly joinsWhenReady: boolean;
   readonly attempt: string | null;
   readonly position: number;
 }
@@ -43,6 +45,9 @@ interface Message {
   readonly isOwners: boolean;
   readonly isMaintenance: boolean;
   readonly at: number;
+  readonly by: string;
+  readonly attachments: number;
+  readonly isCommand: boolean;
 }
 interface Item {
   readonly message: string;
@@ -64,7 +69,14 @@ type Row = { readonly sequence: number; readonly at: number; readonly command: s
 export interface Finding {
   readonly what: string;
   readonly reference: string;
+  readonly withTheCore: boolean;
   readonly facts: Record<string, string | number | boolean>;
+}
+export interface Waiting {
+  readonly reference: string;
+  readonly by: string;
+  readonly hours: number;
+  readonly held: boolean;
 }
 export interface LineReport {
   readonly hours: number;
@@ -73,7 +85,11 @@ export interface LineReport {
   readonly becameOfThem: Record<string, number>;
   readonly wentBefore: Record<string, number>;
   readonly unexplained: ReadonlyArray<Finding>;
-  readonly notInTheCoresLine: number;
+  readonly coreHours: number | undefined;
+  readonly placedByTheCore: number;
+  readonly notPlacedByTheCore: number;
+  readonly notInTheCoresLine: ReadonlyArray<Waiting>;
+  readonly timelines: ReadonlyArray<string>;
   readonly seen: {
     readonly restarts: number;
     readonly failedTurns: number;
@@ -105,6 +121,7 @@ const RUN_FIELDS = `json_object(
     json_extract(payload_json, '$.backgroundContinuationOfRunId')) IS NOT NULL,
   'workspaceHeld', json_extract(payload_json, '$.nukoWorkspaceHeld') IS 1,
   'inLine', json_extract(payload_json, '$.nukoInLine') IS 1,
+  'joinsWhenReady', json_extract(payload_json, '$.steerWhenReadyRunId') IS NOT NULL,
   'attempt', json_extract(payload_json, '$.activeAttemptId'),
   'position', coalesce(json_extract(payload_json, '$.queuePosition'), json_extract(payload_json, '$.ordinal'), 0))`;
 const MESSAGE_FIELDS = `json_object(
@@ -117,6 +134,19 @@ const MESSAGE_FIELDS = `json_object(
     AND json_type(payload_json, '$.linkedSender') IS NULL
     AND json_type(payload_json, '$.nukoBotGroup') IS NULL,
   'isMaintenance', json_type(payload_json, '$.idleCompaction') IS NOT NULL,
+  'by', CASE
+    WHEN json_extract(payload_json, '$.id') LIKE '${CARD_ANSWER}%' THEN 'the answer to a card'
+    WHEN json_extract(payload_json, '$.id') LIKE '${CHIEF_CARD}%' THEN 'a card for the chief'
+    WHEN json_type(payload_json, '$.delegatedCompletion') IS NOT NULL THEN 'a finished task'
+    WHEN json_type(payload_json, '$.notification') IS NOT NULL THEN 'a notice: ' || coalesce(json_extract(payload_json, '$.notification.source.kind'), '')
+    WHEN json_type(payload_json, '$.scheduledTaskId') IS NOT NULL THEN 'a scheduled task'
+    WHEN json_type(payload_json, '$.linkedSender') IS NOT NULL THEN 'an agent on another machine'
+    WHEN json_type(payload_json, '$.senderThreadId') IS NOT NULL THEN 'an agent'
+    WHEN json_extract(payload_json, '$.creationSource') IS 'server' THEN 'the server'
+    WHEN json_extract(payload_json, '$.createdBy') IS 'user' THEN 'typed by the owner'
+    ELSE 'something else' END,
+  'attachments', coalesce(json_array_length(payload_json, '$.attachments'), 0),
+  'isCommand', substr(ltrim(coalesce(json_extract(payload_json, '$.text'), '')), 1, 1) IS '/',
   'at', json_extract(payload_json, '$.createdAt'))`;
 const ITEM_FIELDS = `json_object(
   'message', json_extract(payload_json, '$.messageId'),
@@ -150,7 +180,15 @@ const openCopy = (file: string) => {
 
 export const checkLine = (
   db: NodeSqlite.DatabaseSync,
-  { hours, until }: { readonly hours: number; readonly until: number },
+  {
+    hours,
+    until,
+    explain = [],
+  }: {
+    readonly hours: number;
+    readonly until: number;
+    readonly explain?: ReadonlyArray<string>;
+  },
 ): LineReport => {
   const all = <Fields>(sql: string, ...values: ReadonlyArray<string>) =>
     db.prepare(sql).all(...values) as unknown as ReadonlyArray<Fields>;
@@ -170,10 +208,12 @@ export const checkLine = (
   );
   const becameOfThem: Record<string, number> = {};
   const wentBefore: Record<string, number> = {};
-  const unexplained: Array<Finding> = [];
+  const found: Array<Omit<Finding, "withTheCore"> & { readonly at: number }> = [];
+  const placed: Array<{ readonly at: number; readonly byTheCore: boolean }> = [];
+  const timelines: Array<string> = [];
   const seen = { restarts: 0, failedTurns: 0, usageLimits: 0, stops: 0, waitedOvernight: 0 };
   let ownersMessages = 0;
-  let notInTheCoresLine = 0;
+  const notInTheCoresLine: Array<Waiting> = [];
 
   for (const { id: bot, isOver } of bots) {
     const log = all<{
@@ -193,6 +233,8 @@ export const checkLine = (
         "ran",
         "isOwners",
         "isMaintenance",
+        "joinsWhenReady",
+        "isCommand",
       ])
         if (name in value) value[name] = value[name] === 1;
       if (kind === "message") value.at = Date.parse(value.at as string);
@@ -207,6 +249,7 @@ export const checkLine = (
     const attemptsOf = new Map<string, Set<string>>();
     const ran = new Set<string>();
     const movedAhead = new Set<string>();
+    const created: Array<{ readonly at: number; readonly run: Run }> = [];
     const lastCommand = new Map<string, string | null>();
     const waiting = () => [...runs.values()].filter(({ status }) => status === "queued");
     const hasRun = (run: string) => [...(attemptsOf.get(run) ?? [])].some((id) => ran.has(id));
@@ -222,8 +265,9 @@ export const checkLine = (
       line.flatMap((first, index) => line.slice(index + 1).map((second) => `${first} ${second}`));
     const active = () => [...runs.values()].find(({ status }) => ACTIVE.has(status));
     const report = (what: string, message: string, at: number, facts: Finding["facts"] = {}) =>
-      unexplained.push({
+      found.push({
         what,
+        at,
         reference: referenceOf(message),
         facts: { "hours before the end": Math.round((until - at) / 360_000) / 10, ...facts },
       });
@@ -297,6 +341,7 @@ export const checkLine = (
       if (isReorder && log[index - 1]?.command !== row.command) orderBefore = order();
       if (row.kind === "turn") {
         if (row.value.ran) ran.add(row.value.attempt);
+        else ran.delete(row.value.attempt);
       } else if (row.kind === "message") {
         if (!messages.has(row.value.id)) messages.set(row.value.id, row.value);
       } else if (row.kind === "item") {
@@ -316,6 +361,7 @@ export const checkLine = (
       } else {
         const before = runs.get(row.value.id);
         const run = row.value;
+        if (before === undefined && !run.goesOn) created.push({ at: row.at, run });
         runs.set(run.id, run);
         if (run.attempt !== null)
           attemptsOf.set(run.id, (attemptsOf.get(run.id) ?? new Set<string>()).add(run.attempt));
@@ -340,14 +386,31 @@ export const checkLine = (
       }
       if (isReorder && log[index + 1]?.command !== row.command) {
         const wasAhead = new Set(pairsAhead(orderBefore));
-        for (const pair of pairsAhead(order())) if (!wasAhead.has(pair)) movedAhead.add(pair);
+        for (const pair of pairsAhead(order())) {
+          if (wasAhead.has(pair)) continue;
+          movedAhead.add(pair);
+          movedAhead.delete(pair.split(" ").toReversed().join(" "));
+        }
       }
       noteIdle(row.at);
     }
 
+    for (const { at, run } of created)
+      if (messages.get(run.message)?.isMaintenance === false)
+        placed.push({ at, byTheCore: run.inLine });
+    for (const message of messages.values())
+      if (explain.includes(referenceOf(message.id)))
+        timelines.push(timelineOf(message, log, messages, commands));
     const now = active();
     for (const run of waiting()) {
-      if (!run.inLine) notInTheCoresLine += 1;
+      const message = messages.get(run.message);
+      if (!run.inLine)
+        notInTheCoresLine.push({
+          reference: referenceOf(run.message),
+          by: message?.by ?? "written before the log begins",
+          hours: Math.round((until - (message?.at ?? from)) / 360_000) / 10,
+          held: run.held,
+        });
     }
     for (const message of messages.values()) {
       if (!message.isOwners || !isIn(message.at)) continue;
@@ -417,8 +480,23 @@ export const checkLine = (
     `SELECT updated_at AS at FROM orchestration_v2_projection_metadata
      WHERE projection_name LIKE 'event-log-run:%' AND last_sequence > 0`,
   ).filter(({ at }) => isIn(Date.parse(at))).length;
+  const coreSince = placed
+    .filter(({ byTheCore }) => byTheCore)
+    .reduce((first, { at }) => Math.min(first, at), Number.POSITIVE_INFINITY);
+  const sinceThen = placed.filter(({ at }) => at >= coreSince && isIn(at));
+  const unexplained = found.map(({ at, ...finding }): Finding => ({
+    ...finding,
+    withTheCore: at >= coreSince,
+  }));
   return {
     hours,
+    coreHours:
+      coreSince === Number.POSITIVE_INFINITY
+        ? undefined
+        : Math.round((until - Math.max(coreSince, from)) / 360_000) / 10,
+    placedByTheCore: sinceThen.filter(({ byTheCore }) => byTheCore).length,
+    notPlacedByTheCore: sinceThen.filter(({ byTheCore }) => !byTheCore).length,
+    timelines,
     bots: bots.length,
     ownersMessages,
     becameOfThem,
@@ -429,27 +507,109 @@ export const checkLine = (
   };
 };
 
+const timelineOf = (
+  about: Message,
+  log: ReadonlyArray<Row>,
+  messages: ReadonlyMap<string, Message>,
+  commands: ReadonlyMap<string, string>,
+) => {
+  const names = new Map<string, string>();
+  const turn = (id: string) => {
+    if (!names.has(id)) names.set(id, `turn ${names.size + 1}`);
+    return names.get(id)!;
+  };
+  const who = (id: string) =>
+    id === about.id
+      ? "IT"
+      : `${referenceOf(id).slice(0, 4)} (${messages.get(id)?.by ?? "from before the log"})`;
+  const runs = new Map<string, Run>();
+  const lines: Array<string> = [];
+  let isDone = false;
+  for (const row of log) {
+    const before = row.kind === "run" ? runs.get(row.value.id) : undefined;
+    if (row.kind === "run") runs.set(row.value.id, row.value);
+    if (isDone || row.at < about.at - MINUTE) continue;
+    const command = commands.get(row.command ?? "");
+    const by = command === undefined ? "" : ` [${command}]`;
+    const say = (text: string) =>
+      lines.push(
+        `  ${seconds(row.at - about.at) >= 0 ? "+" : ""}${seconds(row.at - about.at)} s  ${text}${by}`,
+      );
+    if (row.kind === "message" && row.value.at === row.at) say(`${who(row.value.id)} arrives`);
+    if (row.kind === "item")
+      say(
+        `${who(row.value.message)} is ${row.value.status} in ${turn(row.value.run)} as ${row.value.intent ?? "a notice"}`,
+      );
+    if (row.kind === "run") {
+      const run = row.value;
+      const isSame =
+        before?.status === run.status &&
+        before.held === run.held &&
+        before.waitsFor === run.waitsFor &&
+        before.position === run.position;
+      if (!isSame)
+        say(
+          `${turn(run.id)} of ${who(run.message)}: ${run.status}${
+            run.status === "queued"
+              ? ` at place ${run.position}${run.held ? ", held" : ""}${run.ownTurn ? ", wants its own turn" : ""}${run.joinsWhenReady ? ", joins when the turn is ready" : ""}, waits for ${run.waitsFor ?? "nothing recorded"}`
+              : run.goesOn
+                ? ", goes on with a cut turn"
+                : ""
+          }`,
+        );
+      isDone = run.message === about.id && run.status !== "queued";
+    }
+    if (row.kind === "item" && row.value.message === about.id && row.value.status === "completed")
+      isDone = true;
+  }
+  const own = [...runs.values()].find(({ message }) => message === about.id);
+  const models = new Set([...runs.values()].slice(-40).map(({ model }) => model));
+  return [
+    `${referenceOf(about.id)}: ${about.by}, ${about.attachments} attachments, ${about.isCommand ? "starts with /" : "no command"}, ${models.size} models among the last turns, its own model is ${own === undefined || [...runs.values()].filter(({ model }) => model === own.model).length > 1 ? "one that other turns use" : "used by no other turn"}`,
+    ...lines.slice(0, 120),
+  ].join("\n");
+};
+
 const listed = (counts: Record<string, number>) =>
   Object.entries(counts)
     .toSorted(([, left], [, right]) => right - left)
     .map(([name, count]) => `  ${count} x ${name}`);
 
+const findingsOf = (title: string, findings: ReadonlyArray<Finding>) => [
+  `${title}: ${new Set(findings.map(({ reference }) => reference)).size} messages, ${findings.length} times`,
+  ...findings.map(
+    ({ what, reference, facts }) =>
+      `  ${reference} ${what}; ${Object.entries(facts)
+        .map(([name, value]) => `${name}: ${value}`)
+        .join("; ")}`,
+  ),
+];
+
 export const printed = (report: LineReport) =>
   [
     `The last ${report.hours} hours of ${report.bots} Bots: ${report.ownersMessages} messages of the owner's.`,
+    report.coreHours === undefined
+      ? "THE CORE WAS NOT ON in these hours."
+      : `THE CORE WAS ON for the last ${report.coreHours} of these hours. Since then it placed ${report.placedByTheCore} messages, and ${report.notPlacedByTheCore} came past it.`,
     "What became of them:",
     ...listed(report.becameOfThem),
     "A later message went first, with a reason:",
     ...(Object.keys(report.wentBefore).length === 0 ? ["  never"] : listed(report.wentBefore)),
-    `UNEXPLAINED: ${report.unexplained.length}`,
-    ...report.unexplained.map(
-      ({ what, reference, facts }) =>
-        `  ${reference} ${what}; ${Object.entries(facts)
-          .map(([name, value]) => `${name}: ${value}`)
-          .join("; ")}`,
+    ...findingsOf(
+      "UNEXPLAINED with the core",
+      report.unexplained.filter(({ withTheCore }) => withTheCore),
     ),
-    `Messages that wait and were never in the core's line: ${report.notInTheCoresLine}`,
+    ...findingsOf(
+      "Unexplained before the core was on",
+      report.unexplained.filter(({ withTheCore }) => !withTheCore),
+    ),
+    `Messages that wait and were never in the core's line: ${report.notInTheCoresLine.length}`,
+    ...report.notInTheCoresLine.map(
+      ({ reference, by, hours, held }) =>
+        `  ${reference} ${by}, ${hours} hours old${held ? ", held" : ""}`,
+    ),
     `In these hours: ${report.seen.restarts} restarts, ${report.seen.failedTurns} failed turns, ${report.seen.usageLimits} usage limits, ${report.seen.stops} Stops, ${report.seen.waitedOvernight} messages that waited 6 hours or more.`,
+    ...report.timelines.flatMap((timeline) => ["", timeline]),
   ].join("\n");
 
 const main = () => {
@@ -458,6 +618,7 @@ const main = () => {
       db: { type: "string" },
       hours: { type: "string", default: "24" },
       until: { type: "string" },
+      explain: { type: "string", default: "" },
     },
   });
   const hours = Number(values.hours);
@@ -472,9 +633,10 @@ const main = () => {
       .all() as unknown as ReadonlyArray<{ readonly at: string }>;
     const until = Date.parse(values.until ?? last?.at ?? "");
     if (!Number.isFinite(until)) throw new Error("The log is empty or --until is not a time.");
-    const report = checkLine(db, { hours, until });
+    const explain = values.explain.split(",").filter((reference) => reference !== "");
+    const report = checkLine(db, { hours, until, explain });
     console.log(printed(report));
-    return report.unexplained.length === 0 ? 0 : 1;
+    return report.unexplained.some(({ withTheCore }) => withTheCore) ? 1 : 0;
   } finally {
     db.close();
   }

@@ -389,7 +389,12 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   const puttingBack = new Set<ThreadId>();
   const leftBehind = new Map<
     RunId,
-    { readonly threadId: ThreadId; readonly tries: number; readonly nextTryAt: number }
+    {
+      readonly threadId: ThreadId;
+      readonly tries: number;
+      readonly nextTryAt: number;
+      readonly noted: ReadonlySet<MessageId>;
+    }
   >();
   const notices = makeNukoQuietNotices(deps.sql);
   const backupPlans = new Map<ThreadId, { readonly runId: RunId; readonly isOver: boolean }>();
@@ -420,12 +425,17 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     );
   const countTry = (threadId: ThreadId, runId: RunId, now: number) => {
     const left = leftBehind.get(runId);
-    if (left !== undefined && now < left.nextTryAt) return left.tries;
-    const tries = (left?.tries ?? 0) + 1;
-    leftBehind.set(runId, { threadId, tries, nextTryAt: now + LOOK_AGAIN_MS });
-    return tries;
+    if (left !== undefined && now < left.nextTryAt) return left;
+    const counted = {
+      threadId,
+      tries: (left?.tries ?? 0) + 1,
+      nextTryAt: now + LOOK_AGAIN_MS,
+      noted: left?.noted ?? new Set<MessageId>(),
+    };
+    leftBehind.set(runId, counted);
+    return counted;
   };
-  const tellOwnersLeftBehind = (threadId: ThreadId, message: Message) => {
+  const noteForTheBot = (threadId: ThreadId, message: Message) => {
     const { name, Name } = ownerWords();
     return notices
       .add(
@@ -434,11 +444,12 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         `${Name} also wrote what follows, and the server could not save it for a turn yet. It keeps trying, and the message will reach you by itself. When you write to ${name}, say that it still waits.\n\n"${nukoClip(message.text, WORDS_QUOTED)}"`,
       )
       .pipe(
+        Effect.as([message.id]),
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not note which message of its owner a Bot still waits for", {
             threadId,
             cause,
-          }),
+          }).pipe(Effect.as([])),
         ),
       );
   };
@@ -768,7 +779,13 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
           ),
         ),
         Effect.catchCause((cause) =>
-          Effect.logWarning("Could not look at a Bot's line again", { threadId, cause }),
+          Effect.logWarning("Could not look at a Bot's line again", { threadId, cause }).pipe(
+            Effect.andThen(
+              options?.nukoUnreadInRunId === undefined
+                ? Effect.void
+                : lookLater(threadId, why, LOOK_AGAIN_MS, options),
+            ),
+          ),
         ),
         FiberSet.run(looks),
         Effect.asVoid,
@@ -964,13 +981,13 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       leftBehind.delete(runId);
       return;
     }
-    const tries = countTry(threadId, runId, DateTime.toEpochMillis(yield* DateTime.now));
-    if (tries >= TRIES_TO_PUT_BACK)
-      yield* Effect.forEach(
-        stillOut.filter(nukoIsOwnerMessage),
-        (message) => tellOwnersLeftBehind(threadId, message),
-        { discard: true },
-      );
+    const left = countTry(threadId, runId, DateTime.toEpochMillis(yield* DateTime.now));
+    if (left.tries < TRIES_TO_PUT_BACK) return;
+    const newlyNoted = yield* Effect.forEach(
+      stillOut.filter((message) => nukoIsOwnerMessage(message) && !left.noted.has(message.id)),
+      (message) => noteForTheBot(threadId, message),
+    );
+    leftBehind.set(runId, { ...left, noted: new Set([...left.noted, ...newlyNoted.flat()]) });
   });
 
   const tellOpeningFailed = Effect.fnUntraced(function* (
