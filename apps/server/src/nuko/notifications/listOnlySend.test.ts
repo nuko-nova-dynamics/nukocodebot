@@ -160,3 +160,57 @@ it.effect("still shows the owner a message in their own private turn after a res
     }
   }),
 );
+
+const alertsAboutWorkOf = (startedBy: "owner" | "routine") =>
+  Effect.gen(function* () {
+    const byServer = { createdBy: "agent", creationSource: "server" } as const;
+    const interrupted = RunId.make("run:interrupted");
+    const resumed = RunId.make("run:resumed");
+    const reportOf = (parentRunId: RunId) => ({
+      ...byServer,
+      delegatedCompletion: { parentRunId, generation: 1, taskIds: [] },
+    });
+    const messages = [
+      makeMessage(MessageId.make("msg:ask"), asking, "user", "Off the record: is it full?", 0),
+      makeMessage(
+        MessageId.make("msg:friday"),
+        interrupted,
+        "user",
+        "Who is coming on Friday?",
+        1_000,
+        startedBy === "owner"
+          ? {}
+          : { ...byServer, scheduledTaskId: ScheduledTaskId.make("scheduled-task:friday") },
+      ),
+      makeMessage(MessageId.make("msg:on"), resumed, "user", "Continue.", 2_000, byServer),
+      makeMessage(MessageId.make("msg:in"), resumed, "user", "Full.", 3_000, reportOf(asking)),
+      makeMessage(MessageId.make("msg:new"), wake, "user", "Guests.", 4_000, reportOf(resumed)),
+    ];
+    yield* seedProjectionTables(yield* SqlClient.SqlClient, {
+      runs: [
+        makeRun(asking, 1, MessageId.make("msg:ask")),
+        makeRun(interrupted, 2, MessageId.make("msg:friday"), { status: "interrupted" }),
+        makeRun(resumed, 3, MessageId.make("msg:on"), { restartContinuationOfRunId: interrupted }),
+        makeRun(wake, 4, MessageId.make("msg:new"), { status: "running" }),
+      ],
+      messages,
+    });
+    return yield* nukoGuardPrivateSend("Ana and Leo are coming.", false).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        thread: { threadId, bot: true },
+        nukoCallerRun: { id: wake, enteredAt: 0 },
+      } as never),
+    );
+  }).pipe(
+    Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest)),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+
+it.effect("alerts about work of the owner's ordinary turn, though it restarted before that", () =>
+  Effect.gen(function* () {
+    assert.isTrue(yield* alertsAboutWorkOf("owner"));
+    assert.isFalse(yield* alertsAboutWorkOf("routine"));
+  }),
+);

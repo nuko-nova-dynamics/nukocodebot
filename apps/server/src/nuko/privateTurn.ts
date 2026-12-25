@@ -11,28 +11,30 @@ import {
   type MemoryControlRule,
 } from "./memory/controlRules.ts";
 
+const resumedBy = (sql: SqlClient.SqlClient) => sql`COALESCE(
+  json_extract(r.payload_json, '$.restartContinuationOfRunId'),
+  json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
+  json_extract(r.payload_json, '$.manualContinuationOfRunId')
+)`;
+
+const goesOnWithItsTurn = (sql: SqlClient.SqlClient) => sql`(
+  ${resumedBy(sql)} IS NOT NULL
+  AND json_extract(r.payload_json, '$.restartBackgroundWorkOnly') IS NOT 1
+)`;
+
 export const turnRuns = (
   sql: SqlClient.SqlClient,
   start: ReturnType<SqlClient.SqlClient["literal"]>,
   goesOn = sql`1 = 1`,
 ) => {
-  const resumed = sql`COALESCE(
-    json_extract(r.payload_json, '$.restartContinuationOfRunId'),
-    json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-    json_extract(r.payload_json, '$.manualContinuationOfRunId')
-  )`;
   const continued = sql`COALESCE(
-    ${resumed}, json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
-  )`;
-  const goesOnWithItsTurn = sql`(
-    ${resumed} IS NOT NULL
-    AND json_extract(r.payload_json, '$.restartBackgroundWorkOnly') IS NOT 1
+    ${resumedBy(sql)}, json_extract(r.payload_json, '$.backgroundContinuationOfRunId')
   )`;
   const delegatedBy = sql`json_extract(report.payload_json, '$.delegatedCompletion.parentRunId')`;
   return sql`WITH RECURSIVE turn(run_id, is_this_turn) AS (
       SELECT ${start}, 1
       UNION
-      SELECT ${continued}, turn.is_this_turn AND ${goesOnWithItsTurn}
+      SELECT ${continued}, turn.is_this_turn AND ${goesOnWithItsTurn(sql)}
       FROM orchestration_v2_projection_runs r
       JOIN turn ON r.run_id = turn.run_id WHERE ${continued} IS NOT NULL
       UNION
@@ -53,8 +55,16 @@ interface Asked {
 const upToTheOwnersLastTurn = (sql: SqlClient.SqlClient) => sql`(
   turn.is_this_turn = 1 OR NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_messages own
-    WHERE own.run_id = turn.run_id AND own.role = 'user'
-      AND json_extract(own.payload_json, '$.createdBy') = 'user'
+    WHERE own.role = 'user' AND json_extract(own.payload_json, '$.createdBy') = 'user'
+      AND own.run_id IN (
+        WITH RECURSIVE whole_turn(run_id) AS (
+          SELECT turn.run_id
+          UNION
+          SELECT ${resumedBy(sql)} FROM orchestration_v2_projection_runs r
+          JOIN whole_turn ON r.run_id = whole_turn.run_id WHERE ${goesOnWithItsTurn(sql)}
+        )
+        SELECT run_id FROM whole_turn
+      )
   )
 )`;
 
