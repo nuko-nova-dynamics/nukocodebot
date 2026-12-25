@@ -76,7 +76,7 @@ export type Sender =
   | { readonly at: "here"; readonly thread: ThreadId; readonly bot: boolean }
   | { readonly at: "linked machine"; readonly thread: ThreadId };
 
-const callerOf = (sender: Sender): McpInvocationContext.McpInvocationScope => ({
+export const callerOf = (sender: Sender): McpInvocationContext.McpInvocationScope => ({
   environmentId: OwnerChat.home,
   requestNamespace: `${sender.at === "here" ? "session" : "link"}:${sender.thread}`,
   capabilities: new Set(["orchestration"]),
@@ -347,8 +347,8 @@ export const newsIn = (messageId: MessageId, onEach: (about: string) => void) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const updates = yield* sql<{ readonly about: string }>`
-        SELECT json_extract(wake_key, '$[3]') AS about FROM nuko_bot_wakes
-        WHERE ${NUKO_UPDATE_PREFIX} || batch_id = ${messageId} AND wake_key LIKE '[%'
+        SELECT iif(wake_key LIKE '[%', json_extract(wake_key, '$[3]'), wake_key) AS about
+        FROM nuko_bot_wakes WHERE ${NUKO_UPDATE_PREFIX} || batch_id = ${messageId}
       `;
       for (const { about } of updates) onEach(about);
     }),

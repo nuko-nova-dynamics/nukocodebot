@@ -209,6 +209,14 @@ describe("what a Bot hears of a worker's job", () => {
     assert.isFalse(ledger.writerKnowsItWaits("AN7"));
   });
 
+  it("knows that the line about no answer waits in a worker's held queue, and is no news to the Bot", () => {
+    const ledger = makeLedger();
+    const notice = `Your message to "Job 1" is waiting. To see what happened, read the thread with t3_thread_read (threadId ${WORKER}).\n- queuedRunId run-9: "${BOT} has not answered your message."`;
+    assert.isEmpty(ledger.starts("run-1", BOT, notice).startedWith);
+    assert.isTrue(ledger.noAnswerWaits(WORKER, BOT));
+    assert.isFalse(ledger.noAnswerWaits("thread:hired-2", BOT));
+  });
+
   it("tells two ends on another machine apart, though the server's text names only the worker", () => {
     const ledger = makeLedger();
     const [first, second] = ["run-1", "run-2"].map((run) =>

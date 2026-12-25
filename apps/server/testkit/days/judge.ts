@@ -19,6 +19,8 @@ export interface Failure {
     | "LATE"
     | "NOT LISTED"
     | "STILL LISTED"
+    | "WRONGLY TOLD"
+    | "NOT STOPPED"
     | "NEVER ENDS"
     | "STALLED";
   readonly way: string;
@@ -47,7 +49,18 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { commands, jobsStillListed, lateNews, ledger, lostCards, toSendAgain, unlistedJobs }: Day,
+  {
+    commands,
+    jobsStillListed,
+    toldNotTaken,
+    notStopped,
+    wronglyTold,
+    lateNews,
+    ledger,
+    lostCards,
+    toSendAgain,
+    unlistedJobs,
+  }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -179,6 +192,10 @@ export const judge = Effect.fnUntraced(function* (
     found.push({ check: "NOT LISTED", way: "a job a Bot gave", detail });
   for (const detail of jobsStillListed)
     found.push({ check: "STILL LISTED", way: "a job that is over", detail });
+  for (const detail of wronglyTold)
+    found.push({ check: "WRONGLY TOLD", way: "whether an answer to an approval counts", detail });
+  for (const detail of notStopped)
+    found.push({ check: "NOT STOPPED", way: "a worker the owner stopped", detail });
   for (const card of lostCards) found.push({ check: "LOST", way: "a card", detail: card });
   for (const bot of new Set(commands)) {
     const typed = commands.filter((other) => other === bot).length;
@@ -240,19 +257,24 @@ export const judge = Effect.fnUntraced(function* (
     const detail = `${mark} by ${worker} to ${bot}`;
     if (ledger.stoppedWorkers.has(worker))
       notes.push({ about: "TOLD", way: "the owner stopped the worker that asked", detail });
+    else if (ledger.noAnswerWaits(worker, bot))
+      notes.push({
+        about: "TOLD",
+        way: "that no answer came waits behind its failed turn",
+        detail,
+      });
     else if (ledger.lastToldNoAnswer(worker))
       notes.push({ about: "TOLD", way: "it had just heard that no answer came", detail });
     else found.push({ check: "UNHEARD", way: "a worker asked, heard no answer", detail });
   }
 
   yield* story.play(
-    readsAbandonedSends(({ effect_type, last_error, thread_id }) =>
-      found.push({
-        check: "GAVE UP",
-        way: effect_type,
-        detail: `${thread_id}: ${withoutStack(last_error ?? "")}`,
-      }),
-    ),
+    readsAbandonedSends(({ effect_type, last_error, thread_id }) => {
+      const detail = `${thread_id}: ${withoutStack(last_error ?? "")}`;
+      if (toldNotTaken.some((requestId) => detail.includes(`request ${requestId} `)))
+        notes.push({ about: "TOLD", way: "the Bot heard that its answer was not taken", detail });
+      else found.push({ check: "GAVE UP", way: effect_type, detail });
+    }),
   );
   return { found, notes } satisfies Verdict;
 });

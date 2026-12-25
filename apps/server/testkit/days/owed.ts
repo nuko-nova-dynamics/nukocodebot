@@ -42,7 +42,7 @@ interface Result {
   readonly answers: ReadonlyArray<number>;
 }
 
-const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK)(\d+)X\b/g;
+const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK|AP)(\d+)X\b/g;
 
 const NOTE = /(?<=^|\n\n)Note: .*(?:\n- .*)*/g;
 
@@ -66,6 +66,7 @@ const NEWS: Readonly<Record<string, string>> = {
   PR: "pull request update",
   DE: "task",
   TK: "task for a worker",
+  AP: "worker's approval",
   WK: "worker's message",
 };
 
@@ -86,6 +87,7 @@ export const makeLedger = () => {
   const namedInNotes = new Set<string>();
   const writers = new Map<string, string>();
   const toldThatTheyWait = new Set<string>();
+  const noAnswerWaitsIn = new Set<string>();
   const questions = new Map<number, Question>();
   const cards = new Map<number, { readonly askedIn: string; answeredBy?: "CA" | "CC" }>();
   const results = new Map<string, Result>();
@@ -229,8 +231,15 @@ export const makeLedger = () => {
       for (const [mark, { from }] of results)
         if (from === `thread:hired-${job}` && arrivals.get(mark) === turn.thread)
           repliesPointedTo.add(mark);
-    for (const [held] of text.matchAll(/^- queuedRunId .*$/gm))
+    let heldIn = "";
+    for (const [held, thread] of text.matchAll(
+      /t3_thread_read \(threadId ([^)]+)\)|^- queuedRunId .*$/gm,
+    )) {
+      heldIn = thread ?? heldIn;
       for (const mark of marksIn(held)) toldThatTheyWait.add(mark);
+      if (held.includes(`"${turn.thread} has not answered your message`))
+        noAnswerWaitsIn.add(`${heldIn} ${turn.thread}`);
+    }
     const news = [
       ...cardMarksIn(text),
       ...marksIn(text).filter((mark) => {
@@ -252,7 +261,7 @@ export const makeLedger = () => {
         ...text.matchAll(
           /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/g,
         ),
-      ].map(([, bot]) => bot!),
+      ].flatMap(([, bot]) => (bot === turn.thread ? [] : [bot!])),
     );
     if (silentBots.size > 0 && news.length === 0) lastToldNoAnswer.add(turn.thread);
     else lastToldNoAnswer.delete(turn.thread);
@@ -426,6 +435,8 @@ export const makeLedger = () => {
       workerQuestions.push({ mark, worker, bot, heard: false }),
     /** The server tells a worker only once in a row that no answer came, or the two would loop. */
     lastToldNoAnswer: (worker: string) => lastToldNoAnswer.has(worker),
+    /** The line that no answer came waits in the worker's held queue, and the Bot knows. */
+    noAnswerWaits: (worker: string, bot: string) => noAnswerWaitsIn.has(`${worker} ${bot}`),
     unheardWorkers: () => workerQuestions.filter(({ heard, mark }) => !heard && reached.has(mark)),
     cameAgainAfterItsAnswer,
     answersGivenTwice: () =>
