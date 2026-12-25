@@ -7,7 +7,11 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type NukoBotChainUpdate, nukoIsBot } from "@t3tools/contracts/nuko";
-import type { NukoApprovalRule, NukoApprovalRuleKind } from "@t3tools/contracts/nuko/approvalRules";
+import type {
+  NukoApprovalLapse,
+  NukoApprovalRule,
+  NukoApprovalRuleKind,
+} from "@t3tools/contracts/nuko/approvalRules";
 import { useGT, useMessages } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -18,6 +22,7 @@ import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
 const EMPTY: ReadonlyArray<NukoApprovalRule> = [];
+const EMPTY_LAPSES: ReadonlyArray<NukoApprovalLapse> = [];
 
 /**
  * A Bot's approval rules and the edits the owner may make to them. Only a device that can change
@@ -27,13 +32,16 @@ export function useNukoApprovalRules(botRef: ScopedThreadRef | null) {
   const gt = useGT();
   const m = useMessages();
   const bot = useQuietThreadShell(botRef);
-  const canEdit = useEnvironmentScope(botRef?.environmentId ?? null, AuthSettingsWriteScope);
+  const isBot = nukoIsBot(bot);
+  const canEdit = useEnvironmentScope(
+    isBot ? (botRef?.environmentId ?? null) : null,
+    AuthSettingsWriteScope,
+  );
   const setChain = useOrchestrationCommand(threadEnvironment.setNukoBotChain, {
     reportFailure: false,
   });
-  const isBot = nukoIsBot(bot);
   const rules = isBot ? (bot.botConfig.approvalRules ?? EMPTY) : EMPTY;
-  const lapses = isBot ? (bot.botConfig.approvalLapses ?? []) : [];
+  const lapses = isBot ? (bot.botConfig.approvalLapses ?? EMPTY_LAPSES) : EMPTY_LAPSES;
 
   const save = (nukoBotChain: NukoBotChainUpdate): Promise<boolean> => {
     if (botRef === null) return Promise.resolve(false);

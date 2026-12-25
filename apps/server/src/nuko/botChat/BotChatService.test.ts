@@ -38,7 +38,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
-import { decideProposalRow, ensureBotChatTables, insertProposal } from "./store.ts";
+import { decideProposalRow, ensureBotChatTables, insertProposal, listProposals } from "./store.ts";
 import { nukoClip } from "./clip.ts";
 import { recordKnowledge } from "../rsi/knowledge.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
@@ -907,5 +907,97 @@ describe("a change to Alex's voice", () => {
         `;
       assert.lengthOf(staged, 1);
     }).pipe(withChat()),
+  );
+});
+
+describe("bot chat open and proposal reads", () => {
+  it.effect(
+    "backfills legacy proposal removal counts and omits base/proposed blobs on subsequent reads",
+    () =>
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        const sql = yield* SqlClient.SqlClient;
+        const bigBase = Array.from(
+          { length: 200 },
+          (_, i) => `- Rule line ${i}: keep checks green.`,
+        ).join("\n");
+        const shortProposed = bigBase.split("\n").slice(0, 20).join("\n");
+
+        yield* sql`
+          INSERT INTO nuko_instruction_proposals
+            (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text,
+             removed_json, added_json, status, decided_at, for_all_bots, target,
+             removal_lines, removal_of)
+          VALUES
+            ('legacy-1', ${botId}, '2026-12-01T00:00:00.000Z', 'Trim rules',
+             ${bigBase}, ${shortProposed}, '["- Rule line 20: keep checks green."]', '[]',
+             'dismissed', '2026-12-01T00:01:00.000Z', 0, 'instructions', NULL, NULL)
+        `;
+
+        const first = Option.getOrThrow(yield* chat.subscribe(botId).pipe(Stream.runHead));
+        const firstCard = first.proposals.find((p) => p.proposalId === "legacy-1");
+        assert.deepStrictEqual(firstCard?.removes, { lines: 180, of: 200 });
+
+        const rowsAfter = yield* listProposals(sql, botId);
+        const legacyRow = rowsAfter.find((row) => row.proposal_id === "legacy-1");
+        assert.strictEqual(legacyRow?.removal_lines, 180);
+        assert.strictEqual(legacyRow?.removal_of, 200);
+        assert.isNull(legacyRow?.base_text);
+        assert.isNull(legacyRow?.proposed_text);
+
+        const second = Option.getOrThrow(yield* chat.subscribe(botId).pipe(Stream.runHead));
+        assert.deepStrictEqual(second, first);
+      }).pipe(withChat()),
+  );
+
+  it.effect(
+    "skips disk reads on subscribe when no open proposals exist and reads only the open target",
+    () => {
+      const readPaths: Array<string> = [];
+      const trackingFsLayer = Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return {
+            ...fs,
+            readFileString: (filePath, encoding) => {
+              readPaths.push(filePath);
+              return fs.readFileString(filePath, encoding);
+            },
+          };
+        }),
+      );
+      const chatLayer = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+        Layer.provide(trackingFsLayer),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-chat-test-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      return Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        const file = yield* preferences;
+        yield* file.write(before);
+
+        readPaths.length = 0;
+        yield* chat.subscribe(botId).pipe(Stream.runHead);
+        assert.deepStrictEqual(readPaths, []);
+
+        const proposalId = yield* chat.propose({
+          botThreadId: botId,
+          base: before,
+          proposed: after,
+          reason: "Update schedule",
+        });
+        readPaths.length = 0;
+        yield* chat.subscribe(botId).pipe(Stream.runHead);
+        assert.isTrue(readPaths.some((p) => p.endsWith("preferences.md")));
+        assert.isFalse(readPaths.some((p) => p.endsWith("voice.md")));
+
+        yield* chat.decide({ threadId: botId, proposalId, decision: "dismiss" });
+        readPaths.length = 0;
+        yield* chat.subscribe(botId).pipe(Stream.runHead);
+        assert.deepStrictEqual(readPaths, []);
+      }).pipe(Effect.provide(chatLayer));
+    },
   );
 });

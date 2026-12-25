@@ -1,13 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { NUKO_HEARTBEAT_CHECKLIST } from "@t3tools/contracts/nuko/routines";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -15,9 +23,13 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -27,9 +39,12 @@ import * as HistorySearchService from "../memory/HistorySearchService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import {
   canSkipUnchangedHeartbeat,
+  HEARTBEAT_UNCHANGED_SKIP_REASON,
+  heartbeatLaunchParts,
   heartbeatModel,
   heartbeatRunText,
   heartbeatSnapshotFingerprint,
+  LocalGitRemote,
   type HeartbeatSnapshot,
 } from "./heartbeat.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
@@ -39,12 +54,14 @@ import {
   OPEN_WORK_BY_OWNER,
   OPEN_WORK_NOT_OWNER,
 } from "../openWork/openWorkStore.ts";
-import { type ProjectOpenPullRequest } from "../pullRequests/github.ts";
+import { NukoGh, NukoGhError, type ProjectOpenPullRequest } from "../pullRequests/github.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
+import * as RoutineService from "./RoutineService.ts";
 import { insertOccurrence } from "./routineStore.ts";
+import { routineLaunches } from "./routineTasks.ts";
 import * as RsiService from "../rsi/RsiService.ts";
 import { RoutineToolkit, routineToolHandlers, routineMemoryCheck } from "./mcp.ts";
-import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
+import { botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { run, services, runOnce } from "./heartbeat.testkit.ts";
@@ -1316,3 +1333,802 @@ it("injects localWorkers, peerLinks, and projectPullRequests into heartbeatRunTe
     assert.notStrictEqual(hash1, mutatedHash);
   }
 });
+
+const makeMinimalGitRepo = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  dir: string,
+  originUrl?: string,
+) {
+  yield* fs.makeDirectory(path.join(dir, ".git", "objects"), { recursive: true });
+  yield* fs.makeDirectory(path.join(dir, ".git", "refs"), { recursive: true });
+  yield* fs.writeFileString(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const remoteBlock = originUrl === undefined ? "" : `[remote "origin"]\n\turl = ${originUrl}\n`;
+  yield* fs.writeFileString(
+    path.join(dir, ".git", "config"),
+    `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${remoteBlock}`,
+  );
+});
+
+const emptyRepoNode = (nameWithOwner: string) => ({
+  nameWithOwner,
+  isPrivate: false,
+  pullRequests: {
+    totalCount: 0,
+    pageInfo: { hasNextPage: false },
+    nodes: [],
+  },
+});
+
+const onePrRepoNode = (nameWithOwner: string, number: number, title: string) => ({
+  nameWithOwner,
+  isPrivate: false,
+  pullRequests: {
+    totalCount: 1,
+    pageInfo: { hasNextPage: false },
+    nodes: [
+      {
+        url: `https://github.com/${nameWithOwner}/pull/${number}`,
+        number,
+        title,
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        reviewDecision: "REVIEW_REQUIRED",
+        updatedAt: "2026-12-08T14:00:00Z",
+        headRefOid: "d".repeat(40),
+        author: { login: "teammate" },
+        reviewRequests: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+        comments: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+        reviews: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+        commits: {
+          nodes: [
+            {
+              commit: {
+                statusCheckRollup: {
+                  state: "SUCCESS",
+                  contexts: { pageInfo: { hasNextPage: false }, nodes: [] },
+                },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  },
+});
+
+it.effect(
+  "caches local git remote lookups across steady-state ticks, skips with non-GitHub projects, and invalidates immediately when .git/config changes",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const ghDir = path.join(root, "gh-repo");
+      const noRemoteDir = path.join(root, "local-git");
+      const plainDir = path.join(root, "plain-folder");
+      yield* makeMinimalGitRepo(fs, path, ghDir, "https://github.com/acme/web.git");
+      yield* makeMinimalGitRepo(fs, path, noRemoteDir);
+      yield* fs.makeDirectory(plainDir, { recursive: true });
+
+      const ghProj = ProjectId.make("project:gh");
+      const noRemoteProj = ProjectId.make("project:no-remote");
+      const plainProj = ProjectId.make("project:plain");
+      const world = makeRoutineWorld();
+      world.bot.botConfig = {
+        enabled: true,
+        muteChildren: false,
+        projects: [
+          { projectId: ghProj, environmentId: EnvironmentId.make("env:here") },
+          { projectId: noRemoteProj, environmentId: EnvironmentId.make("env:here") },
+          { projectId: plainProj, environmentId: EnvironmentId.make("env:here") },
+        ],
+      };
+
+      const defaultGit = LocalGitRemote.defaultValue();
+      const gitCalls: Array<string> = [];
+      const countingGit = {
+        getOriginUrl: (workspaceRoot: string) => {
+          gitCalls.push(workspaceRoot);
+          return defaultGit.getOriginUrl(workspaceRoot);
+        },
+      };
+
+      let addedPr = false;
+      let ghError: string | null = null;
+      const ghQueries: Array<string> = [];
+      const ghMock = {
+        run: (args: ReadonlyArray<string>) => {
+          const query = args.join(" ");
+          ghQueries.push(query);
+          if (ghError !== null) {
+            return Effect.fail(new NukoGhError({ message: ghError }));
+          }
+          if (addedPr && query.includes("added")) {
+            return Effect.succeed(
+              JSON.stringify({
+                data: {
+                  r0: onePrRepoNode("acme/added", 7, "Add newly linked repo PR"),
+                  r1: emptyRepoNode("acme/web"),
+                },
+              }),
+            );
+          }
+          return Effect.succeed(
+            JSON.stringify({
+              data: {
+                r0: emptyRepoNode("acme/web"),
+              },
+            }),
+          );
+        },
+      };
+
+      const projectLayer = Layer.mock(ProjectService.ProjectService)({
+        getById: (id) => {
+          const map = new Map<ProjectId, { id: ProjectId; title: string; workspaceRoot: string }>([
+            [ghProj, { id: ghProj, title: "Web", workspaceRoot: ghDir }],
+            [noRemoteProj, { id: noRemoteProj, title: "Local Git", workspaceRoot: noRemoteDir }],
+            [plainProj, { id: plainProj, title: "Plain", workspaceRoot: plainDir }],
+          ]);
+          const found = map.get(id);
+          return Effect.succeed(
+            found === undefined ? Option.some({ id } as never) : Option.some(found as never),
+          );
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+        const routines = yield* RoutineService.RoutineService;
+        const launches = yield* ThreadLaunchService.ThreadLaunchService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
+        const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
+
+        const fire = (tick: number) =>
+          launches.launch({
+            commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+            projectId: scratch,
+            title: "Heartbeat",
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make(`hb-cache:${tick}`),
+              scheduledTaskId: hb.task.id,
+              text: NUKO_HEARTBEAT_CHECKLIST,
+              attachments: [],
+            },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+
+        yield* fire(1);
+        assert.strictEqual(world.launched.length, 1);
+        assert.deepStrictEqual([...gitCalls].sort(), [ghDir, noRemoteDir].sort());
+        const t1 = world.launched[0]!.threadId!;
+        const s1 = world.finishRun(t1, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
+
+        gitCalls.length = 0;
+        for (const tick of [2, 3]) {
+          yield* TestClock.adjust("1 hour");
+          const skipped = yield* Effect.flip(fire(tick));
+          assert.include(String(skipped.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+        }
+        assert.strictEqual(world.launched.length, 1);
+        assert.deepStrictEqual(gitCalls, []);
+
+        ghError = "503 Service Unavailable";
+        yield* TestClock.adjust("1 hour");
+        yield* fire(4);
+        assert.strictEqual(world.launched.length, 2);
+        const t4 = world.launched[1]!.threadId!;
+        const s4 = world.finishRun(t4, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({ threadId: t4, runId: s4.id, outcome: "completed" });
+
+        ghError = null;
+        yield* TestClock.adjust("1 hour");
+        yield* fire(5);
+        assert.strictEqual(world.launched.length, 3);
+        assert.deepStrictEqual(gitCalls, []);
+        const t5 = world.launched[2]!.threadId!;
+        const s5 = world.finishRun(t5, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({ threadId: t5, runId: s5.id, outcome: "completed" });
+
+        yield* TestClock.adjust("1 hour");
+        const skipAfterRecovery = yield* Effect.flip(fire(6));
+        assert.include(String(skipAfterRecovery.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+        assert.deepStrictEqual(gitCalls, []);
+
+        addedPr = true;
+        yield* fs.writeFileString(
+          path.join(noRemoteDir, ".git", "config"),
+          '[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/acme/added.git\n',
+        );
+        yield* TestClock.adjust("1 hour");
+        yield* fire(7);
+        assert.strictEqual(world.launched.length, 4);
+        assert.deepStrictEqual(gitCalls, [noRemoteDir]);
+        assert.include(world.launched[3]!.initialMessage!.text, "acme/added#7");
+        assert.include(ghQueries.at(-1) ?? "", "added");
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(routineLaunches).pipe(
+            Layer.provideMerge(Layer.merge(world.layer, projectLayer)),
+          ),
+        ),
+        Effect.provideService(LocalGitRemote, countingGit),
+        Effect.provideService(NukoGh, ghMock),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(SqlitePersistence.layerMemory),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "fails closed when a git lookup times out or a local workspace is missing, and skips cleanly for all-non-GitHub project Bots",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const nonGithubDir = path.join(root, "gitlab-repo");
+      yield* makeMinimalGitRepo(fs, path, nonGithubDir, "https://gitlab.com/org/private.git");
+
+      const projId = ProjectId.make("project:gitlab");
+      const world = makeRoutineWorld();
+      world.bot.botConfig = {
+        enabled: true,
+        muteChildren: false,
+        projects: [{ projectId: projId, environmentId: EnvironmentId.make("env:here") }],
+      };
+
+      const defaultGit = LocalGitRemote.defaultValue();
+      let simulateTimeout = false;
+      const gitRunner = {
+        getOriginUrl: (workspaceRoot: string) =>
+          simulateTimeout
+            ? Effect.succeed({ ok: false as const, code: null, killed: true, stderr: "" })
+            : defaultGit.getOriginUrl(workspaceRoot),
+      };
+
+      let ghCalls = 0;
+      const ghMock = {
+        run: () => {
+          ghCalls += 1;
+          return Effect.fail(new NukoGhError({ message: "unexpected gh call" }));
+        },
+      };
+
+      let workspacePath = nonGithubDir;
+      const projectLayer = Layer.mock(ProjectService.ProjectService)({
+        getById: (id) =>
+          Effect.succeed(
+            id === projId
+              ? Option.some({
+                  id: projId,
+                  title: "GitLab Repo",
+                  workspaceRoot: workspacePath,
+                } as never)
+              : Option.some({ id } as never),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+        const routines = yield* RoutineService.RoutineService;
+        const launches = yield* ThreadLaunchService.ThreadLaunchService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* ensureOpenWorkTable(sql);
+        yield* ensureBotChatTables(sql);
+        const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
+
+        const fire = (tick: number) =>
+          launches.launch({
+            commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+            projectId: scratch,
+            title: "Heartbeat",
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make(`hb-failclosed:${tick}`),
+              scheduledTaskId: hb.task.id,
+              text: NUKO_HEARTBEAT_CHECKLIST,
+              attachments: [],
+            },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+
+        yield* fire(1);
+        assert.strictEqual(world.launched.length, 1);
+        assert.strictEqual(ghCalls, 0);
+        const t1 = world.launched[0]!.threadId!;
+        const s1 = world.finishRun(t1, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
+
+        yield* TestClock.adjust("1 hour");
+        const skipNonGithub = yield* Effect.flip(fire(2));
+        assert.include(String(skipNonGithub.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+        assert.strictEqual(ghCalls, 0);
+
+        simulateTimeout = true;
+        yield* fs.writeFileString(
+          path.join(nonGithubDir, ".git", "config"),
+          '[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = https://gitlab.com/org/private-v2.git\n',
+        );
+        yield* TestClock.adjust("1 hour");
+        yield* fire(3);
+        assert.strictEqual(world.launched.length, 2);
+        const t3 = world.launched[1]!.threadId!;
+        const s3 = world.finishRun(t3, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({ threadId: t3, runId: s3.id, outcome: "completed" });
+
+        simulateTimeout = false;
+        workspacePath = path.join(root, "does-not-exist");
+        yield* TestClock.adjust("1 hour");
+        yield* fire(4);
+        assert.strictEqual(world.launched.length, 3);
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(routineLaunches).pipe(
+            Layer.provideMerge(Layer.merge(world.layer, projectLayer)),
+          ),
+        ),
+        Effect.provideService(LocalGitRemote, gitRunner),
+        Effect.provideService(NukoGh, ghMock),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(SqlitePersistence.layerMemory),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "avoids launch-time heartbeatNeedsOwner on launching ticks while checking on skip-eligible ticks",
+  () => {
+    const world = makeRoutineWorld();
+    world.bot.botConfig = { enabled: true, muteChildren: false };
+    let launchListBotsCalls = 0;
+    const countingProjection = Layer.effect(
+      ProjectionStore.ProjectionStoreV2,
+      Effect.gen(function* () {
+        const base = yield* ProjectionStore.ProjectionStoreV2;
+        return {
+          ...base,
+          listBots: () => {
+            launchListBotsCalls += 1;
+            return base.listBots();
+          },
+        };
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+      const routines = yield* RoutineService.RoutineService;
+      const launches = yield* ThreadLaunchService.ThreadLaunchService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureOpenWorkTable(sql);
+      yield* ensureBotChatTables(sql);
+      const hb = yield* routines.save({ botThreadId: botId, kind: "heartbeat" }, { kind: "bot" });
+
+      const fire = (suffix: string) =>
+        launches.launch({
+          commandId: commandFor(hb.task.id, suffix),
+          projectId: scratch,
+          title: "Heartbeat",
+          modelSelection: model,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          initialMessage: {
+            messageId: MessageId.make(`hb-ownernews:${suffix}`),
+            scheduledTaskId: hb.task.id,
+            text: NUKO_HEARTBEAT_CHECKLIST,
+            attachments: [],
+          },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+
+      launchListBotsCalls = 0;
+      yield* fire("1:scheduled");
+      assert.strictEqual(launchListBotsCalls, 0);
+      const t1 = world.launched[0]!.threadId!;
+      const s1 = world.finishRun(t1, "completed", "NOTHING TO REPORT");
+      yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
+
+      launchListBotsCalls = 0;
+      yield* TestClock.adjust("1 hour");
+      const skipped = yield* Effect.flip(fire("2:scheduled"));
+      assert.include(String(skipped.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
+      assert.strictEqual(launchListBotsCalls, 1);
+
+      launchListBotsCalls = 0;
+      yield* TestClock.adjust("1 hour");
+      yield* fire("3:manual");
+      assert.strictEqual(launchListBotsCalls, 0);
+      const t3 = world.launched[1]!.threadId!;
+      const s3 = world.finishRun(t3, "completed", "NOTHING TO REPORT");
+      yield* routines.handleRunSettled({ threadId: t3, runId: s3.id, outcome: "completed" });
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(routineLaunches).pipe(
+          Layer.provideMerge(countingProjection.pipe(Layer.provideMerge(world.layer))),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "fails closed for ambiguous SSH aliases and unknown local environment, resolves symlinked repo subdirectories, and invalidates on global git config or config.worktree edits",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const aliasDir = path.join(root, "ssh-alias");
+      const repoParent = path.join(root, "real-repo");
+      const repoSubdir = path.join(repoParent, "packages", "app");
+      const symlinkWorkspace = path.join(root, "symlink-app");
+      const worktreeDir = path.join(root, "worktree-repo");
+      const globalCfg = path.join(root, "global.gitconfig");
+      yield* makeMinimalGitRepo(fs, path, aliasDir, "git@github-work:acme/web.git");
+      yield* makeMinimalGitRepo(fs, path, repoParent, "https://github.com/acme/sub.git");
+      yield* fs.makeDirectory(repoSubdir, { recursive: true });
+      yield* fs.symlink(repoSubdir, symlinkWorkspace);
+      yield* makeMinimalGitRepo(fs, path, worktreeDir, "https://gitlab.com/org/wt.git");
+      yield* fs.writeFileString(
+        path.join(worktreeDir, ".git", "config"),
+        '[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n[remote "origin"]\n\turl = https://gitlab.com/org/wt.git\n',
+      );
+      yield* fs.writeFileString(globalCfg, "");
+
+      const env = yield* HostProcess.Environment;
+      const prevGlobal = env.GIT_CONFIG_GLOBAL;
+      const prevNoSystem = env.GIT_CONFIG_NOSYSTEM;
+      env.GIT_CONFIG_GLOBAL = globalCfg;
+      env.GIT_CONFIG_NOSYSTEM = "1";
+
+      yield* Effect.gen(function* () {
+        const aliasProj = ProjectId.make("project:alias");
+        const aliasWorld = makeRoutineWorld();
+        aliasWorld.bot.botConfig = {
+          enabled: true,
+          muteChildren: false,
+          projects: [{ projectId: aliasProj, environmentId: EnvironmentId.make("env:here") }],
+        };
+        const aliasProjectLayer = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              id === aliasProj
+                ? Option.some({ id: aliasProj, title: "Alias", workspaceRoot: aliasDir } as never)
+                : Option.some({ id } as never),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+          const routines = yield* RoutineService.RoutineService;
+          const launches = yield* ThreadLaunchService.ThreadLaunchService;
+          const sql = yield* SqlClient.SqlClient;
+          yield* ensureOpenWorkTable(sql);
+          yield* ensureBotChatTables(sql);
+          const hb = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          const fire = (tick: number) =>
+            launches.launch({
+              commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+              projectId: scratch,
+              title: "Heartbeat",
+              modelSelection: model,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+              initialMessage: {
+                messageId: MessageId.make(`hb-alias:${tick}`),
+                scheduledTaskId: hb.task.id,
+                text: NUKO_HEARTBEAT_CHECKLIST,
+                attachments: [],
+              },
+              createdBy: "agent",
+              creationSource: "server",
+            });
+          yield* fire(1);
+          const t1 = aliasWorld.launched[0]!.threadId!;
+          const s1 = aliasWorld.finishRun(t1, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
+          yield* TestClock.adjust("1 hour");
+          yield* fire(2);
+          assert.strictEqual(aliasWorld.launched.length, 2);
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(routineLaunches).pipe(
+              Layer.provideMerge(Layer.merge(aliasWorld.layer, aliasProjectLayer)),
+            ),
+          ),
+          Effect.provideService(ServerActivation, Effect.never),
+          Effect.provide(SqlitePersistence.layerMemory),
+        );
+
+        const symProj = ProjectId.make("project:symlink");
+        const symWorld = makeRoutineWorld();
+        symWorld.bot.botConfig = {
+          enabled: true,
+          muteChildren: false,
+          projects: [{ projectId: symProj, environmentId: EnvironmentId.make("env:here") }],
+        };
+        const symProjectLayer = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              id === symProj
+                ? Option.some({
+                    id: symProj,
+                    title: "Symlink App",
+                    workspaceRoot: symlinkWorkspace,
+                  } as never)
+                : Option.some({ id } as never),
+            ),
+        });
+        const symGhMock = {
+          run: () =>
+            Effect.succeed(
+              JSON.stringify({
+                data: { r0: onePrRepoNode("acme/sub", 19, "Symlink PR") },
+              }),
+            ),
+        };
+        yield* Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+          const routines = yield* RoutineService.RoutineService;
+          const launches = yield* ThreadLaunchService.ThreadLaunchService;
+          const sql = yield* SqlClient.SqlClient;
+          yield* ensureOpenWorkTable(sql);
+          yield* ensureBotChatTables(sql);
+          const hb = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          yield* launches.launch({
+            commandId: commandFor(hb.task.id, "1:scheduled"),
+            projectId: scratch,
+            title: "Heartbeat",
+            modelSelection: model,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            initialMessage: {
+              messageId: MessageId.make("hb-sym:1"),
+              scheduledTaskId: hb.task.id,
+              text: NUKO_HEARTBEAT_CHECKLIST,
+              attachments: [],
+            },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          assert.include(symWorld.launched[0]!.initialMessage!.text, "acme/sub#19");
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(routineLaunches).pipe(
+              Layer.provideMerge(Layer.merge(symWorld.layer, symProjectLayer)),
+            ),
+          ),
+          Effect.provideService(NukoGh, symGhMock),
+          Effect.provideService(ServerActivation, Effect.never),
+          Effect.provide(SqlitePersistence.layerMemory),
+        );
+
+        const wtProj = ProjectId.make("project:wt");
+        const wtWorld = makeRoutineWorld();
+        wtWorld.bot.botConfig = {
+          enabled: true,
+          muteChildren: false,
+          projects: [{ projectId: wtProj, environmentId: EnvironmentId.make("env:here") }],
+        };
+        const wtProjectLayer = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              id === wtProj
+                ? Option.some({
+                    id: wtProj,
+                    title: "Worktree",
+                    workspaceRoot: worktreeDir,
+                  } as never)
+                : Option.some({ id } as never),
+            ),
+        });
+        const wtGhMock = {
+          run: () =>
+            Effect.succeed(
+              JSON.stringify({
+                data: { r0: onePrRepoNode("acme/rewritten", 23, "Rewritten PR") },
+              }),
+            ),
+        };
+        yield* Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T12:00:00.000Z"));
+          const routines = yield* RoutineService.RoutineService;
+          const launches = yield* ThreadLaunchService.ThreadLaunchService;
+          const sql = yield* SqlClient.SqlClient;
+          yield* ensureOpenWorkTable(sql);
+          yield* ensureBotChatTables(sql);
+          const hb = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          const fire = (tick: number) =>
+            launches.launch({
+              commandId: commandFor(hb.task.id, `${tick}:scheduled`),
+              projectId: scratch,
+              title: "Heartbeat",
+              modelSelection: model,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+              initialMessage: {
+                messageId: MessageId.make(`hb-wt:${tick}`),
+                scheduledTaskId: hb.task.id,
+                text: NUKO_HEARTBEAT_CHECKLIST,
+                attachments: [],
+              },
+              createdBy: "agent",
+              creationSource: "server",
+            });
+          yield* fire(1);
+          const t1 = wtWorld.launched[0]!.threadId!;
+          const s1 = wtWorld.finishRun(t1, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t1, runId: s1.id, outcome: "completed" });
+          yield* TestClock.adjust("1 hour");
+          assert.include(
+            String((yield* Effect.flip(fire(2))).cause),
+            HEARTBEAT_UNCHANGED_SKIP_REASON,
+          );
+
+          yield* fs.writeFileString(
+            globalCfg,
+            '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
+          );
+          yield* TestClock.adjust("1 hour");
+          yield* fire(3);
+          assert.include(wtWorld.launched[1]!.initialMessage!.text, "acme/rewritten#23");
+          const t3 = wtWorld.launched[1]!.threadId!;
+          const s3 = wtWorld.finishRun(t3, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t3, runId: s3.id, outcome: "completed" });
+
+          yield* fs.writeFileString(globalCfg, "");
+          yield* TestClock.adjust("1 hour");
+          yield* fire(4);
+          assert.strictEqual(wtWorld.launched.length, 3);
+          const t4 = wtWorld.launched[2]!.threadId!;
+          const s4 = wtWorld.finishRun(t4, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t4, runId: s4.id, outcome: "completed" });
+
+          yield* TestClock.adjust("1 hour");
+          assert.include(
+            String((yield* Effect.flip(fire(5))).cause),
+            HEARTBEAT_UNCHANGED_SKIP_REASON,
+          );
+
+          yield* fs.writeFileString(
+            path.join(worktreeDir, ".git", "config.worktree"),
+            '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
+          );
+          yield* TestClock.adjust("1 hour");
+          yield* fire(6);
+          assert.strictEqual(wtWorld.launched.length, 4);
+          assert.include(wtWorld.launched[3]!.initialMessage!.text, "acme/rewritten#23");
+          const t6 = wtWorld.launched[3]!.threadId!;
+          const s6 = wtWorld.finishRun(t6, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t6, runId: s6.id, outcome: "completed" });
+
+          const includedCfg = path.join(root, "included.gitconfig");
+          yield* fs.writeFileString(includedCfg, "");
+          yield* fs.remove(path.join(worktreeDir, ".git", "config.worktree"));
+          yield* fs.writeFileString(globalCfg, `[core] [include] path = ${includedCfg}\n`);
+          yield* TestClock.adjust("1 hour");
+          yield* fire(7);
+          assert.strictEqual(wtWorld.launched.length, 5);
+          const t7 = wtWorld.launched[4]!.threadId!;
+          const s7 = wtWorld.finishRun(t7, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({ threadId: t7, runId: s7.id, outcome: "completed" });
+
+          yield* fs.writeFileString(
+            includedCfg,
+            '[url "https://github.com/acme/rewritten"]\n\tinsteadOf = https://gitlab.com/org/wt\n',
+          );
+          yield* TestClock.adjust("1 hour");
+          yield* fire(8);
+          assert.strictEqual(wtWorld.launched.length, 6);
+          assert.include(wtWorld.launched[5]!.initialMessage!.text, "acme/rewritten#23");
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(routineLaunches).pipe(
+              Layer.provideMerge(Layer.merge(wtWorld.layer, wtProjectLayer)),
+            ),
+          ),
+          Effect.provideService(NukoGh, wtGhMock),
+          Effect.provideService(ServerActivation, Effect.never),
+          Effect.provide(SqlitePersistence.layerMemory),
+        );
+
+        const remoteCollidingId = ProjectId.make("project:shared-id");
+        const remoteWorld = makeRoutineWorld();
+        remoteWorld.bot.botConfig = {
+          enabled: true,
+          muteChildren: false,
+          projects: [
+            { projectId: remoteCollidingId, environmentId: EnvironmentId.make("env:remote") },
+          ],
+        };
+        const collidingProjects = {
+          getById: (id: ProjectId) =>
+            Effect.succeed(
+              id === remoteCollidingId
+                ? Option.some({
+                    id: remoteCollidingId,
+                    title: "Local Colliding",
+                    workspaceRoot: worktreeDir,
+                  } as never)
+                : Option.some({ id } as never),
+            ),
+        } as unknown as ProjectService.ProjectService["Service"];
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const routines = yield* RoutineService.RoutineService;
+          const hb = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          const firstParts = yield* heartbeatLaunchParts({
+            sql,
+            projections,
+            projects: collidingProjects,
+            botThreadId: botId,
+            botModel: model,
+            taskId: hb.task.id,
+            checklistPrompt: NUKO_HEARTBEAT_CHECKLIST,
+            previousHash: null,
+            isManual: false,
+          }).pipe(
+            Effect.provideService(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.fail(
+                new ServerEnvironment.ServerEnvironmentIdPersistenceError({
+                  operation: "read",
+                  environmentIdPath: "/tmp/missing-env-id",
+                }),
+              ) as never,
+              getDescriptor: Effect.die("unused"),
+            }),
+          );
+          assert.isFalse("skipReason" in firstParts);
+          if (!("skipReason" in firstParts)) {
+            assert.isUndefined(firstParts.snapshot.projectPullRequests);
+            assert.isFalse(firstParts.evidenceComplete);
+          }
+        }).pipe(
+          Effect.provide(remoteWorld.layer),
+          Effect.provideService(ServerActivation, Effect.never),
+          Effect.provide(SqlitePersistence.layerMemory),
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (prevGlobal === undefined) delete env.GIT_CONFIG_GLOBAL;
+            else env.GIT_CONFIG_GLOBAL = prevGlobal;
+            if (prevNoSystem === undefined) delete env.GIT_CONFIG_NOSYSTEM;
+            else env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

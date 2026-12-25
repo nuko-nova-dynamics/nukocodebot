@@ -8,6 +8,7 @@ import {
   nukoOwnBubble,
   parseCssColor,
 } from "@t3tools/client-runtime/nuko/bot-chat-tint";
+import { subscribeThemeCss } from "~/themeCss";
 import { nukoChatDayKey, nukoOpensTimeGroup } from "./botChatTimes.logic";
 import { nukoMotion } from "../motion/motion";
 import "./botChat.css";
@@ -46,14 +47,53 @@ export function nukoBotTimeAbove(row: TimelineRow) {
 }
 
 let bubbleProbe: HTMLElement | null = null;
+let cachedBubbleColors: string | null = null;
+let cachedThemeKey: string | null = null;
+let stylesheetVersion = 0;
+let stopThemeSubscription: (() => void) | null = null;
+const themeListeners = new Set<() => void>();
 
-/**
- * The bubble's painted colors, read from a hidden element with the bubble's classes: they come
- * from the theme, its dark or light half and the contrast setting, which only the browser
- * resolves.
- */
-function readBubbleColors(): string {
-  if (typeof document === "undefined") return "";
+const THEME_ATTRIBUTE_FILTER = [
+  "class",
+  "style",
+  "data-theme-id",
+  "data-nuko-glass",
+  "data-nuko-layout",
+  "data-window-material",
+];
+
+function isStylesheetNode(node: Node): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  if (node.tagName === "STYLE") return true;
+  return node.tagName === "LINK" && node.getAttribute("rel")?.toLowerCase() === "stylesheet";
+}
+
+function readThemeKey(): string {
+  const root = document.documentElement;
+  const classes = [...root.classList]
+    .filter((name) => name !== "no-transitions")
+    .toSorted()
+    .join(" ");
+  const schemeDark =
+    typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches
+      ? "1"
+      : "0";
+  const contrastMore =
+    typeof matchMedia === "function" && matchMedia("(prefers-contrast: more)").matches ? "1" : "0";
+  return [
+    classes,
+    root.getAttribute("style") ?? "",
+    root.dataset.themeId ?? "",
+    root.dataset.nukoGlass ?? "",
+    root.dataset.nukoLayout ?? "",
+    root.dataset.windowMaterial ?? "",
+    String(stylesheetVersion),
+    schemeDark,
+    contrastMore,
+  ].join("\0");
+}
+
+function readBubbleColorsFresh(): string {
   if (bubbleProbe === null || !bubbleProbe.isConnected) {
     bubbleProbe = document.createElement("span");
     bubbleProbe.className = "bg-message text-message-foreground";
@@ -65,15 +105,95 @@ function readBubbleColors(): string {
   return `${style.backgroundColor}|${style.color}|${dark ? "dark" : "light"}`;
 }
 
+/**
+ * The bubble's painted colors, read from a hidden element with the bubble's classes: they come
+ * from the theme, its dark or light half and the contrast setting, which only the browser
+ * resolves.
+ */
+function readBubbleColors(): string {
+  if (typeof document === "undefined") return "";
+  if (themeListeners.size > 0 && cachedBubbleColors !== null) return cachedBubbleColors;
+  const key = readThemeKey();
+  if (key === cachedThemeKey && cachedBubbleColors !== null) return cachedBubbleColors;
+  const next = readBubbleColorsFresh();
+  cachedThemeKey = key;
+  cachedBubbleColors = next;
+  return next;
+}
+
+function refreshBubbleColors(bumpStylesheet = false): void {
+  if (typeof document === "undefined") return;
+  if (bumpStylesheet) stylesheetVersion += 1;
+  const key = readThemeKey();
+  if (key === cachedThemeKey && cachedBubbleColors !== null) return;
+  const next = readBubbleColorsFresh();
+  cachedThemeKey = key;
+  if (next === cachedBubbleColors) return;
+  cachedBubbleColors = next;
+  for (const listener of themeListeners) listener();
+}
+
 function subscribeToTheme(onChange: () => void): () => void {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, { attributes: true });
-  observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-  const scheme = matchMedia("(prefers-color-scheme: dark)");
-  scheme.addEventListener("change", onChange);
+  themeListeners.add(onChange);
+  if (stopThemeSubscription === null && typeof document !== "undefined") {
+    readBubbleColors();
+    const observer = new MutationObserver((records) => {
+      let relevant = false;
+      let stylesheetChanged = false;
+      for (const record of records) {
+        if (record.type === "attributes") {
+          relevant = true;
+          continue;
+        }
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (isStylesheetNode(node)) {
+              relevant = true;
+              stylesheetChanged = true;
+              break;
+            }
+          }
+          if (!stylesheetChanged) {
+            for (const node of record.removedNodes) {
+              if (isStylesheetNode(node)) {
+                relevant = true;
+                stylesheetChanged = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (relevant) refreshBubbleColors(stylesheetChanged);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: THEME_ATTRIBUTE_FILTER,
+    });
+    observer.observe(document.head, { childList: true });
+    const stopThemeCss = subscribeThemeCss(() => refreshBubbleColors(true));
+    const onMediaChange = () => refreshBubbleColors();
+    const scheme =
+      typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+    const contrast =
+      typeof matchMedia === "function" ? matchMedia("(prefers-contrast: more)") : null;
+    scheme?.addEventListener("change", onMediaChange);
+    contrast?.addEventListener("change", onMediaChange);
+    stopThemeSubscription = () => {
+      observer.disconnect();
+      stopThemeCss();
+      scheme?.removeEventListener("change", onMediaChange);
+      contrast?.removeEventListener("change", onMediaChange);
+    };
+  }
   return () => {
-    observer.disconnect();
-    scheme.removeEventListener("change", onChange);
+    themeListeners.delete(onChange);
+    if (themeListeners.size === 0) {
+      stopThemeSubscription?.();
+      stopThemeSubscription = null;
+      cachedBubbleColors = null;
+      cachedThemeKey = null;
+    }
   };
 }
 
