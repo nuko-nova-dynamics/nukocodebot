@@ -6,12 +6,35 @@ import * as Effect from "effect/Effect";
  * asks this synchronously before a call or a probe, so it lives in memory; the box controller loads
  * it from the ledger at start and keeps it current.
  */
-const boxes = new Map<string, string>();
+export interface ManagedBoxEntry {
+  readonly url: string;
+  readonly generation: number;
+}
+
+const boxes = new Map<string, ManagedBoxEntry>();
+let nextBoxGeneration = 0;
+
+type ManagedBoxChangeListener = (environmentId?: string) => void;
+let managedBoxChangeListener: ManagedBoxChangeListener | undefined;
+
+export const setManagedBoxChangeListener = (listener: ManagedBoxChangeListener | undefined) => {
+  managedBoxChangeListener = listener;
+};
 
 export const managedBoxes = {
-  set: (environmentId: string, url: string) => void boxes.set(environmentId, url),
-  delete: (environmentId: string) => void boxes.delete(environmentId),
-  clear: () => boxes.clear(),
+  set: (environmentId: string, url: string) => {
+    if (boxes.get(environmentId)?.url === url) return;
+    boxes.set(environmentId, { url, generation: ++nextBoxGeneration });
+    managedBoxChangeListener?.(environmentId);
+  },
+  delete: (environmentId: string) => {
+    boxes.delete(environmentId);
+    managedBoxChangeListener?.(environmentId);
+  },
+  clear: () => {
+    boxes.clear();
+    managedBoxChangeListener?.();
+  },
 };
 
 const lastUse = new Map<string, number>();
@@ -37,7 +60,7 @@ export const awakeBoxWasRead = (environmentId: EnvironmentId): Effect.Effect<voi
 export const isManagedBox = (environmentId: string) => boxes.has(environmentId);
 
 /** The box's public URL, for waking it before a call. */
-export const managedBoxUrl = (environmentId: string) => boxes.get(environmentId);
+export const managedBoxEntry = (environmentId: string) => boxes.get(environmentId);
 
 /**
  * instabox's port proxy answers 502 to a request that gets no response for about 21 seconds, so a
