@@ -193,6 +193,24 @@ describe("the result of the owner's work that a Bot started again after a restar
       ),
   );
 
+  // Regression for dfa30daa81
+  it.effect("dfa30daa81 shows the closing text when nobody can say which turn started the work", () =>
+    story(
+      "work that names no turn, alone",
+      true,
+      ownerStarts(bot, "Export the price list"),
+      answers(bot, "It is running."),
+      serverFindsACommandBetweenTurns,
+      restarts,
+      startsItAgain(2, LIST),
+      itsResultComes(2),
+      assertOwnerSees(bot, "The price list is ready."),
+      Story.projection(bot, ({ runs }) =>
+        assert.strictEqual(runs.at(-1)!.nukoVisibility, "owner_final_only"),
+      ),
+    ),
+  );
+
   it.effect.each([
     { who: "a routine", begins: [routineStarts(bot, "Export the price list")], hears: [] },
     {
