@@ -58,7 +58,9 @@ const LINKED = {
   linkedAway: 1.2,
 };
 
-export type StepKind = keyof typeof WITH_STOPS | keyof typeof LINKED;
+const APPROVALS = { ...WORKERS, approvalNeeded: 7, approvalAnswer: 9 };
+
+export type StepKind = keyof typeof WITH_STOPS | keyof typeof LINKED | keyof typeof APPROVALS;
 
 /** Each kind has its own steps, so a new kind leaves the days of the others as they were. */
 export const DAYS = {
@@ -66,6 +68,7 @@ export const DAYS = {
   stops: WITH_STOPS,
   workers: WORKERS,
   linked: LINKED,
+  approvals: APPROVALS,
 } satisfies Record<string, Partial<Record<StepKind, number>>>;
 export type DayKind = keyof typeof DAYS;
 

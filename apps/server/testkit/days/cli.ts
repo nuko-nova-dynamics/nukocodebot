@@ -22,7 +22,8 @@ const USAGE = `Plays invented days of Bots, their owner and workers through the 
   --days <kind>   another kind of day, with its own days per seed:
     stops         also turns that the owner or a Bot stops, and restarts while a turn opens (or: --stops)
     workers       Bots give jobs to workers and delegates, which finish, ask, fail or are stopped
-    linked        also workers on another machine, which can go away for a while and come back`;
+    linked        also workers on another machine, which can go away for a while and come back
+    approvals     also workers that need an approval, which their Bot answers`;
 
 type Job =
   | { readonly seed: number; readonly days: DayKind }

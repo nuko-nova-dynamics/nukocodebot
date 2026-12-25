@@ -14,6 +14,7 @@ import type { PendingCall } from "../story/Calls.ts";
 import { STALLED, StepFailed } from "../story/Report.ts";
 import { type LiveStory, Provider, type Steps, Story, Thread } from "../story/Story.ts";
 import type { CommandBuilder } from "../story/ThreadCommands.ts";
+import * as Approvals from "./approvals.ts";
 import { type Failure, judge, type Note, type Verdict } from "./judge.ts";
 import { makeLinkedMachine } from "./linkedMachine.ts";
 import { isFromTheOwner, type Ledger, makeLedger, marksIn, marksOf, type Turn } from "./owed.ts";
@@ -35,6 +36,9 @@ export interface Day {
   readonly unlistedJobs: Array<string>;
   readonly jobsStillListed: Array<string>;
   readonly lateNews: Array<string>;
+  readonly wronglyTold: Array<string>;
+  readonly toldNotTaken: Array<string>;
+  readonly notStopped: Array<string>;
 }
 
 export interface PlayedDay {
@@ -59,6 +63,16 @@ interface LinkedJob {
   readonly bot: ThreadId;
   asks: string | undefined;
   lastEnd: string | undefined;
+}
+
+interface Approval {
+  readonly mark: string;
+  readonly requestId: string;
+  readonly worker: ThreadId;
+  readonly bot: ThreadId;
+  open: boolean;
+  agent: Approvals.AgentDoes | undefined;
+  taken: boolean;
 }
 
 /** A Bot asked for one update when all of these jobs are done. */
@@ -97,11 +111,18 @@ const REJECTIONS = [
   "ThreadMoved",
 ].map((type) => `Orchestrator${type}Error: `);
 const COMPACTION = /^(compaction|owner's command)$/;
+/** The server tries five times, a second apart, and waits 20 seconds for an agent that hangs. */
+const ANSWER_WAITS = [
+  ...Array.from({ length: 6 }, () => "1 second" as const),
+  "20 seconds",
+] as const;
+/** At the day's end, workers that still wait for an approval wait this long for their Bot. */
+const APPROVAL_WAITS = ["1 minute", "3 minutes", "3 minutes"] as const;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
 const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, days: DayKind) => {
   const { ledger, log, refused } = day;
-  const hasJobs = days === "workers" || days === "linked";
+  const hasJobs = days !== "normal" && days !== "stops";
   const { arrivals } = ledger;
   const working = new Map<string, Turn>();
   const cards = new Map<
@@ -112,6 +133,9 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const heldQueues = new Set<ThreadId>();
   const jobs = new Map<string, Job>();
   const linkedJobs = new Map<string, LinkedJob>();
+  const approvals = new Map<string, Approval>();
+  /** Workers whose agent never got its answer, with the request if the server still waits for it. */
+  const frozen = new Map<string, string | undefined>();
   const machine = makeLinkedMachine((worker) => answersLinked("a Bot", worker));
   const wroteIn = new Map<string, { readonly run: string; readonly at: number }>();
   const lastTook = new Map<string, { readonly run: string; readonly at: number }>();
@@ -171,22 +195,41 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       }),
     );
 
+  const lateBy = (mark: string, thread: string, now: number) => {
+    const from = mayArriveFrom.get(mark);
+    if (from === undefined) return 0;
+    const free = Math.max(from, idleSince.get(thread) ?? 0);
+    const mayComeAt = [linkedNewsReadAt.get(mark) ?? -1, ...looks];
+    return now - (mayComeAt.find((at) => at >= free) ?? now);
+  };
+  const needsApproval = (thread: string) =>
+    [...approvals.values()].find(({ open, worker }) => open && worker === thread);
+  /** An agent that waits for an approval or is frozen does nothing: it can only fail or be stopped. */
+  const works = (thread: string) =>
+    working.has(thread) && !frozen.has(thread) && needsApproval(thread) === undefined;
+
   const stopsWorking = (thread: string) =>
     Effect.map(Clock.currentTimeMillis, (now) => {
       working.delete(thread);
       idleSince.set(thread, now);
+      frozen.delete(thread);
+      const approval = needsApproval(thread);
+      if (approval === undefined) return;
+      approval.open = false;
+      const { bot, mark } = approval;
+      if (!ledger.turnsReachedBy(mark).every(({ failed }) => failed)) return;
+      arrivals.delete(mark);
+      if (!working.has(bot) && lateBy(mark, bot, now) > LATE_MS)
+        day.lateNews.push(`${mark} to ${bot}, not there when its worker ended`);
     });
 
   const takesMessages = Effect.fnUntraced(function* (thread: string, text: string) {
     const now = yield* Clock.currentTimeMillis;
     for (const mark of marksIn(text)) {
       unreadLinkedNews.delete(mark);
-      const from = mayArriveFrom.get(mark);
-      if (from === undefined || arrivals.get(mark) !== thread) continue;
+      if (!mayArriveFrom.has(mark) || arrivals.get(mark) !== thread) continue;
+      const waited = lateBy(mark, thread, now);
       mayArriveFrom.delete(mark);
-      const free = Math.max(from, idleSince.get(thread) ?? 0);
-      const mayComeAt = [linkedNewsReadAt.get(mark) ?? -1, ...looks];
-      const waited = now - (mayComeAt.find((at) => at >= free) ?? now);
       if (waited > LATE_MS)
         day.lateNews.push(`${mark} to ${thread}, ${Math.round(waited / 60_000)} minutes late`);
     }
@@ -229,7 +272,10 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     call: Extract<PendingCall, { op: "startTurn" | "compactThread" | "steerTurn" }>,
   ) {
     const { text } = call.view;
-    if (linkedJobs.size === 0 || !text.includes("Linked worker")) return text;
+    const namesOnlyTheWorker =
+      (linkedJobs.size > 0 && text.includes("Linked worker")) ||
+      (approvals.size > 0 && text.includes("waits for an approval"));
+    if (!namesOnlyTheWorker) return text;
     const { runs } = yield* story.projection(call.view.threadId);
     const messageId =
       call.op === "steerTurn"
@@ -237,7 +283,13 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         : runs.find(({ id }) => id === call.view.runId)?.userMessageId;
     const news = new Set<string>();
     if (messageId !== undefined) yield* play(Server.newsIn(messageId, (about) => news.add(about)));
-    return ledger.withLinkedMarks(text, news);
+    const needed = [...approvals.values()].filter(({ bot, requestId }) =>
+      news.has(Approvals.newsOf(requestId, bot)),
+    );
+    return [
+      ledger.withLinkedMarks(text, news),
+      ...needed.map(({ mark }) => `Approval ${mark}X.`),
+    ].join("\n");
   });
 
   const turnStarts = Effect.fnUntraced(function* (
@@ -289,7 +341,24 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     );
   });
 
+  const frozenAgentDies = Effect.fnUntraced(function* (thread: string) {
+    const requestId = frozen.get(thread);
+    frozen.delete(thread);
+    if (requestId === undefined) return;
+    note(`    the frozen agent of ${thread} dies`);
+    approvals.get(requestId)!.agent = "refuses it";
+    yield* play(Approvals.agentRefuses(requestId));
+  });
+
   const turnIsInterrupted = Effect.fnUntraced(function* (threadId: ThreadId) {
+    yield* frozenAgentDies(threadId);
+    if (!working.has(threadId)) {
+      note(`    the stop reaches ${threadId} after its turn`);
+      return yield* play(
+        Story.call(Provider.interruptTurn, { threadId }),
+        Story.succeed(Provider.interruptTurn),
+      );
+    }
     const unread = callsOf().flatMap((call) =>
       call.op === "steerTurn" && call.view.threadId === threadId ? [call.view.messageId] : [],
     );
@@ -311,6 +380,17 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     yield* stopsWorking(threadId);
   });
 
+  const agentHearsTheAnswer = Effect.fnUntraced(function* (requestId: string) {
+    const approval = approvals.get(requestId)!;
+    const does = approval.agent;
+    const how = does === "takes it" ? "takes" : does === "freezes on it" ? "freezes on" : "refuses";
+    if (does === "takes it later") approval.agent = "takes it";
+    if (how === "freezes on") frozen.set(approval.worker, requestId);
+    if (how === "takes") approval.taken = true;
+    note(`    the agent of ${approval.worker} ${how} the answer to ${approval.mark}`);
+    yield* play(...Approvals.agentAnswers(requestId, how));
+  });
+
   const agentsAnswer = Effect.gen(function* () {
     for (let answered = 0; answered < 40; answered += 1) {
       const calls = callsOf();
@@ -320,6 +400,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       else if (call.op === "steerTurn") yield* messageJoins(call);
       else if (call.op === "interruptTurn") yield* turnIsInterrupted(call.view.threadId);
       else if (call.op === "unloadThread") yield* unloads;
+      else if (call.op === "respondToRuntimeRequest")
+        yield* agentHearsTheAnswer(call.view.requestId);
       else return yield* new StepFailed({ message: `unexpected provider call ${call.op}` });
     }
     return yield* new StepFailed({ message: "provider calls never stop" });
@@ -684,6 +766,27 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     yield* agentsAnswer;
   });
 
+  const workerFails = Effect.fnUntraced(function* (turn: Turn) {
+    const thread = ThreadId.make(turn.thread);
+    if (frozen.has(thread)) {
+      yield* frozenAgentDies(thread);
+      yield* agentsAnswer;
+      if (!working.has(thread)) return;
+    }
+    if (!turn.ended) {
+      const reply = ledger.closes(turn);
+      const text = `Closing words RE${reply}X.`;
+      turn.ended = true;
+      note(`${thread} fails: "${text}"`);
+      yield* botHears(turn, reply, "failed");
+      yield* play(Story.emit(Provider.assistantMessage(thread, text)));
+    }
+    yield* stopsWorking(thread);
+    yield* play(Story.emit(Provider.turnFailed(thread, { message: "the provider broke" })));
+    yield* agentsAnswer;
+    if (jobs.get(thread)?.how === "launched") yield* play(Server.seesTurnEnd(thread));
+  });
+
   const linkedWorks = ({ thread }: LinkedJob) => machine.lastRun(thread).status === "running";
   const pickLinked = (fits: (job: LinkedJob) => boolean, die: number) => {
     const fitting = [...linkedJobs.values()].filter(fits);
@@ -1024,6 +1127,66 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         }
         sharedWaits.push({ bot, open: new Set(workers), held: [] });
       }),
+    approvalNeeded: (which) =>
+      Effect.gen(function* () {
+        const job = pickJob(({ how, thread }) => how === "launched" && works(thread), which);
+        if (job === undefined) return;
+        const mark = `AP${ledger.nextId()}`;
+        const requestId = `approval-${mark}`;
+        const { bot, thread: worker } = job;
+        note(`${worker} needs an approval: ${mark}`);
+        const approval = {
+          mark,
+          requestId,
+          worker,
+          bot,
+          open: true,
+          agent: undefined,
+          taken: false,
+        };
+        approvals.set(requestId, approval);
+        arrivals.set(mark, bot);
+        mayArriveFrom.set(mark, yield* Clock.currentTimeMillis);
+        yield* play(...Approvals.workerNeeds(worker, requestId));
+        yield* agentsAnswer;
+      }),
+    approvalAnswer: (which, how) =>
+      Effect.gen(function* () {
+        const fitting = [...approvals.values()].filter(
+          ({ bot, mark, open }) =>
+            open && actingBots().includes(bot) && ledger.turnsReachedBy(mark).length > 0,
+        );
+        const choice = choose(pick(fitting, which)?.requestId ?? "none");
+        const approval = fitting.find(({ requestId }) => requestId === choice);
+        if (approval === undefined) return;
+        const { bot, mark, requestId, worker } = approval;
+        const agent = Approvals.AGENTS[Math.floor(how * Approvals.AGENTS.length)]!;
+        approval.agent = agent;
+        note(`${bot} answers ${mark} of ${worker}, whose agent ${agent}`);
+        const { declines, hears } = Approvals.botDeclines(
+          bot,
+          worker,
+          requestId,
+          () => approval.taken,
+        );
+        yield* play(declines);
+        for (const wait of ANSWER_WAITS) {
+          yield* agentsAnswer;
+          yield* play(Story.advance(wait));
+        }
+        approval.open = false;
+        yield* play(
+          hears(({ counts, taken, why }) => {
+            note(`    ${bot} hears that it ${counts ? "counts" : `does not count: ${why}`}`);
+            if (!counts) day.toldNotTaken.push(requestId);
+            if (counts !== taken)
+              day.wronglyTold.push(
+                `${bot} heard that ${mark} ${counts ? "counts" : "does not count"}, but the agent of ${worker} ${taken ? "had taken it" : `had not taken it (it ${agent})`}`,
+              );
+          }),
+        );
+        if (!approval.taken) frozen.set(worker, frozen.get(worker));
+      }),
     linkedHire: (who) =>
       Effect.gen(function* () {
         const bot = pickBot(actingBots(), who);
@@ -1083,47 +1246,54 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       return Effect.void;
     },
     jobTells: (which, asks, how) => {
-      const job = pickJob((one) => one.how === "launched" && working.has(one.thread), which);
+      const job = pickJob((one) => one.how === "launched" && works(one.thread), which);
       return job === undefined
         ? Effect.void
         : jobWrites(job, asks < 0.5, how < 0.6 ? "steer" : "queue");
     },
     jobEnds: (which, how, before) =>
       Effect.gen(function* () {
-        const job = pickJob((one) => working.has(one.thread), which);
+        const job = pickJob(
+          ({ thread }) => working.has(thread) && !working.get(thread)!.ended,
+          which,
+        );
         const turn = turnOf(job?.thread);
         if (job === undefined || turn === undefined) return;
-        if (job.how === "launched" && before < 0.35) {
+        const canOnlyFail = !works(job.thread);
+        if (job.how === "launched" && before < 0.35 && !canOnlyFail) {
           yield* jobWrites(job, false, "steer");
           yield* agentsAnswer;
         }
-        const end = choose(
-          how < 0.45 ? "completes" : how < 0.6 ? "asks" : how < 0.8 ? "fails" : "is stopped",
+        const chosen = choose(
+          how < 0.45 && !canOnlyFail
+            ? "completes"
+            : how < 0.6 && !canOnlyFail
+              ? "asks"
+              : how < 0.8
+                ? "fails"
+                : "is stopped",
         );
+        const end = canOnlyFail && chosen !== "is stopped" ? "fails" : chosen;
         if (end === "completes") return yield* turnEnds(turn);
+        if (end === "fails") return yield* workerFails(turn);
         const reply = ledger.closes(turn);
         const text = `Closing words RE${reply}X${end === "asks" ? ", which one?" : "."}`;
         turn.ended = true;
         note(`${job.thread} ${end}: "${text}"`);
-        yield* botHears(
-          turn,
-          reply,
-          end === "asks" ? "asks" : end === "fails" ? "failed" : "stopped",
-        );
+        yield* botHears(turn, reply, end === "asks" ? "asks" : "stopped");
         if (end === "asks") {
           yield* stopsWorking(job.thread);
           yield* play(...OwnerChat.answers(job.thread, text));
         } else {
           yield* play(Story.emit(Provider.assistantMessage(job.thread, text)));
-          if (end === "fails") {
-            yield* stopsWorking(job.thread);
-            yield* play(
-              Story.emit(Provider.turnFailed(job.thread, { message: "the provider broke" })),
-            );
-          } else {
-            heldQueues.add(job.thread);
-            ledger.stoppedWorkers.add(job.thread);
-            yield* accepted("the owner stops a worker", Story.when(Thread.stop(job.thread)));
+          heldQueues.add(job.thread);
+          ledger.stoppedWorkers.add(job.thread);
+          yield* accepted("the owner stops a worker", Story.when(Thread.stop(job.thread)));
+          yield* agentsAnswer;
+          if (working.get(job.thread) === turn) {
+            yield* play(Story.advance("30 seconds"));
+            yield* agentsAnswer;
+            if (working.get(job.thread) === turn) day.notStopped.push(job.thread);
           }
         }
         yield* agentsAnswer;
@@ -1171,7 +1341,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         const bot = pickBot(
           actingBots().filter((one) => {
             const marks = marksOf(working.get(one)!);
-            return marks.some((mark) => /^(RE|QU|WK)/.test(mark)) && !marks.some(isFromTheOwner);
+            return marks.some((mark) => /^(RE|QU|WK|AP)/.test(mark)) && !marks.some(isFromTheOwner);
           }),
           who,
         );
@@ -1180,7 +1350,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         turn.failed = true;
         const now = yield* Clock.currentTimeMillis;
         for (const mark of marksOf(turn)) {
-          if (!mark.startsWith("RE") || arrivals.get(mark) !== bot) continue;
+          if (!/^(RE|AP)/.test(mark) || arrivals.get(mark) !== bot) continue;
           const tries = failedTries.get(mark) ?? 0;
           failedTries.set(mark, tries + 1);
           mayArriveFrom.set(mark, now + toldAgainAfter(tries));
@@ -1194,12 +1364,12 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       Effect.gen(function* () {
         const bot = pickBot(
           idleBots().filter((one) =>
-            [...jobs.values()].some((job) => job.bot === one && working.has(job.thread)),
+            [...jobs.values()].some((job) => job.bot === one && works(job.thread)),
           ),
           who,
         );
         if (bot === undefined) return;
-        const job = pickJob((one) => one.bot === bot && working.has(one.thread), which);
+        const job = pickJob((one) => one.bot === bot && works(one.thread), which);
         if (job === undefined || !(yield* ownerWrites(bot, "send"))) return;
         const start = callsOf().find(
           (call) => call.op === "startTurn" && call.view.threadId === bot,
@@ -1272,15 +1442,26 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       yield* accepted("the owner lets the queue go on", Story.when(Thread.resumeQueue(bot)));
     let quiet = 0;
     let receivedBefore = -1;
+    let waitedForApprovals = false;
     for (let round = 0; round < MOST_TURNS_AT_THE_END; round += 1) {
       const wait = QUIET_WAITS[quiet];
       if (wait === undefined) return true;
       yield* agentsAnswer;
       const turns = [...working.values()];
-      const turn = turns.find(({ thread }) => !isBot(thread)) ?? turns[0];
+      const others = turns.filter(({ thread }) => needsApproval(thread) === undefined);
+      if (others.length === 0 && turns.length > 0 && !waitedForApprovals) {
+        waitedForApprovals = true;
+        for (const wait of APPROVAL_WAITS) {
+          yield* play(Story.advance(wait));
+          yield* timers;
+          yield* agentsAnswer;
+        }
+        continue;
+      }
+      const turn = others.find(({ thread }) => !isBot(thread)) ?? others[0] ?? turns[0];
       const work = backgroundWork[0];
       if (turn !== undefined) {
-        yield* turnEnds(turn);
+        yield* jobs.has(turn.thread) && !works(turn.thread) ? workerFails(turn) : turnEnds(turn);
         quiet = 0;
       } else if (work !== undefined) {
         yield* backgroundWorkEnds(work);
@@ -1343,6 +1524,9 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, days: DayKi
     unlistedJobs: [],
     jobsStillListed: [],
     lateNews: [],
+    wronglyTold: [],
+    toldNotTaken: [],
+    notStopped: [],
   };
   let judged: Verdict = { found: [], notes: [] };
   const story = Story.make({
