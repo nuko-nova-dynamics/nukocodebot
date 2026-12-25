@@ -127,7 +127,7 @@ describe("a message sent now", () => {
       what,
       works,
       Story.emit(waits),
-      sendsNow("queued", /waits on their answer/u),
+      sendsNow("queued", /waits on their answer\. This waits in line/u),
       Story.projection(reader, ({ runs }) =>
         assert.deepInclude(runs.at(-1), { status: "queued", nukoWaitsFor: "owner" }),
       ),
@@ -219,7 +219,7 @@ describe("a message sent now", () => {
           }),
         ),
         Story.advance("5 seconds"),
-        sendsNow("queued", /restart cut/u),
+        sendsNow("queued", /restart cut.*this joins it/u),
         Story.advance("1 minute"),
         Story.turnStarts(reader, /Continue where you left off/),
         isRead,
