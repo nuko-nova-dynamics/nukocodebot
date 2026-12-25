@@ -9,6 +9,7 @@ import {
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { NukoBotApprovalFields, NukoBotChainFields, NukoBotCreateChain } from "./nuko.ts"; // nuko:
+import type { NukoShows } from "./nuko/botTurnNote.ts"; // nuko:
 import { StandbyBotRef } from "./nuko/standbyChat.ts"; // nuko:
 
 /**
@@ -174,6 +175,33 @@ export const isBotTextWithoutContent = (text: string): boolean =>
   text.trim() === "" ||
   MEMORY_SAVED_REPLY.test(text.trim()) ||
   CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim());
+
+export interface BotText {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly text: string;
+  readonly phase?: string | undefined;
+  readonly nukoShows?: NukoShows | undefined;
+}
+
+export function botShownTextIds(
+  texts: Iterable<BotText>,
+  turns: { readonly activeRunId: string | null; readonly chatRunIds: ReadonlySet<string> },
+): ReadonlySet<string> {
+  const shown = new Set<string>();
+  const newest = new Map<string, BotText>();
+  for (const text of texts) {
+    if (text.runId === null || isBotTextWithoutContent(text.text)) continue;
+    if (text.nukoShows === undefined && text.phase === "commentary") continue;
+    newest.set(text.runId, text);
+    if (text.nukoShows === "answer" || text.nukoShows === "also") shown.add(text.id);
+  }
+  for (const [runId, text] of newest) {
+    const undecided = text.nukoShows === undefined && runId !== turns.activeRunId;
+    if (undecided && turns.chatRunIds.has(runId)) shown.add(text.id);
+  }
+  return shown;
+}
 
 /** Category of background or system activity shown in a Bot chat's developer view. */
 export type BotSystemActivityKind =
