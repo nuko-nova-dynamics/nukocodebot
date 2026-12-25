@@ -1,0 +1,206 @@
+// oxlint-disable effecttsgo/global-date -- It writes the times of a made-up log.
+import * as NodeSqlite from "node:sqlite";
+import { describe, expect, it } from "vite-plus/test";
+
+import { checkLine } from "./line-check.ts";
+
+const START = Date.parse("2026-01-01T00:00:00.000Z");
+const HOUR = 3600;
+const iso = (second: number) => new Date(START + second * 1000).toISOString();
+type Payload = Record<string, unknown>;
+type Entry = readonly [
+  second: number,
+  type: string,
+  payload: Payload,
+  command?: string | undefined,
+];
+
+const writes = (second: number, id: string, by: "user" | "agent" = "user"): Entry => [
+  second,
+  "message.updated",
+  {
+    id,
+    role: "user",
+    createdBy: by,
+    creationSource: by === "user" ? "web" : "server",
+    createdAt: iso(second),
+  },
+];
+const run = (
+  second: number,
+  number: number,
+  message: string,
+  status: string,
+  more: Payload = {},
+  command?: string,
+): Entry => [
+  second,
+  "run.updated",
+  {
+    id: `run:${number}`,
+    status,
+    userMessageId: message,
+    providerInstanceId: "codex",
+    modelSelection: { model: "one" },
+    startedAt: status === "queued" ? null : iso(second),
+    nukoInLine: true,
+    ...more,
+  },
+  command,
+];
+const item = (
+  second: number,
+  number: number,
+  message: string,
+  status: string,
+  intent = "turn_start",
+): Entry => [
+  second,
+  "turn-item.updated",
+  { type: "user_message", messageId: message, runId: `run:${number}`, status, inputIntent: intent },
+];
+const reads = (second: number, number: number, message: string) => [
+  run(second, number, message, "running"),
+  item(second, number, message, "completed"),
+];
+
+const check = (log: ReadonlyArray<Entry>, commands: Record<string, string> = {}, end = HOUR) => {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT,
+      event_type TEXT, occurred_at TEXT, command_id TEXT, payload_json TEXT, application_event_version INTEGER);
+    CREATE TABLE orchestration_v2_command_receipts (command_id TEXT, command_type TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT, last_sequence INTEGER, updated_at TEXT);
+    INSERT INTO orchestration_v2_projection_threads VALUES ('bot', NULL, NULL, '{"botConfig":{"enabled":true}}');
+  `);
+  const insert = db.prepare(
+    "INSERT INTO orchestration_events VALUES (NULL, 'thread', 'bot', ?, ?, ?, ?, 2)",
+  );
+  for (const [second, type, payload, command] of log)
+    insert.run(type, iso(second), command ?? null, JSON.stringify(payload));
+  for (const [id, type] of Object.entries(commands))
+    db.prepare("INSERT INTO orchestration_v2_command_receipts VALUES (?, ?)").run(id, type);
+  const report = checkLine(db, { hours: 24, until: START + end * 1000 });
+  db.close();
+  return report;
+};
+const found = (...input: Parameters<typeof check>) =>
+  check(...input).unexplained.map(({ what }) => what);
+
+const agentsTurnRuns = [writes(0, "agents", "agent"), ...reads(1, 1, "agents")];
+const agentsTurnEnds = run(60, 1, "agents", "completed");
+const twoWait = [
+  writes(10, "owners"),
+  run(10, 2, "owners", "queued"),
+  writes(20, "later", "agent"),
+  run(20, 3, "later", "queued"),
+];
+
+describe("the check of a Bot's line from its log", () => {
+  it("finds nothing when the owner's message goes first and is read", () => {
+    const report = check([
+      ...agentsTurnRuns,
+      ...twoWait,
+      agentsTurnEnds,
+      ...reads(61, 2, "owners"),
+      run(90, 2, "owners", "completed"),
+      ...reads(91, 3, "later"),
+    ]);
+    expect(report.unexplained).toEqual([]);
+    expect(report.becameOfThem).toEqual({ read: 1 });
+  });
+
+  it("finds a later message that starts a turn before the owner's", () => {
+    const log = [
+      ...agentsTurnRuns,
+      ...twoWait,
+      agentsTurnEnds,
+      ...reads(61, 3, "later"),
+      run(90, 3, "later", "completed"),
+      ...reads(91, 2, "owners"),
+    ];
+    expect(found(log)).toEqual(["a later message went before one of the owner's"]);
+  });
+
+  it("finds a later message that joins a turn before the owner's", () => {
+    const log = [
+      ...agentsTurnRuns,
+      ...twoWait,
+      item(30, 1, "later", "pending", "promoted_queued_to_steer"),
+      agentsTurnEnds,
+      ...reads(61, 2, "owners"),
+    ];
+    expect(found(log)).toEqual(["a later message went before one of the owner's"]);
+  });
+
+  it("accepts a later one that the owner sent now, and not one the core let in", () => {
+    const joins = (command: string) => [
+      ...agentsTurnRuns,
+      ...twoWait,
+      [
+        30,
+        "turn-item.updated",
+        {
+          type: "user_message",
+          messageId: "later",
+          runId: "run:1",
+          status: "pending",
+          inputIntent: "promoted_queued_to_steer",
+        },
+        command,
+      ] as const,
+      agentsTurnEnds,
+      ...reads(61, 2, "owners"),
+    ];
+    const promote = "queued-message.promote-to-steer";
+    expect(check(joins("tap"), { tap: promote })).toMatchObject({
+      unexplained: [],
+      wentBefore: { "somebody sent the later one now": 1 },
+    });
+    expect(found(joins("command:core-join:3"), { "command:core-join:3": promote })).toHaveLength(1);
+  });
+
+  it("finds one that was read in two turns", () => {
+    const log = [
+      writes(0, "owners"),
+      ...reads(1, 1, "owners"),
+      run(30, 1, "owners", "completed"),
+      ...reads(31, 2, "owners"),
+      run(60, 2, "owners", "completed"),
+    ];
+    expect(found(log)).toEqual(["one of the owner's was read in more than one turn"]);
+  });
+
+  it("finds one that no turn read and that does not wait", () => {
+    expect(found([...agentsTurnRuns, agentsTurnEnds, writes(70, "owners")])).toEqual([
+      "one of the owner's was not read and does not wait",
+    ]);
+    const joinedAndForgotten = [
+      ...agentsTurnRuns,
+      writes(10, "owners"),
+      item(11, 1, "owners", "pending", "steer"),
+      agentsTurnEnds,
+    ];
+    expect(found(joinedAndForgotten)).toEqual([
+      "one of the owner's was not read and does not wait",
+    ]);
+  });
+
+  it("finds one that waits although the Bot is free, and accepts one that a Stop holds", () => {
+    const waits = (more: Payload) => [
+      ...agentsTurnRuns,
+      writes(10, "owners"),
+      run(10, 2, "owners", "queued", more),
+      agentsTurnEnds,
+    ];
+    expect(found(waits({}))).toEqual([
+      "one of the owner's waited although the Bot was free",
+      "one of the owner's waits and nothing holds it",
+    ]);
+    expect(check(waits({ queueHeld: true }))).toMatchObject({
+      unexplained: [],
+      becameOfThem: { "waits: held by a Stop or a failed turn": 1 },
+    });
+  });
+});
