@@ -18,6 +18,7 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { createsBots, ownerStarts, postsToGroup } from "./ownerChat.testkit.ts";
 
 const lead = Thread.ref("lead");
 const review = Thread.ref("review");
@@ -163,6 +164,21 @@ describe("a delegated result the agent had taken when the server restarted", () 
     ),
   );
 
+  it.effect("541c7b1caf3 names a group post with its group and how to answer there", () => {
+    const [bot, other] = [Thread.ref("bot-guide"), Thread.ref("bot-other")];
+    return story("owes-group-answer")(
+      ...[createsBots(bot, other), ownerStarts(other, "Ask in the group")].flat(),
+      ...[postsToGroup(other, bot, "Who opens on Friday?")].flat(),
+      ...Story.turnStarts(bot, /Who opens on Friday/),
+      ...serverRestarts,
+      ...Story.turnStarts(
+        bot,
+        /you followed:.*posted in Bot group chat "Opening".*reply with t3_bot_group_message.*"Who opens on Friday\?"/su,
+      ),
+      Story.projection(bot, ({ runs }) => assert.lengthOf(runs, 2)),
+    );
+  });
+
   it.effect("541c7b1caf3 says how to read long news in full when the old session is gone", () => {
     const long = (start: string, times: number, end: string) =>
       `${start} ${"and more ".repeat(times)}${end}`;
@@ -215,7 +231,10 @@ describe("a delegated result the agent had taken when the server restarted", () 
             id.startsWith("message:restart-continuation:"),
           )!.text;
           assert.notMatch(note, /LAST_REMARK|LAST_WORD/u);
-          assert.include(note, `From the agent in T3 thread "${review}": "QUESTION`);
+          assert.include(
+            note,
+            `[T3 Code: the agent in T3 thread "${review}" sent this message, not the user.] "QUESTION`,
+          );
           const callIn = (tool: string) =>
             JSON.parse(
               new RegExp(`This one is shortened\\. .*${tool} (\\{.*?\\})`, "u").exec(note)![1]!,

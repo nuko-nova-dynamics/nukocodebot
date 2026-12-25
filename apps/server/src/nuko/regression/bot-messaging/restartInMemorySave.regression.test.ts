@@ -228,6 +228,30 @@ describe("a restart that cuts a turn that saves memory", () => {
     ),
   );
 
+  // Regression for 541c7b1caf3
+  it.effect("541c7b1caf3 also acts on a worker's news when both had written in it", () =>
+    story("save-joined-by-both")(
+      ...savesMemory,
+      ...ownerJoins(bot, QUESTION),
+      Story.when(
+        Thread.steer(bot, "The change is green", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: Thread.ref("worker"),
+        }),
+      ),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /The change is green/ }),
+      Story.succeed(Provider.steerTurn),
+      ...restarts,
+      ...Story.turnStarts(
+        bot,
+        /^(?!.*Only finish what).*memory save is over.*Which plan is cheaper\?.*The change is green/su,
+      ),
+      ...answers(bot, ANSWER),
+      assertOwnerSees(bot, ANSWER),
+    ),
+  );
+
   it.effect("714d9dde32 runs a message by itself when the turn had not taken it yet", () =>
     story("save-not-taken")(
       ...savesMemory,

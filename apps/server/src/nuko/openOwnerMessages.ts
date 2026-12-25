@@ -5,6 +5,7 @@ import {
   type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -157,9 +158,15 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
           isNativeMaintenanceCommand(message)
         )
           return [];
-        const found = { message, byOwner, run, later: turn.slice(index + 1) };
         const itemId = IdAllocator.derive.userTurnItem({ messageId: message.id });
         const item = records.turnItems.find(({ id }) => id === itemId);
+        const answerBy = item?.type === "user_message" ? item.nukoAnswerBy : undefined;
+        const found = {
+          message: answerBy === undefined ? message : { ...message, nukoAnswerBy: answerBy },
+          byOwner,
+          run,
+          later: turn.slice(index + 1),
+        };
         if (item !== undefined && joinedItsTurn(item, message, run)) {
           const wasTaken =
             item.status === "completed" || (nukoCameWithTheStart(item) && ran.has(run.id));
@@ -195,21 +202,16 @@ const howToReadInFull = (message: Message) =>
       ? `${threadMessageReference(message)}. If it comes back cut (textTruncated), call it again with textOffset=nextTextOffset.`
       : undefined;
 
-const sender = ({ linkedSender, senderThreadId }: Message) => {
-  const threadId = linkedSender?.threadId ?? senderThreadId;
-  if (threadId === undefined) return "";
-  const on =
-    linkedSender === undefined ? "" : ` on linked environment "${linkedSender.environmentId}"`;
-  return `From the agent in T3 thread "${threadId}"${on}: `;
-};
-
 const listedForTheAgent = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
   messages
     .map((message) => {
       const inFull = howToReadInFull(message);
-      return message.text.length <= shownOfEach || inFull === undefined
-        ? `- ${sender(message)}${quoted(message, Infinity)}`
-        : `- ${sender(message)}${quoted(message, shownOfEach)} This one is shortened. ${inFull}`;
+      const sender = withMessageSenderNote(message, "").replace(/\s+/gu, " ").trim();
+      const text =
+        message.text.length <= shownOfEach || inFull === undefined
+          ? quoted(message, Infinity)
+          : `${quoted(message, shownOfEach)} This one is shortened. ${inFull}`;
+      return `- ${sender === "" ? "" : `${sender} `}${text}`;
     })
     .join("\n");
 
@@ -268,9 +270,10 @@ export const nukoOwedAfterRestart = Effect.fn("Nuko.owedAfterRestart")(function*
   const lostOwnersWork = lostWork && (source.nukoVisibility ?? "private") !== "private";
   const ownersPart = open.ofOwner.length > 0 || lostOwnersWork;
   if (savedMemory && open.ofOthers.length === 0 && !ownersPart) return undefined;
-  const savedMemoryNote = ownersPart
-    ? onlyTheOwnersPart()
-    : ` That turn was saving memory. ${MEMORY_SAVE_IS_OVER}`;
+  const savedMemoryNote =
+    ownersPart && open.ofOthers.length === 0
+      ? onlyTheOwnersPart()
+      : ` That turn was saving memory. ${MEMORY_SAVE_IS_OVER}`;
   return `${savedMemory ? savedMemoryNote : ""}${openMessagesNote(open)}`;
 });
 
