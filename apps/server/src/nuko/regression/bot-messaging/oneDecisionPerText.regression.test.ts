@@ -516,6 +516,101 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
     }),
   );
 
+  it.effect.each([
+    {
+      cut: "Alex stopped it",
+      wrote: [{ text: "The hall is free." }],
+      ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
+      stored: { "The hall is free.": "also", "It would co": "also" },
+      alerts: [],
+    },
+    {
+      cut: "Alex stopped it after a labelled answer",
+      wrote: [{ text: "The hall is free.", phase: "final_answer" }],
+      ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
+      stored: { "The hall is free.": "also", "It would co": "also" },
+      alerts: [],
+    },
+    {
+      cut: "it failed",
+      wrote: [{ text: "The hall is free." }],
+      ends: [{ end: "failed" }],
+      stored: { "The hall is free.": "answer", "It would co": "also" },
+      alerts: ["The hall is free."],
+    },
+    {
+      cut: "it failed, with a note saved before it",
+      wrote: [{ text: "The hall is free." }, { saves: "note" }],
+      ends: [{ end: "failed" }],
+      stored: { "The hall is free.": "answer", "It would co": "also" },
+      alerts: ["The hall is free."],
+    },
+    {
+      cut: "Alex stopped it, with a note saved after it",
+      wrote: [{ text: "The hall is free." }],
+      ends: [{ saves: "note" }, { stop: "Stopped by user" }, { end: "interrupted" }],
+      stored: { "The hall is free.": "also", "It would co": "also" },
+      alerts: [],
+    },
+    {
+      cut: "it failed before any answer",
+      wrote: [{ text: "Asking the hall.", phase: "commentary" }, { tool: "mail" }],
+      ends: [{ end: "failed" }],
+      stored: { "Asking the hall.": null, "It would co": "also" },
+      alerts: [],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly cut: string;
+    readonly wrote: ReadonlyArray<Step>;
+    readonly ends: ReadonlyArray<Step>;
+    readonly stored: Readonly<Record<string, NukoShows | null>>;
+    readonly alerts: ReadonlyArray<string>;
+  }>)(
+    "#483 a turn a result opened ends in a half-written text because $cut",
+    ({ cut, wrote, ends, stored, alerts }) =>
+      Effect.gen(function* () {
+        const bot = yield* newBot(`result opened: ${cut}`);
+        const owners = yield* startRun(bot, "owner");
+        yield* play(bot, owners, [{ text: "On it." }, { end: "completed" }]);
+        const runId = yield* startRun(bot, "routine");
+        yield* play(bot, runId, [
+          { result: owners },
+          ...wrote,
+          { text: "It would co", cut: true },
+          ...ends,
+        ]);
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+        assert.deepStrictEqual([...new Set(replies.map(nukoAlertTextOf))], alerts);
+        assert.deepStrictEqual(yield* values(bot, runId), stored);
+      }),
+  );
+
+  it.effect("#483 alerts the newest answer when the turn's last decision was not stored", () =>
+    Effect.gen(function* () {
+      const bot = yield* newBot("last decision not stored");
+      const runId = yield* startRun(bot, "owner");
+      yield* play(bot, runId, [
+        { text: "The hall is free." },
+        { owner: "And the caterer?" },
+        { text: "The caterer said yes." },
+        { end: "completed" },
+      ]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_remove(payload_json, '$.nukoShows')
+        WHERE run_id = ${runId} AND json_extract(payload_json, '$.text') = 'The caterer said yes.'
+      `;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+      assert.deepStrictEqual(replies.map(nukoAlertTextOf), [
+        "The hall is free.",
+        "The caterer said yes.",
+      ]);
+    }),
+  );
+
   const startsWhileReadsFail = Effect.fnUntraced(function* (
     bot: ThreadId,
     runId: RunId,

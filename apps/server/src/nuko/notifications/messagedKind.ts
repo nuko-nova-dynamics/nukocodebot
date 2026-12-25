@@ -349,7 +349,8 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       "assistant_message",
       ...NUKO_INPUTS,
     ]);
-    if (written.some((item) => item.type === "assistant_message" && item.nukoShows !== undefined))
+    const newest = nukoByOrdinal(written).findLast((item) => item.type === "assistant_message");
+    if (newest?.type === "assistant_message" && newest.nukoShows !== undefined)
       return shownTexts(written);
   }
   const { shows, fromBefore } = yield* nukoRunChat(projectionStore, threadId, runId, startedBy);

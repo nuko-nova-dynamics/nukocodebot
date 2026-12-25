@@ -15,6 +15,11 @@ import { nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
 
 type Text = Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
 type Asker = "owner" | "bot" | "nobody";
+interface Followed {
+  readonly text: Text;
+  readonly fuller: ReadonlyArray<Text>;
+  readonly wroteSince: boolean;
+}
 
 export type NukoOpening =
   | { readonly kind: "private" }
@@ -94,9 +99,11 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
   const opensAt =
     opening.kind === "item" ? items.findIndex((item) => item.id === opening.itemId) : -1;
   const decided = new Map<TurnItemId, NukoShows>();
+  let mayQuote = true;
   const decide = (text: Text | undefined, shows: NukoShows) => {
-    if (text !== undefined && text.nukoShows === undefined && !decided.has(text.id))
-      decided.set(text.id, shows);
+    if (text === undefined || text.nukoShows !== undefined || decided.has(text.id)) return;
+    if (turn.end === "running" && !isFinished(text)) return;
+    decided.set(text.id, shows === "answer" && !(mayQuote && isFinished(text)) ? "also" : shows);
   };
 
   let open = opening.kind !== "private" && opening.kind !== "item";
@@ -108,21 +115,38 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
   let overtaken: Text | undefined;
   let final: Text | undefined;
   let last: Text | undefined;
+  let half: Text | undefined;
+  let savedBeforeHalf: Text | undefined;
   let lastAnswer: Text | undefined;
-  let latest:
-    | { readonly text: Text; readonly fuller: ReadonlyArray<Text>; readonly wroteSince: boolean }
-    | undefined;
+  let latest: Followed | undefined;
+  let beforeHalf: Followed | undefined;
   let noted = false;
   let wrote = false;
   const above: Text[] = [];
   const sent = new Set<string>();
 
   const show = (text: Text | undefined, value: NukoShows = "answer") => {
-    const of = text !== undefined && latest?.text === text ? latest : undefined;
+    const of = [latest, beforeHalf].find((followed) => followed?.text === text);
     for (const answer of of?.fuller ?? []) decide(answer, "answer");
-    decide(text, of !== undefined && of.fuller.length > 0 && !of.wroteSince ? "also" : value);
+    decide(text, of?.fuller.some(isFinished) === true && !of.wroteSince ? "also" : value);
   };
   const answerSoFar = () => final ?? settled;
+  const follows = (item: Text) => {
+    const before = noted ? latest : undefined;
+    latest = {
+      text: item,
+      fuller:
+        !onlyFinalAnswer &&
+        asker !== "nobody" &&
+        before !== undefined &&
+        before.text.text.length > item.text.length
+          ? [...before.fuller, before.text]
+          : [],
+      wroteSince: wrote,
+    };
+    noted = wrote = false;
+    last = item;
+  };
   const showSettled = () => {
     if (asker === "bot" && (!open || onlyFinalAnswer)) {
       if (open) show(final === settled ? overtaken : (final ?? overtaken));
@@ -141,10 +165,11 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
     if (index === opensAt) {
       for (const text of above) decide(text, "kept");
       open = true;
-      last = lastAnswer = latest = undefined;
+      last = lastAnswer = latest = half = undefined;
       noted = false;
     }
     if (input) {
+      if (onlyFinalAnswer) half = undefined;
       if (fromOwner) {
         if (onlyFinalAnswer) last = lastAnswer = answerSoFar();
         if (asker !== "owner") {
@@ -162,7 +187,7 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
         }
       }
       if (fromOwner || !open) final = undefined;
-      settled = newest = thenSaved = overtaken = undefined;
+      settled = newest = thenSaved = overtaken = savedBeforeHalf = undefined;
       wrote = true;
       continue;
     }
@@ -171,19 +196,30 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
       else if (isWork(item)) {
         const message = sentBy(item);
         if (message !== undefined) sent.add(message);
-        settled = overtaken = undefined;
         if (nukoIsBookkeeping(item)) {
           noted = true;
           thenSaved = newest;
-        } else latest = newest = thenSaved = undefined;
-        if (sent.size > 0 && last?.phase === "commentary") last = lastAnswer;
+          if (half !== undefined) savedBeforeHalf = settled ?? overtaken ?? savedBeforeHalf;
+        } else {
+          latest = newest = thenSaved = savedBeforeHalf = undefined;
+          if (onlyFinalAnswer) half = undefined;
+        }
+        settled = overtaken = undefined;
+        if (sent.size > 0 && last?.phase === "commentary") {
+          if (half === last) half = undefined;
+          last = lastAnswer;
+        }
       }
       continue;
     }
+    const saved = asker === "bot" ? undefined : thenSaved;
     newest = thenSaved = undefined;
     if (isBotTextWithoutContent(item.text)) continue;
     if (!isFinished(item)) {
-      if (final === undefined) last = item;
+      if (latest !== undefined && isFinished(latest.text)) beforeHalf = latest;
+      if (final === undefined) follows(item);
+      half = item;
+      savedBeforeHalf = saved ?? savedBeforeHalf;
       overtaken = settled ?? overtaken;
       if (asker === "bot" || !onlyFinalAnswer) settled = undefined;
       continue;
@@ -192,24 +228,11 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
     if (opensAt !== -1 && index < opensAt) above.push(item);
     const mayClose = item.phase === undefined || item.phase === "final_answer";
     settled = mayClose ? item : undefined;
-    overtaken = undefined;
+    half = overtaken = savedBeforeHalf = undefined;
     newest = item;
     if (final !== undefined && item.phase !== "final_answer") continue;
     if (item.phase === "final_answer") final = item;
-    const before = noted ? latest : undefined;
-    latest = {
-      text: item,
-      fuller:
-        !onlyFinalAnswer &&
-        asker !== "nobody" &&
-        before !== undefined &&
-        before.text.text.length > item.text.length
-          ? [...before.fuller, before.text]
-          : [],
-      wroteSince: wrote,
-    };
-    noted = wrote = false;
-    last = item;
+    follows(item);
   }
 
   if (turn.end === "running") return decided;
@@ -219,15 +242,15 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
     if (asker === "bot") decide(finished, "bot");
     return decided;
   }
-  if (answer !== undefined && !isFinished(answer)) {
-    const stoppedByOwner = items.some(
+  if (half !== undefined && asker !== "bot") {
+    mayQuote = !items.some(
       (item) =>
         item.type === "run_interrupt_request" &&
         item.status !== "cancelled" &&
         nukoIsOwnersOwnStop(item),
     );
-    decide(overtaken, stoppedByOwner ? "also" : "answer");
-    decide(answer, "also");
+    show(answerSoFar() ?? overtaken ?? savedBeforeHalf);
+    if (!onlyFinalAnswer || half.phase !== "commentary") show(half, "also");
     return decided;
   }
   const quoted =
