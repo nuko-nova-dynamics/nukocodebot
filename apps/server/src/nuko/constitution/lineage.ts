@@ -117,7 +117,7 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
 const REPORTS_NOT_MERGED = String.raw`\bnot\s+merged\b|\bmerge\s+only\b`;
-const NO_LIMIT_ON_A_YES = String.raw`\bnot\s+merged\b(?!\s+(?:until|till|before|unless))|\b(?:squash|rebase)[\s-]+merge\s+only\b(?=\s*(?:[.!\n]|$))`;
+const NO_LIMIT_ON_A_YES = String.raw`\bnot\s+merged\b(?!\s+(?:until|till|before|unless))|\b(?:squash|rebase)[\s-]+merge\s+only\b(?=(?:\s*,?\s*please)?\s*(?:[.!\n]|$))`;
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(

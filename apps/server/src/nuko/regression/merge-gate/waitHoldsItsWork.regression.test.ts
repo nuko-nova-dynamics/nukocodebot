@@ -321,8 +321,10 @@ it.effect("#413 an answer that also holds this pull request holds it without an 
       ["Merge it, but merge only after the client signs off.", "withheld"],
       ["It is not merged until I say so. Merge it on Friday.", "withheld"],
       ["Merge it. Use squash merge only.", "owner_task"],
+      ["Merge it. Use squash merge only, please.", "owner_task"],
       ["Yes, merge it. Squash merge only after the client signs off.", "withheld"],
       ["Yes, merge it. Squash merge only, once the client signs off.", "withheld"],
+      ["Yes, merge it. Squash merge only, please, once the client signs off.", "withheld"],
     ] as const;
     const results = yield* Effect.forEach(cases, ([said]) => checkAfter([[said, allows]]));
     assert.deepStrictEqual<ReadonlyArray<string | undefined>>(
