@@ -302,6 +302,8 @@ export function peerScanEntriesOfItems(
   items: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "item">>,
 ): NukoPeerScanEntry[] {
   const entries: NukoPeerScanEntry[] = [];
+  const messageIds = new Set<string>();
+  for (const { item } of items) if (item.type === "user_message") messageIds.add(item.messageId);
   for (const { item } of items) {
     if (turnItemIsWithdrawnReply(item)) continue;
     if (item.type === "user_message") {
@@ -332,7 +334,8 @@ export function peerScanEntriesOfItems(
     } else if (
       item.type === "user_input_request" &&
       item.questionAnswer !== undefined &&
-      item.responseMode !== "message"
+      item.responseMode !== "message" &&
+      !messageIds.has(`async-answer:${item.questionAnswer.requestId}`)
     ) {
       const id = `async-answer:${item.questionAnswer.requestId}`;
       const createdAt = DateTime.formatIso(item.completedAt ?? item.updatedAt);
