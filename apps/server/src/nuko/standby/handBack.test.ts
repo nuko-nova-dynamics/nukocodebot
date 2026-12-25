@@ -1,12 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  TextGenerationError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
@@ -16,7 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";

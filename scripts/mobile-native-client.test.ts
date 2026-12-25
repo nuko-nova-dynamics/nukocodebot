@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { developmentClientMetroUrl, iosDevelopmentProject } from "./lib/nuko/mobileNativeClient.ts"; // nuko: check the development variant contract.
 
 import { NativeClientError, nativeBuildMode, resolveArtifact } from "./mobile-native-client.ts";

@@ -1,12 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import {
-  AuthOrchestrationOperateScope,
-  nukoIsBot,
-  nukoNotifyLevel,
-  type NukoOpenWorkItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { nukoNotifyLevel } from "@t3tools/contracts/nuko/notifications";
+import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform } from "react-native";

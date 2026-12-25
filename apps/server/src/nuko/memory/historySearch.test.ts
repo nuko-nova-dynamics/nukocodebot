@@ -1,11 +1,9 @@
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  GuestMessageId,
-  ThreadId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2DelegatedFrom,
-} from "@t3tools/contracts";
+import { EnvironmentId, GuestMessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DelegatedFrom,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";

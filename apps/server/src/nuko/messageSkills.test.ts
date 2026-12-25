@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { nukoAppendText, nukoInertSkills } from "@t3tools/shared/nuko/typedSkills";
 import { describe, expect, it } from "vite-plus/test";

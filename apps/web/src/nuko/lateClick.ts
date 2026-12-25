@@ -3,7 +3,6 @@ const LATE_MS = 5_000;
 const LIMIT_MS = 60_000;
 const WAKE_MS = 500;
 const CHECK_MS = 250;
-const KEY_CLICK_MS = 50;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 export const answersRequest = (request: string) => ({ "data-nuko-request": request });
@@ -49,7 +48,7 @@ export function stopLateClicks(page: Document): () => void {
   let answer: Answer | null = null;
   let stopped: { readonly request: string; readonly at: number } | null = null;
   let checking: number | undefined;
-  let key: { readonly code: string; readonly held: boolean; upAt: number | null } | null = null;
+  let key: { readonly code: string; readonly held: boolean; made: number } | null = null;
 
   const forget = () => {
     view.clearInterval(checking);
@@ -76,9 +75,8 @@ export function stopLateClicks(page: Document): () => void {
       ? made - answer.at < LIMIT_MS || hasLeft(answer.request)
       : made - answer.goneAt < LATE_MS);
 
-  const check = (event: Event, card: Element, press: Press): boolean => {
+  const check = (event: Event, card: Element, press: Press, made = madeAt(event)): boolean => {
     const request = card.getAttribute("data-nuko-request")!;
-    const made = madeAt(event);
     const held = press.kind === "key" && press.held;
     const again = stopped?.request === request;
     const resting = stopped !== null && made - stopped.at < WAKE_MS;
@@ -105,11 +103,16 @@ export function stopLateClicks(page: Document): () => void {
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (MODIFIERS.has(event.key)) return;
-    key = { code: event.code, held: event.repeat, upAt: null };
+    key = { code: event.code, held: event.repeat, made: madeAt(event) };
     if (answer?.press.kind === "key" && answer.press.code !== event.code) forget();
   };
   const onKeyUp = (event: KeyboardEvent) => {
-    if (key?.code === event.code) key.upAt = clock.now();
+    const released = key;
+    if (released?.code !== event.code) return;
+    released.made = madeAt(event);
+    view.setTimeout(() => {
+      if (key === released) key = null;
+    });
   };
   const onClick = (event: MouseEvent) => {
     if (!(event.target instanceof Element)) return;
@@ -120,8 +123,8 @@ export function stopLateClicks(page: Document): () => void {
       check(event, card, { kind: "pointer", x: event.clientX, y: event.clientY });
       return;
     }
-    if (key === null || (key.upAt !== null && madeAt(event) - key.upAt > KEY_CLICK_MS)) return;
-    check(event, card, { kind: "key", code: key.code, held: key.held });
+    if (key === null) return;
+    check(event, card, { kind: "key", code: key.code, held: key.held }, key.made);
   };
   guards.set(page, check);
   page.addEventListener("pointermove", onMove, { capture: true, passive: true });

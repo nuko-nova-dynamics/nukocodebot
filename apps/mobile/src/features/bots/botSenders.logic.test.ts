@@ -1,4 +1,5 @@
-import { EnvironmentId, MessageId, nukoSenderBot, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoSenderBot } from "@t3tools/contracts/bots";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";

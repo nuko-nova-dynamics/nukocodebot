@@ -1,6 +1,6 @@
 import * as NodeOS from "node:os";
 
-import { type RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import { type RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";

@@ -6,16 +6,18 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
-  nukoIsBot,
-  pendingGuestMessageCount,
-  type ProviderUserInputAnswers,
   type RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
   type RunId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -509,10 +511,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { scope, threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "settle") {
+      const byOwnAgent = caller?.id === projection.thread.id;
+      if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         // nuko: CAS-guarded automated settles (expectedLatestRunId / snapshotAt) verify remote-only
         // safety guards fail-closed and dispatch strict `thread.auto-settle` under the thread lock.
-        if (input.expectedLatestRunId !== undefined || input.snapshotAt !== undefined) {
+        if (
+          input.action === "settle" &&
+          (input.expectedLatestRunId !== undefined || input.snapshotAt !== undefined)
+        ) {
           const nowMs = yield* Clock.currentTimeMillis;
           const target = projection.thread;
           const snoozed =
@@ -562,8 +568,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             snapshotAt = parsedSnapshotAt.value;
           }
           return yield* threads
-            .settleThread({
+            .closeThread({
               ...common,
+              action: "settle",
               byOwnAgent: false,
               snapshotAt,
               strictAutoSettle: true,
@@ -576,6 +583,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         // nuko: also defer explicit Bot settles of its own still-finishing worker, local or linked,
         // instead of failing with "is still running" and losing the settle.
         const byOwnerBot =
+          input.action === "settle" &&
           !nukoIsBot(projection.thread) &&
           ((caller !== undefined &&
             nukoIsBot(caller) &&
@@ -584,9 +592,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               projection.thread.linkOrigin?.nukoBotThreadId ===
                 scope.client.senderThread.threadId));
         return yield* threads
-          .settleThread({
+          .closeThread({
             ...common,
-            byOwnAgent: caller?.id === projection.thread.id || byOwnerBot,
+            action: input.action,
+            byOwnAgent: byOwnAgent || byOwnerBot,
           })
           .pipe(Effect.mapError(dispatchFailure));
       }

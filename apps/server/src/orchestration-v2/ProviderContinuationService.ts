@@ -1,12 +1,14 @@
 import {
   CommandId,
   type MessageId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
   type RunId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

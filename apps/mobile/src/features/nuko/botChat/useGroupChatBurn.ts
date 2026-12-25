@@ -1,5 +1,5 @@
 import type { NukoPeerConversation } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMemo, useSyncExternalStore } from "react";
 
 import type { BotIdentity } from "../../bots/useBotSenders";

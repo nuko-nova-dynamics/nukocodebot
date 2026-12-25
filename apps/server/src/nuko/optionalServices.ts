@@ -3,12 +3,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  type ExecutionEnvironmentDescriptor,
   NUKO_OPTIONAL_SERVICES_WS_METHODS,
   type NukoOptionalServices,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/optionalServices";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 

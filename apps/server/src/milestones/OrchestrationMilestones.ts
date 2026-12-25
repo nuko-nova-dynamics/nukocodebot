@@ -1,16 +1,20 @@
 import {
   type GuestMessageId,
   type GuestShareId,
+  MessageId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type MilestoneActor,
   type MilestoneEvent,
-  MilestoneId,
   type MilestoneInputKind,
-  MessageId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2RuntimeRequest,
-  type ThreadId,
-} from "@t3tools/contracts";
+  MilestoneId,
+} from "@t3tools/contracts/milestones";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RuntimeRequest,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

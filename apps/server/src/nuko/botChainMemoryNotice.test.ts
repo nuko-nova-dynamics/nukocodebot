@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import type * as BotService from "../bots/BotService.ts";

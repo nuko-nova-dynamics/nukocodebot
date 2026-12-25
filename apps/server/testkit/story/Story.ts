@@ -13,6 +13,7 @@ export const Story = {
   when: Step.when,
   perform: Step.perform, // nuko:
   drive: Step.drive, // nuko:
+  whenBeforeEffects: Step.whenBeforeEffects,
   rejected: Step.rejected,
   call: Step.call,
   tag: Step.tag,

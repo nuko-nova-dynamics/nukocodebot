@@ -2,12 +2,12 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   NukoRsiError,
   type RsiRecipeStatus,
   type RsiRecipeSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";

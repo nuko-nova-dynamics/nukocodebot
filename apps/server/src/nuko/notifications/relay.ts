@@ -1,17 +1,16 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import {
   nukoApprovalIsForPerson,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessageUrgent,
-  nukoIsBot,
-  type NukoBotCandidate,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
-  type OrchestrationV2ThreadShell,
   nukoNotifyDecision,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

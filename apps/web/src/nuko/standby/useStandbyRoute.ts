@@ -7,8 +7,10 @@ import {
   standbyIdentityKey,
   standbyRoute,
 } from "@t3tools/client-runtime/nuko/standby-chat";
-import type { ScopedThreadRef, StandbyBotRef, StandbyChatCopy } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StandbyBotRef, StandbyChatCopy } from "@t3tools/contracts/nuko/standbyChat";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { useEnvironments } from "~/state/environments";

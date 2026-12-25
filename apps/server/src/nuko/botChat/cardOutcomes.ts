@@ -1,8 +1,8 @@
-import type { NukoBotQuestionAnswer } from "@t3tools/contracts";
+import type { NukoBotQuestionAnswer } from "@t3tools/contracts/nuko/botChat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { Fragment } from "effect/sql/Statement";
+import type * as Statement from "effect/sql/Statement";
 
 import { withoutHeldCards } from "./heldCards.ts";
 import type { QuestionRow } from "./store.ts";
@@ -54,7 +54,7 @@ const outcomeOf = (card: SettledCard): CardOutcome => {
 
 const settledCards = Effect.fn("CardOutcomes.settled")(function* (
   sql: SqlClient.SqlClient,
-  which: Fragment,
+  which: Statement.Fragment,
 ) {
   const cards = yield* sql<SettledCard>`
     SELECT question_id, bot_thread_id, created_at, question, options_json, status, answer_json, answered_at,

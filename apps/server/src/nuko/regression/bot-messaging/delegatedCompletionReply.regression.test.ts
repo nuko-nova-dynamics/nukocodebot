@@ -1,13 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import {
-  botChatRunIds,
-  MessageId,
-  type NukoBotChainUpdate,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2ThreadProjection,
-  ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";

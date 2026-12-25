@@ -1,5 +1,6 @@
 /** Shared fixtures for preAction.test.ts and its moved regression tests. */
-import { RunId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 export const cmdItem = (id: string, input: string): OrchestrationV2TurnItem =>

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { isBotChatMessage, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotChatMessage } from "@t3tools/contracts/bots";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

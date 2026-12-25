@@ -4,12 +4,10 @@ import * as NodeOS from "node:os";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp fixture path.
 import * as NodePath from "node:path";
 
-import {
-  NukoRsiError,
-  ProviderInstanceId,
-  ThreadId,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

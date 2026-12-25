@@ -1,13 +1,10 @@
-import {
-  CommandId,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  ProjectId,
-  ProviderInstanceId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -44,7 +41,7 @@ import {
   StoryFailure,
 } from "./Report.ts";
 import { emit, steerTaken, type Step, type Steps, turnStarts } from "./Step.ts"; // nuko:
-import { ProviderEvents } from "./ProviderEvents.ts";
+import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
@@ -221,14 +218,21 @@ const run = Effect.fn("Story.run")(function* (
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     return Option.isSome(next) && DateTime.toEpochMillis(next.value) <= now;
   });
-  const quiet = Effect.gen(function* () {
+  const unchanged = Effect.gen(function* () {
     const before = yield* eventSink.latestSequence().pipe(Effect.orDie);
     for (let turn = 0; turn < QUIET_TURNS; turn += 1) {
       yield* Effect.yieldNow;
       if (!quiescence.isIdle()) return false;
     }
-    const after = yield* eventSink.latestSequence().pipe(Effect.orDie);
-    return before === after && !(yield* claimable);
+    return before === (yield* eventSink.latestSequence().pipe(Effect.orDie));
+  });
+  const quiet = Effect.gen(function* () {
+    return (yield* unchanged) && !(yield* claimable);
+  });
+  /** Waits for running work only; due outbox effects stay unclaimed. */
+  const idle = Effect.gen(function* () {
+    do yield* quiescence.awaitIdle;
+    while (!(yield* unchanged));
   });
   // nuko: a reaction can wait for an outbox effect that no worker has yet. The server has several
   // workers, so a driven story starts one more; when none is due it fails and names the wait.
@@ -279,6 +283,24 @@ const run = Effect.fn("Story.run")(function* (
     step: Step,
     index: number,
   ) => Effect.Effect<void, StepFailed, Scope.Scope> = (step, index) => execute(step, index);
+
+  const emitEvent = Effect.fn("Story.emitEvent")(function* (event: ProviderEventBuilder) {
+    const threadId = resolve(event.threadId);
+    touched.add(threadId);
+    const turn = turns.get(threadId);
+    if (turn === undefined) {
+      return yield* new StepFailed({ message: `no turn has started on ${threadId}` });
+    }
+    const built = yield* event.build(turn, {
+      orchestrator,
+      nextMessageId: commandContext.nextMessageId,
+    });
+    const afterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
+    yield* Queue.offerAll(turn.session, built.events);
+    if (built.end === "eof") yield* Queue.end(turn.session);
+    else if (built.end !== undefined) yield* Queue.fail(turn.session, built.end);
+    if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);
+  });
 
   const execute = Effect.fn("Story.execute")(function* (step: Step, index: number) {
     if (unasserted !== undefined && step._tag !== "Rejected") {
@@ -340,6 +362,10 @@ const run = Effect.fn("Story.run")(function* (
             break;
           }
         }
+        if (step.beforeEffects !== undefined) {
+          yield* emitEvent(step.beforeEffects);
+          yield* idle;
+        }
         return yield* settle;
       }
       case "Rejected": {
@@ -377,21 +403,7 @@ const run = Effect.fn("Story.run")(function* (
         return yield* settle;
       }
       case "Emit": {
-        const threadId = resolve(step.event.threadId);
-        touched.add(threadId);
-        const turn = turns.get(threadId);
-        if (turn === undefined) {
-          return yield* new StepFailed({ message: `no turn has started on ${threadId}` });
-        }
-        const built = yield* step.event.build(turn, {
-          orchestrator,
-          nextMessageId: commandContext.nextMessageId,
-        });
-        const afterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
-        yield* Queue.offerAll(turn.session, built.events);
-        if (built.end === "eof") yield* Queue.end(turn.session);
-        else if (built.end !== undefined) yield* Queue.fail(turn.session, built.end);
-        if (built.ingested !== undefined) yield* awaitRecorded(afterSequence, built.ingested);
+        yield* emitEvent(step.event);
         return yield* settle;
       }
       case "Projection": {

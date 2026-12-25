@@ -1,4 +1,4 @@
-import { CommandId, type ThreadId, TurnItemId } from "@t3tools/contracts";
+import { CommandId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";

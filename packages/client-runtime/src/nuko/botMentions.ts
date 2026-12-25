@@ -1,14 +1,11 @@
+import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  MessageId,
-  nukoIsBot,
   type OrchestrationMessageContext,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ThreadId,
   ThreadContextRecord,
   EnvironmentContextRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Schema from "effect/Schema";
