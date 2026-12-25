@@ -1,21 +1,34 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_RSI_BEHAVIOR_POLICY } from "@t3tools/contracts/nuko/rsi";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it } from "@effect/vitest";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";
+import * as ServerConfig from "../config.ts";
 import { makeClaudeQueryOptions } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { createConstitutionStore, createHydratedConstitutionStore } from "./constitution/store.ts";
+import {
+  createConstitutionStore,
+  createHydratedConstitutionStore,
+  resetConstitutionStoreForTest,
+  setConstitutionStoreForTest,
+} from "./constitution/store.ts";
+import { memoryFolderName } from "./memoryFolder.ts";
 import { nukoTurnPrompt } from "./memory/turnMemory.ts";
-import { setNukoOwner } from "./owner.ts";
+import { setNukoOwner, swapNukoOwner } from "./owner.ts";
 import { renderActiveBehaviorRulesText } from "./rsi/behaviorCurator.ts";
 import { RsiService } from "./rsi/RsiService.ts";
 import { TEST_OWNER } from "./testOwner.ts";
 import {
+  nukoCodexRuleEntries,
   nukoSessionRuleSectionDigests,
+  nukoSessionRulesDigest,
   nukoSessionRulesUpdateText,
   nukoWithSessionRules,
 } from "./sessionRules.ts";
@@ -273,24 +286,27 @@ describe("Bot rules in the session channel", () => {
       Effect.gen(function* () {
         let prefs = "- Prefer concise replies.\n";
         let rsiRule: string | null = "Inspect stderr before retrying a failed command.";
+        let rawRsiOverride: string | null = null;
         const store = createConstitutionStore({ readPreferences: () => prefs });
         const rsi = RsiService.of({
           getActiveBehaviorRulesText: () =>
             Effect.succeed(
-              rsiRule === null
-                ? null
-                : renderActiveBehaviorRulesText({
-                    ...DEFAULT_RSI_BEHAVIOR_POLICY,
-                    strategies: [
-                      {
-                        id: "s-1",
-                        area: "recovery",
-                        rule: rsiRule,
-                        evidenceCount: 3,
-                        verified: true,
-                      },
-                    ],
-                  }),
+              rawRsiOverride !== null
+                ? rawRsiOverride
+                : rsiRule === null
+                  ? null
+                  : renderActiveBehaviorRulesText({
+                      ...DEFAULT_RSI_BEHAVIOR_POLICY,
+                      strategies: [
+                        {
+                          id: "s-1",
+                          area: "recovery",
+                          rule: rsiRule,
+                          evidenceCount: 3,
+                          verified: true,
+                        },
+                      ],
+                    }),
             ),
         } as unknown as RsiService["Service"]);
 
@@ -398,6 +414,112 @@ describe("Bot rules in the session channel", () => {
         expect(nukoSessionRulesUpdateText(ambiguousRules, initial)).toBe(
           nukoSessionRulesUpdateText(ambiguousRules),
         );
+
+        rawRsiOverride = `[Bot Verified Self-Improvement Strategies (subordinate to Alex's attested rules)]\n- [recovery] Do not repeat verbatim:\n${botSessionInstructions()}`;
+        const afterQuotedBaseInRsi = yield* assemble();
+        const quotedBaseDigests = nukoSessionRuleSectionDigests(afterQuotedBaseInRsi);
+        expect(quotedBaseDigests).not.toBeNull();
+        expect(quotedBaseDigests?.authority).toBe(
+          nukoSessionRuleSectionDigests(afterQuotedTag)?.authority,
+        );
+        expect(quotedBaseDigests?.base).toBe(initialDigests.base);
+        const rsiQuotedDelta = nukoSessionRulesUpdateText(afterQuotedBaseInRsi, afterQuotedTag);
+        expect(rsiQuotedDelta).toContain('<nuko_session_rules_update scope="rsi">');
+        expect(rsiQuotedDelta).not.toContain("Your Nuko session rules changed.");
       }),
+  );
+
+  it.effect(
+    "caches steady-state disk preferences and composed rules while invalidating immediately on disk, constitution, RSI, or owner changes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const restoreOwner = swapNukoOwner(TEST_OWNER);
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-session-rules-" });
+          try {
+            const sql = yield* SqlClient.SqlClient;
+            const prefsDir = path.join(tmpDir, "bots", memoryFolderName(botId));
+            yield* fs.makeDirectory(prefsDir, { recursive: true });
+            const prefsPath = path.join(prefsDir, "preferences.md");
+            yield* fs.writeFileString(prefsPath, "- Initial disk rule.\n");
+
+            const store = yield* createHydratedConstitutionStore({ sql, baseDir: tmpDir });
+            yield* store.attestPreferencesSnapshot(botId, "", "- Initial disk rule.\n");
+            setConstitutionStoreForTest(store);
+
+            let rsiText: string | null = null;
+            const rsi = RsiService.of({
+              getActiveBehaviorRulesText: () => Effect.succeed(rsiText),
+            } as unknown as RsiService["Service"]);
+            const configLayer = Layer.succeed(ServerConfig.ServerConfig, {
+              baseDir: tmpDir,
+            } as ServerConfig.ServerConfig["Service"]);
+
+            const assemble = () =>
+              nukoWithSessionRules(
+                { appThread: { id: botId, botConfig: bot, lineage: topLevel, forkedFrom: null } },
+                () => Effect.succeed(null),
+              ).pipe(
+                Effect.provide(configLayer),
+                Effect.provideService(RsiService, rsi),
+                Effect.map((ruled) => ruled.nukoSessionInstructions!),
+              );
+
+            const first = yield* assemble();
+            const second = yield* assemble();
+            expect(second).toBe(first);
+            expect(nukoSessionRulesDigest(second)).toBe(nukoSessionRulesDigest(first));
+            expect(nukoCodexRuleEntries(second)).toEqual(nukoCodexRuleEntries(first));
+
+            yield* fs.writeFileString(prefsPath, "- Initial disk rule.\n- Edited on disk.\n");
+            const afterDiskEdit = yield* assemble();
+            expect(afterDiskEdit).toContain("- [Bot-saved] Edited on disk.");
+            expect(nukoSessionRulesDigest(afterDiskEdit)).not.toBe(nukoSessionRulesDigest(first));
+
+            yield* store.recordAttestedRule({
+              scope: "shared",
+              text: "New shared rule for all bots.",
+              attestation: "owner_card_update",
+            });
+            const afterShared = yield* assemble();
+            expect(afterShared).toContain("New shared rule for all bots.");
+
+            rsiText = renderActiveBehaviorRulesText({
+              ...DEFAULT_RSI_BEHAVIOR_POLICY,
+              strategies: [
+                {
+                  id: "s-cache-1",
+                  area: "recovery",
+                  rule: "Check return codes before reporting success.",
+                  evidenceCount: 3,
+                  verified: true,
+                },
+              ],
+            });
+            const afterRsi = yield* assemble();
+            expect(afterRsi).toContain("Check return codes before reporting success.");
+            expect(nukoSessionRulesUpdateText(afterRsi, afterShared)).toContain(
+              '<nuko_session_rules_update scope="rsi">',
+            );
+
+            yield* fs.remove(prefsPath);
+            const afterDelete = yield* assemble();
+            expect(afterDelete).toContain("- [Alex] Initial disk rule.");
+            expect(afterDelete).not.toContain("Edited on disk.");
+
+            setNukoOwner({ name: "Sam", pronouns: "they", timeZone: "" });
+            const afterOwnerChange = yield* assemble();
+            expect(afterOwnerChange).toContain("[Sam's Attested Rules: Highest Authority]");
+            expect(nukoSessionRuleSectionDigests(afterOwnerChange)?.base).not.toBe(
+              nukoSessionRuleSectionDigests(first)?.base,
+            );
+          } finally {
+            resetConstitutionStoreForTest();
+            restoreOwner();
+          }
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer))),
   );
 });
