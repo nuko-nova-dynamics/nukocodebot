@@ -1,14 +1,16 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 
 import * as ProcessRunner from "../processRunner.ts";
 
 const AGENT_SLICE = "app-t3code-agents.slice";
 const CHECK_INTERVAL = "2 seconds";
+const LAUNCH_GRACE_MS = 10_000;
 const COOLDOWN_MS = 15_000;
 const MEMORY_SHARE = 0.1;
 const SAMPLE_MAX_AGE_MS = 30_000;
@@ -119,6 +121,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
   ownedSlice: string,
 ) {
   if (systemd === undefined) return idle;
+  const clock = yield* Clock.Clock;
   const runner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -172,12 +175,13 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       /^ControlGroup=(.+)$/m.exec(
         yield* run(systemctl, ["--user", "show", AGENT_SLICE, "--property=ControlGroup"]),
       )?.[1] || undefined;
-    if (sliceControlGroup === undefined) return;
+    if (sliceControlGroup === undefined) return new Set<string>();
     const now = yield* Clock.currentTimeMillis;
     const listed = [
       ...(yield* scopesIn(sliceControlGroup)),
       ...(yield* scopesIn(path.join(sliceControlGroup, ownedSlice))),
     ];
+    const observed = new Set(listed.map((scope) => scope.unit));
     const scopes = yield* Effect.forEach(listed, (scope) =>
       Effect.gen(function* () {
         const pressure = yield* read(scope.path, "memory.pressure");
@@ -200,11 +204,11 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     );
     for (const unit of overSince.keys()) if (!stalling.has(unit)) overSince.delete(unit);
     for (const unit of stalling.keys()) if (!overSince.has(unit)) overSince.set(unit, now);
-    if (now < quietUntil) return;
+    if (now < quietUntil) return observed;
     const worst = [...stalling.values()]
       .filter((scope) => now - overSince.get(scope.unit)! >= watch.durationMs / 2)
       .sort((a, b) => b.stall - a.stall || b.memoryBytes - a.memoryBytes)[0];
-    if (worst === undefined) return;
+    if (worst === undefined) return observed;
     remember(killed, worst.unit, worst);
     const signaled =
       (yield* fileSystem
@@ -225,7 +229,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
         ));
     if (!signaled) {
       killed.delete(worst.unit);
-      return;
+      return observed;
     }
     quietUntil = now + COOLDOWN_MS;
     overSince.clear();
@@ -235,15 +239,61 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       memoryBytes: worst.memoryBytes,
       limit: watch.limit,
     });
+    return observed;
   });
-  yield* check.pipe(
-    Effect.repeat(Schedule.spaced(CHECK_INTERVAL)),
-    Effect.forkIn(yield* Effect.scope),
-  );
+  let active = false;
+  const pendingUnits = new Map<string, number>();
+  let wake = Deferred.makeUnsafe<void>();
+  const signal = () => {
+    const current = wake;
+    wake = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(current, Exit.void);
+  };
+  yield* Effect.gen(function* () {
+    while (true) {
+      if (!active) {
+        overSince.clear();
+        const next = wake;
+        if (!active) {
+          yield* Deferred.await(next);
+        }
+        continue;
+      }
+      const before = wake;
+      const observed = yield* check;
+      if (!active) continue;
+      for (const unit of observed) pendingUnits.delete(unit);
+      if (wake !== before) continue;
+      const now = yield* Clock.currentTimeMillis;
+      for (const [unit, deadline] of pendingUnits) {
+        if (now >= deadline) pendingUnits.delete(unit);
+      }
+      if (observed.size === 0 && pendingUnits.size === 0) {
+        active = false;
+        continue;
+      }
+      yield* Deferred.await(before).pipe(Effect.timeoutOption(CHECK_INTERVAL));
+    }
+  }).pipe(Effect.forkIn(yield* Effect.scope));
 
   return {
-    launched: (threadId, unit) => remember(unitByThread, threadId, unit),
-    cleared: (threadId) => unitByThread.delete(threadId),
+    launched: (threadId, unit) => {
+      const previous = unitByThread.get(threadId);
+      if (previous !== undefined) pendingUnits.delete(previous);
+      remember(unitByThread, threadId, unit);
+      remember(pendingUnits, unit, clock.currentTimeMillisUnsafe() + LAUNCH_GRACE_MS);
+      active = true;
+      signal();
+    },
+    cleared: (threadId) => {
+      const previous = unitByThread.get(threadId);
+      if (previous !== undefined) pendingUnits.delete(previous);
+      if (unitByThread.delete(threadId) && unitByThread.size === 0 && active) {
+        active = false;
+        pendingUnits.clear();
+        signal();
+      }
+    },
     reason: Effect.fn("agentStallWatch.reason")(function* (threadId, oomKilled) {
       const unit = unitByThread.get(threadId);
       const stalled = unit === undefined ? undefined : killed.get(unit);
