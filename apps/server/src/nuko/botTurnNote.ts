@@ -53,7 +53,7 @@ import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import { holdsSecretValue, quotesHoldSecretValue } from "./memory/secrets.ts";
 import { renderOwnerText } from "./owner.ts";
 
-export { nukoCopyBotTurn } from "./copyBotTurn.ts";
+export { nukoCopyBotTurn, nukoOwnTurnOf } from "./copyBotTurn.ts";
 
 type BotTurnThreads = Pick<
   ThreadManagement.ThreadManagementServiceShape,

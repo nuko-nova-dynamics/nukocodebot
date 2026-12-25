@@ -1,7 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
 
 import { type Step, steerTaken } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { NUKO_AGENT_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
 import {
   answers,
@@ -17,6 +20,7 @@ import {
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");
 const QUESTION = "Which hall is free?";
+const ANSWERED_AT = "2026-01-01T00:00:00.000Z";
 
 type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
@@ -164,6 +168,46 @@ describe("a turn with the owner's message that another Bot stops", () => {
         Story.turnStarts(bot, /Which hall is free/),
         stopsBot(other, bot, "the turn", "again"),
         turnEnds,
+        answered,
+        assertNotices(0),
+      ),
+    );
+
+    it.effect("2613e49d34 a card answer that had a turn of its own gets one again", () =>
+      story(
+        `its own turn, core ${core}`,
+        { core },
+        Story.perform(
+          "the owner answers a card",
+          Effect.gen(function* () {
+            const { dispatch } = yield* ThreadManagementService.ThreadManagementService;
+            yield* dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("command:card-answer"),
+              messageId: MessageId.make("card-answer"),
+              threadId: bot,
+              text: QUESTION,
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "user",
+              creationSource: "web",
+              freshContext: true,
+              explicitQueue: true,
+              nukoOwnTurnFrom: ANSWERED_AT,
+            });
+          }),
+        ),
+        Story.turnStarts(bot, /Which hall is free/),
+        anotherBotStops,
+        Story.projection(bot, ({ runs }) =>
+          assert.deepEqual(
+            runs.map(({ nukoOwnTurnFrom, freshContext }) => [nukoOwnTurnFrom, freshContext]),
+            [
+              [ANSWERED_AT, true],
+              [ANSWERED_AT, undefined],
+            ],
+          ),
+        ),
         answered,
         assertNotices(0),
       ),

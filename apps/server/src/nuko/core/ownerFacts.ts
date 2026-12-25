@@ -433,7 +433,10 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
             {
               message,
               run: active,
-              place: nukoCameWithTheStart(item) ? ("Opens" as const) : ("Joins" as const),
+              place:
+                nukoCameWithTheStart(item) || message.id === opener?.id
+                  ? ("Opens" as const)
+                  : ("Joins" as const),
               item: item.ordinal,
             },
           ];

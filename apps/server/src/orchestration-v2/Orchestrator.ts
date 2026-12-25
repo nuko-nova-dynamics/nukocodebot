@@ -18,7 +18,7 @@ import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork, nukoForkIsTypedByPerson } from "../nuko/forkAuthority.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko:
-import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoCopyBotTurn, nukoOwnTurnOf } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
 import { nukoMayTellOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
@@ -5367,6 +5367,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? { ...message, nukoAnswerBy: item.nukoAnswerBy }
             : message,
         ), // nuko: alone again, it is answered as it was before it stood with others
+        ...(run.userMessageId === message.id ? nukoOwnTurnOf(run) : {}), // nuko:
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed

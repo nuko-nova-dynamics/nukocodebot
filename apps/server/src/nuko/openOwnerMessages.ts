@@ -27,7 +27,7 @@ import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadMan
 import { isServerPreCompactionFlushMessage } from "./botCompaction.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
-import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { nukoContinues, nukoIsSameTurn, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
 import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
@@ -361,7 +361,7 @@ const anotherAgentStopped = (
 
 const LATEST_RUNS = 100;
 
-const runsSince = Effect.fnUntraced(function* (
+export const nukoRunsOfTurn = Effect.fnUntraced(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
   runId: RunId,
@@ -369,9 +369,22 @@ const runsSince = Effect.fnUntraced(function* (
   const latest = yield* threads.getThreadRecords(threadId, ["runs"], {
     latestRunLimit: LATEST_RUNS,
   });
-  return latest.runs.some(({ id }) => id === runId)
-    ? latest
-    : yield* threads.getThreadRecords(threadId, ["runs"], {});
+  let run = latest.runs.find(({ id }) => id === runId);
+  if (run === undefined) return yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const runs = [...latest.runs];
+  for (let earlierId = nukoContinues(run); earlierId !== undefined;) {
+    let earlier = runs.find(({ id }) => id === earlierId);
+    if (earlier === undefined) {
+      const older = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [earlierId] });
+      earlier = older.runs.find(({ id }) => id === earlierId);
+      if (earlier === undefined) break;
+      runs.unshift(earlier);
+    }
+    if (earlier.ordinal >= run.ordinal || !nukoIsSameTurn(earlier, run)) break;
+    run = earlier;
+    earlierId = nukoContinues(run);
+  }
+  return { ...latest, runs };
 });
 
 export const nukoWasCutShort = ({ status }: Pick<OrchestrationV2Run, "status">) =>
@@ -387,7 +400,7 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
   const bot = yield* threads.getThreadShell(threadId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return [];
   if (!(yield* anotherAgentStopped(threads, threadId, runId))) return [];
-  const { runs } = yield* runsSince(threads, threadId, runId);
+  const { runs } = yield* nukoRunsOfTurn(threads, threadId, runId);
   const run = runs.find(({ id }) => id === runId);
   if (run === undefined || !nukoWasCutShort(run)) return [];
   if (runs.some((later) => nukoContinues(later) === runId)) return [];
@@ -426,7 +439,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
   if (run === undefined) return;
   const wasNeverCut = run.status === "completed" && nukoContinues(run) === undefined;
   if (wasNeverCut) return;
-  const { thread, runs } = yield* runsSince(threads, threadId, runId);
+  const { thread, runs } = yield* nukoRunsOfTurn(threads, threadId, runId);
   if (runs.some((later) => nukoContinues(later) === runId)) return;
   const turnIds = new Set(nukoTurnRunIds(runs, run));
   const resumed = runs.some(
