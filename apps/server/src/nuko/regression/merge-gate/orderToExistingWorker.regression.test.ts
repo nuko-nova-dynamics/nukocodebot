@@ -1201,9 +1201,14 @@ describe("an order handed to a worker the Bot already has", () => {
   );
 
   // Regression for #521
-  it.effect.each([false, true])(
-    "#521 finds a no behind another worker when a second Bot passed the order on (linked: %s)",
-    (isLinked) =>
+  it.effect.each([
+    { isLinked: false, isRefused: true },
+    { isLinked: true, isRefused: true },
+    { isLinked: false, isRefused: false },
+    { isLinked: true, isRefused: false },
+  ])(
+    "#521 finds a no behind another worker when a second Bot passed the order on (%j)",
+    ({ isLinked, isRefused }) =>
       play((world) =>
         Effect.gen(function* () {
           const refusal = "Don't merge the checkout changes before Friday.";
@@ -1213,7 +1218,8 @@ describe("an order handed to a worker the Bot already has", () => {
             isLinked
               ? world.messagesLinked(worker, "Work", atMs, "assignment", job)
               : world.messages(worker, "Work", atMs, false, job);
-          yield* world.says("owner", wharf, "wharf-1", refusal, pm(1));
+          const told = isRefused ? refusal : "The harbor looks nice today.";
+          yield* world.says("owner", wharf, "wharf-1", told, pm(1));
           yield* world.says("owner", quay, "quay-1", checkoutOrder, pm(1, 1));
           yield* world.says("owner", harbor, "turn-1", ORDER, pm(1, 2));
           yield* world.endTurn;
@@ -1235,20 +1241,17 @@ describe("an order handed to a worker the Bot already has", () => {
           });
           yield* starts(third, pm(5) + 1000, { text: "Go on with it." });
           yield* world.endTurn;
-          const read: Reading = (words) => ({
-            means: words === refusal ? "holds" : words === checkoutOrder ? "orders" : "nothing",
-          });
-          const { listedTexts, ...checked } = yield* world.answerAll(
-            menu,
-            read,
-            undefined,
-            isLinked,
-            pm(6),
-          );
-          assert.include(listedTexts, refusal);
-          assert.strictEqual(verdict(checked), "waits: withheld");
-          const last = yield* world.answerAll(third, read, undefined, isLinked, pm(6));
-          assert.isFalse(last.autoMerge);
+          for (const [worker, order] of [
+            [menu, checkoutOrder],
+            [third, ORDER],
+          ] as const) {
+            const read: Reading = (words) => ({
+              means: words === refusal ? "holds" : words === order ? "orders" : "nothing",
+            });
+            const checked = yield* world.answerAll(worker, read, undefined, isLinked, pm(6));
+            assert.strictEqual(checked.listedTexts.includes(refusal), isRefused, worker);
+            assert.strictEqual(verdict(checked), isRefused ? "waits: withheld" : MERGES, worker);
+          }
         }),
       ),
   );
