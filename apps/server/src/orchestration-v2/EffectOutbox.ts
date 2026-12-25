@@ -166,6 +166,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     tellsOwner: Schema.optional(
       Schema.Struct({
         runId: RunId,
+        turnGoesOn: Schema.Boolean,
         work: Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
       }),
     ),

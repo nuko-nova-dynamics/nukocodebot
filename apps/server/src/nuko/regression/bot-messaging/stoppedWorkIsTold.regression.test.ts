@@ -8,8 +8,10 @@ import {
   answers,
   assertStaysPrivate,
   createsBots,
+  ownerJoins,
   ownerStarts,
   routineStarts,
+  savedBeforeTheUpdate,
 } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
@@ -32,6 +34,14 @@ const startsWork = (turn: number, thread: ThreadId = bot): Steps =>
       },
     ]),
   );
+const startsCommand = Story.emit(
+  Provider.turnItem(bot, {
+    id: "export",
+    type: "command_execution",
+    status: "running",
+    input: JOB,
+  }),
+);
 const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
@@ -134,6 +144,65 @@ describe("background work a restart stopped", () => {
       goesOn,
       answers(bot, "Noted."),
       chatSays("T3 Code restarted and stopped:\n- shell: off the record"),
+    ),
+  );
+
+  it.effect("e8d8d3fd00 never names it when the hour off the record ended during the turn", () =>
+    story(
+      "off-the-record-hour-ends",
+      createsBots(bot),
+      ownerStarts(bot, "Off the record: a surprise"),
+      answers(bot, "Understood."),
+      Story.advance("50 minutes"),
+      ownerStarts(bot, "Export the price list"),
+      Story.advance("20 minutes"),
+      restarts,
+      Story.turnStarts(bot, /Continue where you left off/),
+      startsWork(3),
+      answers(bot, "It is running."),
+      restarts,
+      goesOn,
+      answers(bot, "Noted."),
+      chatSays("T3 Code restarted and stopped:\n- shell: off the record"),
+    ),
+  );
+
+  it.effect.each([
+    { when: "before he joined", first: startsCommand, then: [], told: [] },
+    {
+      when: "after he joined",
+      first: [],
+      then: startsCommand,
+      told: [`T3 Code restarted and stopped:\n- shell: ${JOB}`],
+    },
+  ])(
+    "e8d8d3fd00 in a routine he joined, tells of work started $when: $told.length",
+    ({ when, first, then, told }) =>
+      story(
+        `routine-${when.replaceAll(" ", "-")}`,
+        createsBots(bot),
+        routineStarts(bot, "Check the calendar"),
+        first,
+        ownerJoins(bot, "Anything today?"),
+        then,
+        answers(bot, "Nothing today."),
+        restarts,
+        chatSays(...told),
+      ),
+  );
+
+  it.effect("e8d8d3fd00 also tells him of work from turns an older server saved", () =>
+    story(
+      "older-server",
+      createsBots(bot),
+      ownerStarts(bot, "Export the price list"),
+      startsWork(1),
+      answers(bot, "It is running."),
+      savedBeforeTheUpdate(bot),
+      restarts,
+      goesOn,
+      answers(bot, "Noted."),
+      chatSays(STOPPED),
     ),
   );
 
