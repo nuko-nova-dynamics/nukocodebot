@@ -1,6 +1,7 @@
 // nuko: a Nuko host on the same T3 Connect account marks its relay health answer, so clients
 // that list the account's environments leave it unsaved. See docs/nuko/t3-connect-mcp.md.
-import { nukoRelayHealthDescriptor, ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import { nukoRelayHealthDescriptor } from "@t3tools/contracts/nuko/relayHealth";
 import { describe, it } from "@effect/vitest";
 
 import * as Story from "../testkit/story/Story.ts";

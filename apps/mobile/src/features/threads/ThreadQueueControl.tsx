@@ -20,16 +20,13 @@ import {
   resolveUserMessagePresentation,
   withoutVoiceReferences,
 } from "@t3tools/client-runtime/user-message";
-import {
-  AuthOrchestrationOperateScope,
-  isBotSystemMessage,
-  nukoIsBot,
-  type ChatAttachment,
-  type EnvironmentId,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotSystemMessage } from "@t3tools/contracts/bots";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react-native";

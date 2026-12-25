@@ -1,24 +1,26 @@
 import {
   CommandId,
   type EventId,
-  isProviderNativeSubagentThread,
-  nukoIsBot,
   MessageId,
   type NodeId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import {
+  isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { PendingOrchestrationEffectV2 } from "../orchestration-v2/EffectOutbox.ts";
 import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
@@ -335,7 +337,7 @@ const turnOf = Effect.fnUntraced(function* (
 
 const startedOffTheRecord = Effect.fn("Nuko.lostWorkStartedOffTheRecord")(
   function* (
-    sql: SqlClient,
+    sql: SqlClient.SqlClient,
     threads: Pick<Threads, "getThreadRecords">,
     threadId: ThreadId,
     run: OrchestrationV2Run,
@@ -377,7 +379,7 @@ const startedAfterHeJoined = Effect.fn("Nuko.lostWorkStartedAfterHeJoined")(func
 });
 
 export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threads: Threads,
   eventSink: Pick<EventSinkV2Shape, "write">,
   ids: Ids,

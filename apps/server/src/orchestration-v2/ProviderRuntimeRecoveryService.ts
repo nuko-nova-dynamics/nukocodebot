@@ -8,18 +8,22 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
-  isProviderNativeSubagentThread,
-  nukoIsBot, // nuko:
-  type OrchestrationV2DomainEvent,
+  ThreadId,
   type ProviderThreadId,
   type RunAttemptId,
   type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  nukoIsBot, // nuko:
+} from "@t3tools/contracts/nuko";
+import {
+  isProviderNativeSubagentThread,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2RestartCancelledBackgroundWork,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
-  isOrchestrationV2WorkActive,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +31,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -34,6 +39,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -199,6 +205,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const sql = yield* SqlClient.SqlClient;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -505,6 +512,16 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
+      const systemMessageIds = new Set(
+        queuedMessages
+          .filter(
+            (message) =>
+              message.createdBy === "system" &&
+              message.creationSource === "server" &&
+              message.scheduledTaskId === undefined,
+          )
+          .map((message) => message.id),
+      );
       const resendCandidates = continueAfterRestart
         ? unstartedRuns.filter((run) => {
             // nuko: a Bot's saved message the provider never accepted is sent again.
@@ -523,13 +540,16 @@ export const make = Effect.gen(function* () {
                 pendingRequests.length === 0
               );
             }
-            // Nobody reviews a delegated, agent-sent or scheduled prompt.
+            // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
+            // only one a workflow step claims below is sent again.
             return queuedMessages.some(
               (message) =>
                 message.id === run.userMessageId &&
                 message.notification === undefined &&
                 message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+                (message.scheduledTaskId !== undefined ||
+                  message.creationSource === "mcp" ||
+                  systemMessageIds.has(message.id)),
             );
           })
         : [];
@@ -585,6 +605,25 @@ export const make = Effect.gen(function* () {
           nukoTriedTooOften.add(run.id); // nuko:
           continue;
         }
+        if (
+          systemMessageIds.has(run.userMessageId) &&
+          !(yield* adoptStepTurn({
+            messageId: run.userMessageId,
+            threadId: projection.thread.id,
+            turnId: run.id,
+          }).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ))
+        )
+          continue;
         resentRuns.push(run);
         resends.push({
           id: `effect:restart-resend:${run.id}:${commandId}`,
@@ -1457,6 +1496,14 @@ export const make = Effect.gen(function* () {
       );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+    }
+    // After the loop: a live thread sharing a session reads whether it was open.
+    if (trigger === "startup") {
+      yield* projections.endDeletedThreadProviderWork.pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to end the provider work of deleted threads", { cause }),
+        ),
+      );
     }
     const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
       Effect.mapError(

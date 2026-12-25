@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";

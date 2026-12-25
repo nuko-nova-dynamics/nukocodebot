@@ -1,4 +1,4 @@
-import type { NukoMenuBarBot } from "@t3tools/contracts";
+import type { NukoMenuBarBot } from "@t3tools/contracts/nuko/menuBar";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({}));

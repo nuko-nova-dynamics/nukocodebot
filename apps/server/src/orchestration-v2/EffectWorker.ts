@@ -3,8 +3,13 @@ import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
 import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
-import type { MessageId } from "@t3tools/contracts"; // nuko:
-import { CommandId, type RunId, type ProviderTurnId, type ThreadId } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas"; // nuko:
+import {
+  CommandId,
+  type RunId,
+  type ProviderTurnId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
@@ -436,6 +441,9 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          ...(request.keepDelegatedTasks === undefined
+                            ? {}
+                            : { keepDelegatedTasks: request.keepDelegatedTasks }),
                         }),
                 ),
                 Effect.andThen(
@@ -514,6 +522,8 @@ export const layerExecutor: Layer.Layer<
                     const message = projection.messages.find((item) => item.id === messageId);
                     const run = projection.runs.find((item) => item.id === message?.runId);
                     if (message === undefined || run === undefined) return yield* error;
+                    // The end of the turn already requeued this steer as its own run.
+                    if (run.userMessageId === message.id) return;
                     // A turn can complete while Stop is in flight. Keep the source run so the
                     // orchestrator checks its Stop marker instead of treating this as a new send.
                     yield* threads
