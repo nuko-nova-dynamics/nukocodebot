@@ -37,6 +37,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["task_result", "TEXT"],
   ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
+  ["origin_since", "TEXT"],
   ["job_by_owner", "INTEGER"],
 ];
 
@@ -486,6 +487,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byOwner: OpenWorkOrigin | null;
       readonly jobByOwner?: OpenWorkOrigin | null | undefined;
+      readonly startsJob?: boolean | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -500,6 +502,11 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
         by_owner = COALESCE(${input.byOwner}, by_owner),
+        origin_since = CASE
+          WHEN COALESCE(${input.jobByOwner ?? null}, ${input.byOwner}, by_owner)
+              <> COALESCE(job_by_owner, by_owner)
+            OR (origin_since IS NULL AND ${input.startsJob === true ? 1 : 0} = 1)
+          THEN ${input.at} ELSE origin_since END,
         job_by_owner = ${input.jobByOwner ?? null},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
@@ -519,11 +526,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
     byOwner: OpenWorkOrigin | null,
+    at: string,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
         by_owner = COALESCE(${byOwner}, by_owner),
+        origin_since = CASE WHEN ${byOwner} <> COALESCE(job_by_owner, by_owner)
+          THEN ${at} ELSE origin_since END,
         job_by_owner = CASE WHEN job_by_owner IS NULL THEN NULL
           ELSE COALESCE(${byOwner}, job_by_owner) END
       WHERE id = ${existing.id} AND round = ${existing.round}
@@ -565,11 +575,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
-            merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, assignment_generation, state, round, started_at, changed_at,
+            last_activity_at, origin_since
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
-            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at},
+            ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -584,7 +596,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, input.at)) return false;
             continue;
           }
         }
@@ -625,6 +637,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
               ? input.byOwner
               : existing.job_by_owner,
           mergeGrantJson,
+          startsJob: kind === "assignment" || startsNextJob,
           nextGeneration: kind === "assignment",
         })
       )
@@ -1036,13 +1049,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
                 state, round, started_at, changed_at, last_activity_at,
                 task_body, task_labels_json, task_needs_json, task_for, task_owner,
-                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
+                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine, origin_since
               ) VALUES (
                 ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
                 ${title}, ${claimedMachine}, ${input.byOwner},
                 ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
                 ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
-                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}
+                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine},
+                ${atIso}
               )
               RETURNING *
             `;
