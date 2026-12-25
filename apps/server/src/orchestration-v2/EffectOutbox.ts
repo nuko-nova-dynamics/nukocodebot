@@ -567,7 +567,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             -- not wait for it. A steer the interrupt overtakes is requeued as unread.
             AND NOT (
               candidate.effect_type = 'provider-turn.interrupt'
-              AND active.effect_type = 'provider-turn.steer'
+              -- nuko: nor for an answer to an approval or question that a frozen agent never confirms.
+              AND active.effect_type IN ('provider-turn.steer', 'runtime-request.respond')
             )
             -- nuko: a second look at an unfinished turn waits to see whether another turn of this
             -- thread continues it, so it cannot hold that turn back.
