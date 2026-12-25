@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -15,7 +16,10 @@ export const chiefBot = (sql: SqlClient.SqlClient, named = false) =>
     ORDER BY json_extract(payload_json, '$.botConfig.chief') = 1 DESC,
       json_extract(payload_json, '$.pinned') = 1 DESC, created_at ASC
     LIMIT 1
-  `.pipe(Effect.map(([row]) => (row === undefined ? null : ThreadId.make(row.thread_id))));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map(([row]) => (row === undefined ? null : ThreadId.make(row.thread_id))),
+  );
 
 export const ensureTold = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_rsi_loop_checks (

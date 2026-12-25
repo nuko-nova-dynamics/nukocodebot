@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -120,11 +121,18 @@ export const ensureLifetimeTables = Effect.fn("Nuko.boxLifetimeTables")(function
 
 /** The row, made on first use: a box that just became ready runs its first turn. */
 export const readLifetime = (sql: SqlClient.SqlClient, boxRowId: string) =>
-  sql`INSERT OR IGNORE INTO nuko_box_lifetime (box_row_id) VALUES (${boxRowId})`.pipe(
-    Effect.andThen(
-      sql<BoxLifetimeRow>`SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${boxRowId}`,
+  sql<BoxLifetimeRow>`SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${boxRowId}`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.flatMap((rows) =>
+      rows[0] !== undefined
+        ? Effect.succeed(rows[0])
+        : sql`INSERT OR IGNORE INTO nuko_box_lifetime (box_row_id) VALUES (${boxRowId})`.pipe(
+            Effect.andThen(
+              sql<BoxLifetimeRow>`SELECT * FROM nuko_box_lifetime WHERE box_row_id = ${boxRowId}`,
+            ),
+            Effect.map((inserted) => inserted[0]!),
+          ),
     ),
-    Effect.map((rows) => rows[0]!),
   );
 
 type LifetimeFields = Partial<Omit<BoxLifetimeRow, "box_row_id">>;
@@ -144,7 +152,7 @@ export const updateLifetime = (
 export const pullRequestsOf = (sql: SqlClient.SqlClient, boxRowId: string) =>
   sql<BoxPullRequestRow>`
     SELECT * FROM nuko_box_pull_requests WHERE box_row_id = ${boxRowId} ORDER BY url
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
 /**
  * Records a pull request the box thread listed. The box's own state is a cache: it fills an
@@ -191,6 +199,7 @@ export interface BoxOrphanCardRow {
 
 export const readOrphanCard = (sql: SqlClient.SqlClient, boxId: string) =>
   sql<BoxOrphanCardRow>`SELECT * FROM nuko_box_orphan_cards WHERE box_id = ${boxId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0] ?? null),
   );
 
@@ -200,7 +209,9 @@ export const recordOrphanCard = (sql: SqlClient.SqlClient, row: BoxOrphanCardRow
 `;
 
 export const orphanCards = (sql: SqlClient.SqlClient) =>
-  sql<BoxOrphanCardRow>`SELECT * FROM nuko_box_orphan_cards ORDER BY raised_at`;
+  sql<BoxOrphanCardRow>`SELECT * FROM nuko_box_orphan_cards ORDER BY raised_at`.pipe(
+    NodeSqliteClient.readOnly,
+  );
 
 /** Once its box is gone: no box can raise a card under that id again. */
 export const forgetOrphanCard = (sql: SqlClient.SqlClient, boxId: string) =>

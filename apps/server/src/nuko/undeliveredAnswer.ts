@@ -5,6 +5,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -138,7 +139,7 @@ export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(funct
         SELECT 1 FROM orchestration_v2_projection_messages AS notice
         WHERE notice.message_id = ${NOTICE} || json_extract(effect.payload_json, '$.runId')
       )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   for (const { effect_id, thread_id, run_id, completed_at, last_error } of failed) {
     const botThreadId = ThreadId.make(thread_id);
     const runId = RunId.make(run_id);

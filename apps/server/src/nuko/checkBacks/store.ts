@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -225,7 +226,10 @@ export const listBotCheckBacks = (
           WHERE bot_thread_id = ${botThreadId} AND state IN ('scheduled', 'starting')
           ORDER BY run_at ASC
         `
-  ).pipe(Effect.map((rows) => rows.map(fromRow)));
+  ).pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 export const cancelCheckBack = (
   sql: SqlClient.SqlClient,
@@ -277,7 +281,10 @@ export const listDueOrStartingCheckBacks = (sql: SqlClient.SqlClient, nowIso: st
     FROM nuko_thread_reminders
     WHERE state = 'starting' OR (state = 'scheduled' AND run_at <= ${nowIso})
     ORDER BY run_at ASC
-  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 /** Atomic at-most-once claim before sending a wake. Returns true only for the single winner. */
 export const claimCheckBack = (
@@ -333,7 +340,10 @@ export const listWaitingCheckBacks = (sql: SqlClient.SqlClient, nowIso: string) 
     FROM nuko_thread_reminders
     WHERE state = 'scheduled' AND until_json IS NOT NULL AND run_at > ${nowIso}
     ORDER BY run_at ASC
-  `.pipe(Effect.map((rows) => rows.map(fromRow)));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.map(fromRow)),
+  );
 
 /** Records the last check of a waiting check-back's condition: its error, or null after a clean check. */
 export const recordUntilCheck = (

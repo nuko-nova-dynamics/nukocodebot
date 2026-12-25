@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -211,7 +212,7 @@ export const makeRuleCopies = <E>(options: {
     const copies = yield* sql<Pick<SaveRow, "save_id">>`
       SELECT save_id FROM nuko_memory_saves
       WHERE rule_proposal_id IS NOT NULL AND status != 'removed'
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     for (const { save_id } of copies) {
       const row = yield* findSave(sql, save_id);
       const isRetired = row?.text

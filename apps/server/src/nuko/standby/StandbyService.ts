@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import type {
@@ -288,6 +289,7 @@ const make = Effect.gen(function* () {
       WHERE entry.enrollment_id = ${request.enrollmentId} AND entry.home = ${request.home}
         AND entry.bot = ${request.bot} AND entry.standby = ${request.standby}
     `.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map(([row]) => row),
       Effect.mapError(storageFailed),
     );
@@ -495,6 +497,7 @@ const make = Effect.gen(function* () {
 
   const get: StandbyService["Service"]["get"] = (input) =>
     find(input.botThreadId).pipe(
+      NodeSqliteClient.readOnly,
       Effect.tap((row) =>
         Effect.gen(function* () {
           if (
@@ -517,10 +520,7 @@ const make = Effect.gen(function* () {
     );
 
   const incomingOwner = (request: Enrollment) =>
-    sql<StandbyCopyRow>`
-      SELECT * FROM nuko_standby_copy WHERE enrollment_id = ${request.enrollmentId}
-        AND home = ${request.home} AND bot = ${request.bot}
-    `.pipe(
+    selectIncomingStandbyOwner(sql, request).pipe(
       Effect.map(([row]) => row),
       Effect.mapError(storageFailed),
     );
@@ -807,7 +807,9 @@ const make = Effect.gen(function* () {
     for (const [id, staged] of staging) {
       if (staged.expiresAt < now) staging.delete(id);
     }
-    const rows = yield* sql<HomeCopyRow>`SELECT * FROM nuko_standby_home`;
+    const rows = yield* sql<HomeCopyRow>`SELECT * FROM nuko_standby_home`.pipe(
+      NodeSqliteClient.readOnly,
+    );
     for (const row of rows) {
       const bot = ThreadId.make(row.bot);
       if (activeRefreshes.has(bot)) continue;
@@ -831,7 +833,7 @@ const make = Effect.gen(function* () {
       bot: string;
     }>`
       SELECT * FROM nuko_standby_retire
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     yield* Effect.forEach(
       retired,
       (row) =>
@@ -859,5 +861,18 @@ const make = Effect.gen(function* () {
   );
   return StandbyService.of({ get, set, receive, chat });
 });
+
+export const selectIncomingStandbyOwner = (
+  sql: SqlClient.SqlClient,
+  request: {
+    readonly enrollmentId: string;
+    readonly home: string;
+    readonly bot: string;
+  },
+) =>
+  sql<StandbyCopyRow>`
+    SELECT * FROM nuko_standby_copy WHERE enrollment_id = ${request.enrollmentId}
+      AND home = ${request.home} AND bot = ${request.bot}
+  `;
 
 export const layer = Layer.effect(StandbyService, make);

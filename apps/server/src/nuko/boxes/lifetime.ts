@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
@@ -185,6 +186,15 @@ const finalAnswer = (items: OrchestratorMcpThreadReadResult["items"]) =>
 
 type Outcome = "deleted" | "held" | "changed" | "retry" | "gone" | "skipped" | "undone";
 
+export const selectTrackedBoxForOrphanReap = (
+  sql: SqlClient.SqlClient,
+  boxId: string,
+  requestId: string,
+) =>
+  sql<{ readonly id: string }>`
+    SELECT id FROM nuko_boxes WHERE box_id = ${boxId} OR id = ${requestId}
+  `;
+
 export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const { sql, instabox } = deps;
   const lock = Semaphore.makeUnsafe(1);
@@ -326,7 +336,9 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const parentSettled = Effect.fn("Nuko.boxParentSettled")(function* (row: BoxRow) {
     const parent = row.parent_thread_id;
     if (parent === null) return false;
-    const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes WHERE thread_id = ${parent}`;
+    const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes WHERE thread_id = ${parent}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
     const parentRow = rows[0];
     if (parentRow !== undefined) {
       if (parentRow.state === "deleted" || parentRow.state === "failed") return true;
@@ -868,6 +880,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       : sql<BoxRow>`
           SELECT * FROM nuko_boxes WHERE parent_thread_id = ${row.thread_id} AND state = 'ready'
         `.pipe(
+          NodeSqliteClient.readOnly,
           Effect.flatMap((children) => Effect.forEach(children, evaluate, { discard: true })),
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not check child boxes.", { cause }),
@@ -899,7 +912,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       JOIN nuko_box_lifetime life ON life.box_row_id = box.id
       WHERE box.state = 'deleted' AND box.ended_at > ${since}
         AND life.unread_answer IS NOT NULL AND life.archive_path IS NOT NULL
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     for (const box of unread) {
       const delivered = yield* deps.wake({
         threadId: box.caller_thread_id as ThreadId,
@@ -940,7 +953,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   });
 
   const sweepInstabox = Effect.fn("Nuko.boxSweepInstabox")(function* () {
-    const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes`;
+    const rows = yield* sql<BoxRow>`SELECT * FROM nuko_boxes`.pipe(NodeSqliteClient.readOnly);
     if (rows.length === 0) return;
     const listed = yield* instabox
       .list({ "managed-by": "nuko", "owner-env": deps.ownerEnvironmentId })
@@ -1031,9 +1044,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
         "box.json": prettyJson({ box, reason: "no ledger row" }),
       })
       .pipe(Effect.result);
-    const tracked = yield* sql<{ id: string }>`
-      SELECT id FROM nuko_boxes WHERE box_id = ${box.id} OR id = ${request}
-    `;
+    const tracked = yield* selectTrackedBoxForOrphanReap(sql, box.id, request);
     if (archived._tag === "Failure" || tracked.length > 0) return yield* settled.reopen;
     const removed = yield* instabox.remove(box.id).pipe(Effect.result);
     if (removed._tag === "Failure") {
@@ -1165,12 +1176,14 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
   const onParentSettled = Effect.fn("Nuko.boxOnParentSettled")(function* (parentThreadId: string) {
     const children = yield* sql<BoxRow>`
       SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId} AND state = 'ready'
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
     yield* each(children, evaluate);
   }, lock.withPermits(1));
 
   const childBoxesOf = (parentThreadId: string) =>
-    sql<BoxRow>`SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId}`;
+    sql<BoxRow>`SELECT * FROM nuko_boxes WHERE parent_thread_id = ${parentThreadId}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
 
   const savedThread = (environmentId: string, threadId: string) =>
     sql<{ readonly archive_path: string }>`
@@ -1179,6 +1192,7 @@ export const makeBoxLifetime = (deps: BoxLifetimeDeps) => {
       WHERE box.environment_id = ${environmentId} AND box.thread_id = ${threadId}
         AND life.archive_path IS NOT NULL
     `.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows[0]?.archive_path ?? null),
       Effect.orElseSucceed(() => null),
     );

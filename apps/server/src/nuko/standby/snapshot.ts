@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { nukoBotRoster } from "../botRoster.ts";
 import { EnvironmentId, IsoDateTime, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BotError, BotNote, BotWatch, ThreadBotConfig } from "@t3tools/contracts/bots";
@@ -101,7 +102,7 @@ export const archivedStandbyBots = Effect.fn("Standby.archivedBots")(function* (
       AND json_extract(t.payload_json, '$.botConfig') IS NOT NULL
       AND json_extract(t.payload_json, '$.botConfig.standbyOf') IS NULL
       AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   const archived = yield* Effect.forEach(
     candidates,
     ({ id }) => projection.findThread(ThreadId.make(id)),
@@ -173,7 +174,7 @@ const activeGroupedWorkerIds = Effect.fn("Standby.activeGroupedWorkerIds")(funct
       )
   `;
   return rows.map((row) => ThreadId.make(row.id));
-});
+}, NodeSqliteClient.readOnly);
 
 export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function* (
   botThreadId: ThreadId,

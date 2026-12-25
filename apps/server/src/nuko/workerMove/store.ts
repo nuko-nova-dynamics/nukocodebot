@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
@@ -105,6 +106,7 @@ export interface PeerRow {
 
 export const peerRow = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<PeerRow>`SELECT * FROM nuko_worker_move_peers WHERE thread_id = ${threadId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0]),
   );
 
@@ -190,6 +192,7 @@ export const guardWorkerMoveDispatch = Effect.fn("Nuko.guardWorkerMoveDispatch")
           if (row?.state === "idle" && command.type === "message.dispatch") {
             const existingRun =
               yield* sql`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
+                NodeSqliteClient.readOnly,
                 Effect.mapError(() =>
                   refuse(command, "Could not read the continued worker's history."),
                 ),
@@ -219,6 +222,7 @@ const suppressMovedWorkerWake = (
       AND destination_environment = ${environmentId}
       AND 'nuko-worker-move:' || move_id = ${threadId}
       AND phase IN ('committed', 'returning', 'activation_unknown')`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
   );
 
