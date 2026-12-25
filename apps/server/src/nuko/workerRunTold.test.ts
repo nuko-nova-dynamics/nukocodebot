@@ -294,6 +294,11 @@ it.effect("a linked worker's failure after its message counts as told only once 
     const sql = yield* SqlClient.SqlClient;
     const reached = workerEndReachedBot(sql, { botThreadId, local: false, ...watched });
     yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" });
+    yield* bots.addWatch(botThreadId, {
+      ...watched,
+      threadId: ThreadId.make("worker-still-running"),
+      reason: "launched",
+    });
     yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7");
     yield* followLinkedWorker(
       { readThread: () => Effect.succeed(failed) },
