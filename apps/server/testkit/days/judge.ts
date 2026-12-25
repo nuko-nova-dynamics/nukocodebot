@@ -137,7 +137,7 @@ export const judge = Effect.fnUntraced(function* (
         way: "a note says that it was stopped",
         detail: `${mark} to ${thread}`,
       });
-    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.writerKnowsItWaits(mark, thread))
+    else if (ledger.turnsReachedBy(mark).length === 0 && ledger.writerKnowsItWaits(mark))
       notes.push({
         about: "TOLD",
         way: "its writer was told that it waits behind a failed turn",

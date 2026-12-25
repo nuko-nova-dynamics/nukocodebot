@@ -381,7 +381,6 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       else if (yield* accepted("own answer", ...Server.sends(from, to, message, "queue", false))) {
         if (!isBot(to)) ledger.workerHears(thread, turn.thread);
         arrivals.set(`AN${id}`, to);
-        ledger.writers.set(`AN${id}`, turn.thread);
       }
       yield* play(
         Story.emit(

@@ -229,8 +229,8 @@ export const makeLedger = () => {
       for (const [mark, { from }] of results)
         if (from === `thread:hired-${job}` && arrivals.get(mark) === turn.thread)
           repliesPointedTo.add(mark);
-    for (const [, held] of text.matchAll(/Your message to "([^"]+)" is waiting/g))
-      toldThatTheyWait.add(`${turn.thread} ${held}`);
+    for (const [held] of text.matchAll(/^- queuedRunId .*$/gm))
+      for (const mark of marksIn(held)) toldThatTheyWait.add(mark);
     const news = [
       ...cardMarksIn(text),
       ...marksIn(text).filter((mark) => {
@@ -285,8 +285,7 @@ export const makeLedger = () => {
     arrivals,
     namedInNote: (mark: string, thread: string) => namedInNotes.has(`${mark} ${thread}`),
     writers,
-    writerKnowsItWaits: (mark: string, thread: string) =>
-      toldThatTheyWait.has(`${writers.get(mark)} ${thread}`),
+    writerKnowsItWaits: (mark: string) => toldThatTheyWait.has(mark),
     quietEnds,
     stoppedWorkers,
     /** The Bot was told that the worker replied, and where to read it. */

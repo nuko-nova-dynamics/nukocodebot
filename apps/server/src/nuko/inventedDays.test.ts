@@ -201,6 +201,14 @@ describe("what a Bot hears of a worker's job", () => {
     assert.isTrue(ledger.pointedTo(mark));
   });
 
+  it("counts a message as told only when the notice about a held queue quotes it", () => {
+    const ledger = makeLedger();
+    const notice = `Your message to "Job 1" is waiting. The last turn there failed.\n- queuedRunId run-9: "Own answer AN6X."`;
+    ledger.starts("run-1", BOT, notice);
+    assert.isTrue(ledger.writerKnowsItWaits("AN6"));
+    assert.isFalse(ledger.writerKnowsItWaits("AN7"));
+  });
+
   it("tells two ends on another machine apart, though the server's text names only the worker", () => {
     const ledger = makeLedger();
     const [first, second] = ["run-1", "run-2"].map((run) =>
