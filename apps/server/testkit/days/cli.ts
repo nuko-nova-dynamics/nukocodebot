@@ -7,7 +7,7 @@ import * as NodeUtil from "node:util";
 
 import * as Effect from "effect/Effect";
 
-import { compareDays, type SavedDay } from "./compare.ts";
+import { compareDays, type SavedDay, whyNotComparable } from "./compare.ts";
 import type { PlayedDay, PlayedStep } from "./day.ts";
 import type { Failure } from "./judge.ts";
 import { planOf } from "./plan.ts";
@@ -36,7 +36,11 @@ interface Shortest {
   readonly log: ReadonlyArray<string>;
 }
 
-type Day = PlayedDay & { readonly seed: number; readonly shortest: ReadonlyArray<Shortest> };
+type Day = PlayedDay & {
+  readonly seed: number;
+  readonly stops: boolean;
+  readonly shortest: ReadonlyArray<Shortest>;
+};
 
 const playJobs = async () => {
   const { playDay } = await import("./day.ts");
@@ -71,7 +75,10 @@ const playAll = async (seeds: ReadonlyArray<number>, withStops: boolean) => {
   let playing = 0;
   const players: Array<NodeChildProcess.ChildProcess> = [];
   const idle = new Set<NodeChildProcess.ChildProcess>();
+  let stop = () => {};
   await new Promise<void>((resolve, reject) => {
+    stop = () => reject(new Error("Stopped. Nothing was saved."));
+    process.once("SIGINT", stop).once("SIGTERM", stop);
     const handOut = () => {
       for (const player of idle) {
         const job = waiting.shift();
@@ -85,7 +92,7 @@ const playAll = async (seeds: ReadonlyArray<number>, withStops: boolean) => {
             const day = days.get(job.seed)!;
             days.set(job.seed, { ...day, shortest: [...day.shortest, done] });
           } else {
-            days.set(job.seed, { ...done, seed: job.seed, shortest: [] });
+            days.set(job.seed, { ...done, seed: job.seed, stops: withStops, shortest: [] });
             const kinds = done.found.filter(
               ({ check }, index) =>
                 done.found.findIndex((other) => other.check === check) === index,
@@ -114,8 +121,17 @@ const playAll = async (seeds: ReadonlyArray<number>, withStops: boolean) => {
       });
       player.once("exit", (code) => reject(new Error(`A player process ended with ${code}.`)));
     }
-  }).finally(() => {
-    for (const player of players) player.removeAllListeners("exit").kill();
+  }).finally(async () => {
+    process.off("SIGINT", stop).off("SIGTERM", stop);
+    await Promise.all(
+      players.map((player) => {
+        player.removeAllListeners("exit");
+        if (player.exitCode !== null || player.signalCode !== null) return undefined;
+        const ended = new Promise((done) => player.once("exit", done));
+        player.kill("SIGKILL");
+        return ended;
+      }),
+    );
     NodeFS.rmSync(scratch, { recursive: true, force: true });
   });
   return seeds.map((seed) => days.get(seed)!);
@@ -149,10 +165,13 @@ const main = async () => {
   });
   const [before, after] = positionals;
   if (values.compare && before !== undefined && after !== undefined) {
-    const { compared, newlyFailing, noLongerFailing, notCompared } = compareDays(
-      readDays(before),
-      readDays(after),
-    );
+    const files = [readDays(before), readDays(after)] as const;
+    const why = whyNotComparable(files);
+    if (why !== undefined) {
+      console.log(`Not comparable: ${why}.`);
+      return 2;
+    }
+    const { compared, newlyFailing, noLongerFailing, notCompared } = compareDays(...files);
     for (const { seed, found } of newlyFailing)
       for (const { check, way } of found) console.log(`day ${seed}: ${check}, ${way}`);
     console.log(
@@ -163,16 +182,17 @@ const main = async () => {
     return compared === 0 || notCompared.length > 0 ? 2 : 0;
   }
   const range = /^(\d+)(?:-(\d+))?$/.exec(values.seeds ?? "");
-  if (range === null || values.out === undefined) {
+  const from = Number(range?.[1]);
+  const to = Number(range?.[2] ?? from);
+  const count = Number.isSafeInteger(from) && Number.isSafeInteger(to) ? to - from + 1 : 0;
+  if (count < 1 || values.out === undefined) {
     console.log(USAGE);
     return 2;
   }
-  const from = Number(range[1]);
-  const to = Number(range[2] ?? from);
   NodeFS.writeFileSync(values.out, "");
   const started = Date.now();
   const days = await playAll(
-    Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index),
+    Array.from({ length: count }, (_, index) => from + index),
     values.stops,
   );
   NodeFS.writeFileSync(values.out, days.map((day) => `${JSON.stringify(day)}\n`).join(""));
@@ -186,4 +206,8 @@ const main = async () => {
 };
 
 if (process.argv[2] === "--player") await playJobs();
-else process.exitCode = await main();
+else
+  process.exitCode = await main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    return 1;
+  });

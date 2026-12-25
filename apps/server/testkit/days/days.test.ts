@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { compareDays } from "./compare.ts";
+import { compareDays, whyNotComparable } from "./compare.ts";
 import { makeLedger } from "./owed.ts";
 import { shorten } from "./shorten.ts";
 
@@ -60,6 +60,31 @@ describe("what the owner is owed", () => {
   });
 });
 
+describe("what reaches a turn", () => {
+  it("counts a message that comes again after its answer, not one a restart sends again", () => {
+    const ledger = makeLedger();
+    ledger.ownerWrote.set("OW1", BOT).set("OW2", BOT);
+    ledger.closes(ledger.starts("run-1", BOT, "Owner asks OW1X"));
+    ledger.starts("run-2", BOT, "Owner asks OW1X\n\nOwner asks OW2X");
+    ledger.starts("run-3", BOT, "Continue where you left off. Owner asks OW2X");
+    assert.isTrue(ledger.cameAgainAfterItsAnswer("OW1"));
+    assert.isFalse(ledger.cameAgainAfterItsAnswer("OW2"));
+  });
+
+  it("lets an answer settle only the questions that had reached the Bot", () => {
+    const ledger = makeLedger();
+    ledger.workerAsks("WK1", "worker", BOT);
+    ledger.workerAsks("WK2", "worker", BOT);
+    ledger.starts("run-1", BOT, "Report WK1X: which branch?");
+    ledger.workerHears("worker", BOT);
+    ledger.starts("run-2", BOT, "Report WK2X: which color?");
+    assert.deepStrictEqual(
+      ledger.unheardWorkers().map(({ mark }) => mark),
+      ["WK2"],
+    );
+  });
+});
+
 it.effect("shortens a failing day to the steps the failure needs", () =>
   Effect.gen(function* () {
     const day = Array.from({ length: 32 }, (_, step) => step);
@@ -76,17 +101,17 @@ it("finds the days that fail now and did not before, and those it cannot compare
   assert.deepStrictEqual(
     compareDays(
       [
-        { seed: 1, found: [] },
-        { seed: 2, found: [hidden] },
-        { seed: 3, found: [lost] },
-        { seed: 4, found: [], unplayed: "a step did not finish" },
-        { seed: 5, found: [] },
+        { seed: 1, stops: false, found: [] },
+        { seed: 2, stops: false, found: [hidden] },
+        { seed: 3, stops: false, found: [lost] },
+        { seed: 4, stops: false, found: [], unplayed: "a step did not finish" },
+        { seed: 5, stops: false, found: [] },
       ],
       [
-        { seed: 1, found: [hidden] },
-        { seed: 2, found: [hidden] },
-        { seed: 3, found: [] },
-        { seed: 4, found: [lost] },
+        { seed: 1, stops: false, found: [hidden] },
+        { seed: 2, stops: false, found: [hidden] },
+        { seed: 3, stops: false, found: [] },
+        { seed: 4, stops: false, found: [lost] },
       ],
     ),
     {
@@ -96,4 +121,12 @@ it("finds the days that fail now and did not before, and those it cannot compare
       noLongerFailing: [3],
     },
   );
+});
+
+it("refuses to compare days that were not played the same way", () => {
+  const day = (seed: number, stops: boolean) => ({ seed, stops, found: [] });
+  assert.isUndefined(whyNotComparable([[day(1, false)], [day(1, false), day(2, false)]]));
+  assert.isDefined(whyNotComparable([[day(1, false)], [day(1, true)]]));
+  assert.isDefined(whyNotComparable([[day(1, false), day(1, false)], [day(1, false)]]));
+  assert.isDefined(whyNotComparable([[], [day(1, false)]]));
 });

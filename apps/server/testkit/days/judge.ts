@@ -44,7 +44,7 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { arrivals, commands, disturbed, ledger, toSendAgain, workerQuestions }: Day,
+  { arrivals, commands, ledger, toSendAgain }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -101,14 +101,18 @@ export const judge = Effect.fnUntraced(function* (
       found.push({ check: "DOUBLED", way, detail: `${detail}, stored ${stored.length} times` });
   }
 
-  const cameTwice = (mark: string) => !disturbed && ledger.turnsReachedBy(mark).length > 1;
   for (const [mark, thread] of arrivals) {
     const way = ledger.kindOfNews(mark);
     if (ledger.turnsReachedBy(mark).length === 0 && toSendAgain.has(mark))
-      notes.push({ about: "TOLD", way: "the card says Send again", detail: `${mark} to ${thread}` });
+      notes.push({
+        about: "TOLD",
+        way: "the card says Send again",
+        detail: `${mark} to ${thread}`,
+      });
     else if (ledger.turnsReachedBy(mark).length === 0)
       found.push({ check: "NOT ARRIVED", way, detail: `${mark} to ${thread}` });
-    else if (cameTwice(mark)) found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
+    else if (ledger.cameAgainAfterItsAnswer(mark))
+      found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
   }
   for (const bot of new Set(commands)) {
     const typed = commands.filter((other) => other === bot).length;
@@ -130,12 +134,15 @@ export const judge = Effect.fnUntraced(function* (
   for (const [mark, thread] of ledger.ownerWrote) {
     const detail = `${mark} to ${thread}`;
     const reached = ledger.turnsReachedBy(mark).flatMap(carriedOnBy);
-    if (cameTwice(mark))
+    if (ledger.cameAgainAfterItsAnswer(mark))
       found.push({ check: "TWICE", way: "owner's message in two turns", detail });
     if (reached.some(({ reply }) => reply !== undefined)) continue;
     const stoppedBy = reached.map((turn) => turn.stoppedBy).filter((by) => by !== undefined);
     if (stoppedBy.includes("owner")) continue;
-    if (toSendAgain.has(mark) || (yield* chatSays(thread, "Not answered yet", mark.replace("CA", "CQ")))) {
+    if (
+      toSendAgain.has(mark) ||
+      (yield* chatSays(thread, "Not answered yet", mark.replace("CA", "CQ")))
+    ) {
       const way = toSendAgain.has(mark) ? "the card says Send again" : "the chat says so";
       notes.push({ about: "TOLD", way, detail });
       continue;
@@ -159,13 +166,12 @@ export const judge = Effect.fnUntraced(function* (
         way: "a Bot asked, heard no answer",
         detail: `QU${id} by ${from} to ${to}`,
       });
-  for (const { bot, mark, worker } of workerQuestions)
-    if (ledger.turnsReachedBy(mark).length > 0 && !ledger.workerHeard(worker, bot))
-      found.push({
-        check: "UNHEARD",
-        way: "a worker asked, heard no answer",
-        detail: `${mark} by ${worker} to ${bot}`,
-      });
+  for (const { bot, mark, worker } of ledger.unheardWorkers())
+    found.push({
+      check: "UNHEARD",
+      way: "a worker asked, heard no answer",
+      detail: `${mark} by ${worker} to ${bot}`,
+    });
 
   yield* story.play(
     readsAbandonedSends(({ effect_type, last_error, thread_id }) =>

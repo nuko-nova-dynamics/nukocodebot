@@ -29,13 +29,7 @@ export interface Day {
   readonly steps: Array<PlayedStep>;
   readonly arrivals: Map<string, ThreadId>;
   readonly commands: Array<ThreadId>;
-  readonly workerQuestions: Array<{
-    readonly mark: string;
-    readonly worker: ThreadId;
-    readonly bot: ThreadId;
-  }>;
   readonly toSendAgain: Set<string>;
-  disturbed: boolean;
 }
 
 export interface PlayedDay {
@@ -63,6 +57,7 @@ const launcherOfLinked = (worker: string): ThreadId | undefined => BOTS[Number(w
 
 const CHIEF_REVIEWS = ["answer", "answer", "pass it on", "leave it"];
 const MOST_TURNS_AT_THE_END = 240;
+const SERVER_SAYS_NO = /\bOrchestrator\w*(?:Failure|Error)\b/;
 const COMPACTION = /^(compaction|owner's command)$/;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
@@ -113,8 +108,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       Effect.as(true),
       Effect.catchCause((cause) => {
         const why = Cause.pretty(cause).split("\n")[0]!.slice(0, 200);
-        if (why.includes(STALLED) || why.includes(" did not finish within "))
-          return Effect.failCause(cause);
+        if (!SERVER_SAYS_NO.test(why)) return Effect.failCause(cause);
         return Effect.sync(() => {
           refused.push(`${what}: ${why}`);
           note(`    refused: ${why}`);
@@ -377,7 +371,6 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   });
 
   const serverRestarts = Effect.suspend(() => {
-    day.disturbed = true;
     note("the server restarts");
     working.clear();
     backgroundWork.splice(0);
@@ -448,8 +441,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
   });
 
   const workingBots = () => BOTS.filter((bot) => working.has(bot));
-  const actingBots = () =>
-    workingBots().filter((bot) => !COMPACTION.test(working.get(bot)!.kind));
+  const actingBots = () => workingBots().filter((bot) => !COMPACTION.test(working.get(bot)!.kind));
   const idleBots = () => BOTS.filter((bot) => !working.has(bot));
   const turnOf = (thread: ThreadId | undefined) =>
     thread === undefined ? undefined : working.get(thread);
@@ -598,7 +590,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
         if (!sent) return;
         arrivals.set(mark, bot);
         const launchedBy = here ? BOTS[1] : launcherOfLinked(worker);
-        if (asks && launchedBy !== bot) day.workerQuestions.push({ mark, worker, bot });
+        if (asks && launchedBy !== bot) ledger.workerAsks(mark, worker, bot);
       }),
     workerTask: (who) => {
       const bot = pickBot(actingBots(), who);
@@ -674,7 +666,6 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       const bot = pickBot(workingBots(), who);
       const turn = turnOf(bot);
       if (bot === undefined || turn === undefined) return Effect.void;
-      day.disturbed = true;
       turn.stoppedBy = "owner";
       heldQueues.add(bot);
       note(`the owner stops ${bot}`);
@@ -689,7 +680,6 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
           whose,
         );
         if (bot === undefined || turn === undefined || by === undefined) return;
-        day.disturbed = true;
         turn.stoppedBy = by;
         heldQueues.add(bot);
         yield* ownerWrites(bot, "steer");
@@ -767,8 +757,15 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       choicesBefore = before;
       yield* play(Story.advance("1 second"));
       yield* agentsAnswer;
-      yield* happens[kind](...dice);
-      day.steps.push({ kind, dice, choices, did: log[logged] ?? `${kind}: nothing to do` });
+      const step = day.steps.push({ kind, dice, choices, did: kind }) - 1;
+      yield* happens[kind](...dice).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const did = log[logged] ?? `${kind}: nothing to do`;
+            day.steps[step] = { ...day.steps[step]!, did };
+          }),
+        ),
+      );
       yield* agentsAnswer;
       yield* lookAtCards;
       yield* agentsAnswer;
@@ -791,9 +788,7 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     steps: [],
     arrivals: new Map(),
     commands: [],
-    workerQuestions: [],
     toSendAgain: new Set(),
-    disturbed: false,
   };
   let judged: Verdict = { found: [], notes: [] };
   const story = Story.make({

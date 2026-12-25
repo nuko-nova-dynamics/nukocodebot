@@ -2,9 +2,27 @@ import type { Failure } from "./judge.ts";
 
 export interface SavedDay {
   readonly seed: number;
+  readonly stops: boolean;
   readonly unplayed?: string;
   readonly found: ReadonlyArray<Pick<Failure, "check" | "way">>;
 }
+
+export const whyNotComparable = (files: ReadonlyArray<ReadonlyArray<SavedDay>>) => {
+  for (const days of files) {
+    if (days.length === 0) return "a file has no days";
+    if (
+      days.some(
+        ({ found, seed, stops }) =>
+          !Number.isSafeInteger(seed) || typeof stops !== "boolean" || !Array.isArray(found),
+      )
+    )
+      return "a line is not a saved day";
+    if (new Set(days.map(({ seed }) => seed)).size < days.length) return "a seed is saved twice";
+  }
+  return new Set(files.flat().map(({ stops }) => stops)).size > 1
+    ? "some days were played with --stops and some without"
+    : undefined;
+};
 
 export const compareDays = (before: ReadonlyArray<SavedDay>, after: ReadonlyArray<SavedDay>) => {
   const played = new Map(

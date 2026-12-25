@@ -22,6 +22,13 @@ interface Question {
   heard: boolean;
 }
 
+interface WorkerQuestion {
+  readonly mark: string;
+  readonly worker: string;
+  readonly bot: string;
+  heard: boolean;
+}
+
 interface Result {
   readonly from: string;
   readonly launchedBy: ReadonlyArray<string>;
@@ -30,8 +37,7 @@ interface Result {
 
 const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK)(\d+)X\b/g;
 
-const STOPPED_WORK_NOTE =
-  /^Note: .*background work was cancelled before it finished.*(?:\n- .*)*/;
+const NOTES_IN_FRONT = /^(?:Note: .*(?:\n- .*)*\n*)+/;
 
 const NEWS: Readonly<Record<string, string>> = {
   OW: "owner",
@@ -72,11 +78,16 @@ export const makeLedger = () => {
   const results = new Map<string, Result>();
   const tasks = new Map<string, string>();
   const reached = new Map<string, Array<string>>();
-  const heardByWorkers = new Set<string>();
+  const workerQuestions: Array<WorkerQuestion> = [];
 
   const nextId = () => (lastId += 1);
   const turnsReachedBy = (mark: string) =>
     [...new Set(reached.get(mark) ?? [])].map((turnId) => turns.get(turnId)!);
+  const workerHears = (worker: string, bot: string) => {
+    for (const question of workerQuestions)
+      if (question.worker === worker && question.bot === bot && reached.has(question.mark))
+        question.heard = true;
+  };
   const kindOfNews = (mark: string) => NEWS[mark.slice(0, 2)]!;
 
   const launchersOf = (turn: Turn) =>
@@ -162,9 +173,10 @@ export const makeLedger = () => {
 
   const receives = (turn: Turn, received: string, how: "startedWith" | "joinedBy") => {
     const said = received.split("\n\n[Earlier in this chat,")[0]!;
-    const text = said.includes("Continue where you left off")
-      ? said
-      : said.replace(STOPPED_WORK_NOTE, "");
+    const goesOnWithStoppedWork =
+      said.includes("background work was cancelled before it finished") &&
+      said.includes("Continue where you left off");
+    const text = goesOnWithStoppedWork ? said : said.replace(NOTES_IN_FRONT, "");
     turn.mustAnswerItself.push(...askersToAnswer(text));
     const news = [
       ...cardMarksIn(text),
@@ -178,14 +190,14 @@ export const makeLedger = () => {
       turn[how].push(mark);
       reached.set(mark, [...(reached.get(mark) ?? []), turn.id]);
       hears(turn.thread, mark);
-      if (mark.startsWith("RE")) heardByWorkers.add(`${turn.thread} ${results.get(mark)!.from}`);
+      if (mark.startsWith("RE")) workerHears(turn.thread, results.get(mark)!.from);
     }
     const about =
       /(thread:bot-\d) (?:finished the turn your message|has not answered your message)/.exec(
         text,
       )?.[1];
     if (about === undefined) return;
-    heardByWorkers.add(`${turn.thread} ${about}`);
+    workerHears(turn.thread, about);
     const open = openQuestions(turn.thread, about);
     const mark = `NO${nextId()}`;
     results.set(mark, {
@@ -294,8 +306,14 @@ export const makeLedger = () => {
       });
       return id;
     },
-    workerHears: (worker: string, bot: string) => heardByWorkers.add(`${worker} ${bot}`),
-    workerHeard: (worker: string, bot: string) => heardByWorkers.has(`${worker} ${bot}`),
+    workerHears,
+    workerAsks: (mark: string, worker: string, bot: string) =>
+      workerQuestions.push({ mark, worker, bot, heard: false }),
+    unheardWorkers: () => workerQuestions.filter(({ heard, mark }) => !heard && reached.has(mark)),
+    cameAgainAfterItsAnswer: (mark: string) =>
+      turnsReachedBy(mark)
+        .slice(0, -1)
+        .some(({ reply }) => reply !== undefined),
   };
 };
 
