@@ -529,6 +529,15 @@ describe("ServerBrowserSurface frame cap", () => {
     await using _screen = screen;
     await act(() => vi.advanceTimersByTime(1_000));
     expect(mocks.createClient).toHaveBeenCalledOnce();
+    // nuko: as the server does on every connect. Without it the control bar goes, the panel grows
+    // again, and a slow machine sees the reconnect that follows.
+    const connect = mocks.createClient.getMockImplementation()!;
+    mocks.createClient.mockImplementation((target, handlers) => {
+      queueMicrotask(() =>
+        handlers.onControl?.({ canOperate: true, controller: "you", generation: 2, dialog: null }),
+      );
+      return connect(target, handlers);
+    });
 
     await growPanel(screen);
 
