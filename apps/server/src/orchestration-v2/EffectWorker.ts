@@ -904,12 +904,11 @@ export const layerExecutor: Layer.Layer<
                     effect.request,
                   )
                 : nukoTellOwnerOfLostWork(
-                    nukoSql,
                     threads,
                     eventSink,
                     idAllocator,
                     effect.threadId,
-                    effect.request,
+                    effect.request.key,
                     effect.request.tellsOwner,
                   )
             ).pipe(

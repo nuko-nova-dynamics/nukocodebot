@@ -59,7 +59,8 @@ const assertChatSays = (...notices: ReadonlyArray<string>): Steps =>
       notices,
     ),
   );
-const STOPPED = `T3 Code restarted and stopped:\n- shell: ${JOB} (id job)`;
+const STOPPED =
+  "T3 Code restarted while it was running. If you are still waiting for something, ask this Bot what stopped.";
 
 beforeEach(resetMemoryControlStoreForTest);
 
@@ -144,27 +145,7 @@ describe("background work a restart stopped", () => {
       restarts,
       goesOn,
       answers(bot, "Noted."),
-      assertChatSays("T3 Code restarted and stopped:\n- shell: off the record"),
-    ),
-  );
-
-  it.effect("e8d8d3fd00 never names it when the hour off the record ended during the turn", () =>
-    story(
-      "off-the-record-hour-ends",
-      createsBots(bot),
-      ownerStarts(bot, "Off the record: a surprise"),
-      answers(bot, "Understood."),
-      Story.advance("50 minutes"),
-      ownerStarts(bot, "Export the price list"),
-      Story.advance("20 minutes"),
-      restarts,
-      Story.turnStarts(bot, /Continue where you left off/),
-      startsWork(3),
-      answers(bot, "It is running."),
-      restarts,
-      goesOn,
-      answers(bot, "Noted."),
-      assertChatSays("T3 Code restarted and stopped:\n- shell: off the record"),
+      assertChatSays(STOPPED),
     ),
   );
 
@@ -174,7 +155,7 @@ describe("background work a restart stopped", () => {
       when: "after he joined",
       before: [],
       after: startsCommand,
-      told: [`T3 Code restarted and stopped:\n- shell: ${JOB}`],
+      told: [STOPPED],
     },
   ])(
     "e8d8d3fd00 in a routine he joined, tells of work started $when: $told.length",
@@ -197,10 +178,10 @@ describe("background work a restart stopped", () => {
     {
       when: "once he wrote in it",
       joins: ownerJoins(bot, "Anything today?"),
-      told: [`T3 Code restarted and stopped:\n- shell: ${JOB}`],
+      told: [STOPPED],
     },
   ])(
-    "e8d8d3fd00 never names work of a turn that also reports private work, $when: $told.length",
+    "e8d8d3fd00 says nothing of work from a turn that also reports private work, $when: $told.length",
     ({ when, joins, told }) =>
       story(
         `mixed-turn-${when.replaceAll(" ", "-")}`,
