@@ -5,6 +5,7 @@ import {
   isBotPeerMessage,
   isBotSetupPromptCandidate,
   isBotSystemMessage,
+  botShownTextIds, // nuko:
 } from "@t3tools/contracts/bots";
 import {
   OrchestrationV2TurnItemJson,
@@ -580,10 +581,12 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             readonly run_id: string;
             readonly joined_by: string | null;
             readonly shows_whole: number;
+            readonly ended: number; // nuko:
           }>`
             SELECT run_id, json_extract(payload_json, '$.nukoOwnerJoinedItemId') AS joined_by,
               json_extract(payload_json, '$.nukoVisibility') = 'owner'
-                AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NULL AS shows_whole
+                AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NULL AS shows_whole,
+              completed_at IS NOT NULL AS ended
             FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
               AND json_extract(payload_json, '$.nukoVisibility') IN ('owner', 'owner_final_only')
@@ -592,6 +595,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             return {
               runId: run.run_id,
               from: run.shows_whole === 1 ? 0 : joined < 0 ? index.length : joined,
+              ended: run.ended === 1, // nuko:
             };
           })
         : [];
@@ -715,6 +719,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         };
         if (data.isBot && data.rendered === undefined) {
           let seenFirstUserMessage = false;
+          // nuko:
+          const joinedTexts: Array<{
+            readonly item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
+            readonly position: number;
+          }> = [];
           for (const payload of payloads) {
             if (payload.type === "user_input_request") {
               if (payload.runId !== null) {
@@ -771,8 +780,30 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               if (isHiddenRun(payload.runId, payload.position))
                 // nuko:
                 excludedPositions.add(payload.position);
+              // nuko: a turn the owner joined shows only the texts its chat shows.
+              else if ((shownFrom.get(payload.runId) ?? 0) > 0) {
+                const { item } = yield* decode(payload);
+                if (item.type === "assistant_message")
+                  joinedTexts.push({ item, position: payload.position });
+              }
             }
           }
+          // nuko:
+          const shownTexts = botShownTextIds(
+            joinedTexts.map(({ item }) => item),
+            {
+              activeRunId: null,
+              chatRunIds: new Set(
+                (data.chatRuns ?? []).flatMap(({ runId, ended }) => (ended ? [runId] : [])),
+              ),
+            },
+          );
+          for (const { item, position } of joinedTexts)
+            if (
+              !shownTexts.has(item.id) &&
+              (!includeSystem || ownerByRun.get(item.runId ?? "") === "peer")
+            )
+              excludedPositions.add(position);
         }
         const uncached: Array<FindPayload | RenderedDocument> = payloads.filter((row) => {
           if (excludedPositions.has(row.position)) return false; // nuko:
