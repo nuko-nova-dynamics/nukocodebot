@@ -1,16 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
-  DEFAULT_RSI_MEMORY_POLICY,
   EnvironmentId,
   EventId,
   MessageId,
-  type OrchestrationV2DomainEvent,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts/nuko/rsi";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

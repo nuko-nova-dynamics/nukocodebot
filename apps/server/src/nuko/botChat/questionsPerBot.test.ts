@@ -1,11 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type OrchestrationV2Run,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { nukoDraftEditOf, nukoDraftSendAnswer } from "@t3tools/shared/nuko/draftCard";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

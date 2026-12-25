@@ -1,4 +1,4 @@
-import type { NukoOwner } from "@t3tools/contracts";
+import type { NukoOwner } from "@t3tools/contracts/settings";
 
 import type { ScopedSettingsTarget } from "../components/settings/scopedSettings";
 

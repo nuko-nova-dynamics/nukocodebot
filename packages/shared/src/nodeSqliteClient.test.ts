@@ -640,6 +640,111 @@ const withLogLines = <A, E, R>(
     );
   });
 
+// nuko: the test clock measures the waits, so the machine's speed cannot add or remove a log line.
+const withSlowDatabase = <A, E, R>(
+  use: (
+    sql: SqlClient.SqlClient,
+    whileLocked: <B, E2, R2>(work: Effect.Effect<B, E2, R2>) => Effect.Effect<B, E2, R2>,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  withLogLines((lines) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-slow-" });
+      const filename = path.join(directory, "state.sqlite");
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE entries(name TEXT PRIMARY KEY)`;
+        const other = yield* Effect.acquireRelease(
+          Effect.sync(() => new NodeSqlite.DatabaseSync(filename, { timeout: 5_000 })),
+          (database) => Effect.sync(() => database.close()),
+        );
+        yield* use(sql, (work) =>
+          Effect.gen(function* () {
+            other.exec("BEGIN IMMEDIATE");
+            const running = yield* Effect.forkChild(work, { startImmediately: true });
+            yield* TestClock.adjust("3 seconds");
+            other.exec("COMMIT");
+            return yield* Fiber.join(running);
+          }),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(SqliteClient.layer({ filename, readerWorker: true, writerWorker: true })),
+      );
+      return (yield* Queue.takeAll(lines)).map(([level, message, details]) => {
+        const { caller, behind } = details as { caller: string; behind?: string };
+        return [level, message, caller, behind];
+      });
+    }),
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+// nuko:
+it.effect("a slow statement and the work behind it are each logged once, by name", () =>
+  Effect.gen(function* () {
+    const logged = yield* withSlowDatabase((sql, whileLocked) =>
+      whileLocked(
+        Effect.all(
+          [
+            sql`DELETE FROM entries`.pipe(Effect.withSpan("clearEntries")),
+            sql`INSERT INTO entries VALUES ('message')`.pipe(Effect.withSpan("saveMessage")),
+          ],
+          { concurrency: "unbounded" },
+        ),
+      ).pipe(Effect.repeat({ times: 1 })),
+    );
+    assert.deepEqual(logged, [
+      ["Warn", "Slow database statement", "clearEntries", undefined],
+      ["Warn", "Waited for the database", "saveMessage", "clearEntries"],
+    ]);
+  }),
+);
+
+// nuko:
+it.effect("a slow failure and a read that waited for a free reader are logged", () =>
+  Effect.gen(function* () {
+    const logged = yield* withSlowDatabase((sql, whileLocked) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO entries VALUES ('message')`;
+        const failure = yield* whileLocked(
+          sql`INSERT INTO entries VALUES ('message')`.pipe(Effect.withSpan("fails"), Effect.flip),
+        );
+        assert.equal(failure._tag, "SqlError");
+
+        const release = yield* Deferred.make<void>();
+        const holders = yield* Effect.forEach([1, 2, 3, 4], () =>
+          Effect.gen(function* () {
+            const entered = yield* Deferred.make<void>();
+            const holder = yield* Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              sql.withTransaction,
+              SqliteClient.readOnly,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* Deferred.await(entered);
+            return holder;
+          }),
+        );
+        const fifth = yield* sql`SELECT 1`.pipe(
+          Effect.withSpan("fifthRead"),
+          SqliteClient.readOnly,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("3 seconds");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(fifth);
+        yield* Effect.forEach(holders, Fiber.join);
+      }),
+    );
+    assert.deepEqual(logged, [
+      ["Warn", "Slow database statement", "fails", undefined],
+      ["Warn", "Waited for the database", "fifthRead", undefined],
+    ]);
+  }),
+);
+
 const readConnection = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
     const spans: Array<Tracer.Span> = [];

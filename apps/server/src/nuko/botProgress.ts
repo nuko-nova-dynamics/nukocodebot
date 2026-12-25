@@ -1,11 +1,7 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import {
-  CommandId,
-  nukoBotMessagePreview,
-  type OrchestrationV2DomainEvent,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotTextWithoutContent } from "@t3tools/contracts/bots";
+import { nukoIsBot, nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { nukoBotToolStatus } from "@t3tools/shared/nuko/botToolStatus";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -88,7 +84,7 @@ export const makeNukoBotProgress = (
     if (event.type === "message.updated") {
       const message = event.payload;
       if (message.role !== "assistant" || message.streaming || message.runId === null) return;
-      if (quotesHoldSecretValue(message.text)) return;
+      if (isBotTextWithoutContent(message.text) || quotesHoldSecretValue(message.text)) return;
       const text = nukoProgressLine(message.text);
       if (text === null) return;
       yield* writeProgress({

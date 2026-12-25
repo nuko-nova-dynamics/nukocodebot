@@ -1,13 +1,10 @@
-import {
-  type MessageId,
-  nukoIsBot,
-  type NukoBotCandidate,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type ProjectId,
-  type RsiMemoryPolicy,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
+import type { RsiMemoryPolicy } from "@t3tools/contracts/nuko/rsi";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts/orchestrationV2";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Clock from "effect/Clock";

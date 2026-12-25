@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { DEFAULT_NUKO_LAYOUT, type NukoLayout } from "@t3tools/contracts/settings";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";

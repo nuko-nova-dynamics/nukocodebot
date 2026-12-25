@@ -1,10 +1,8 @@
-import {
-  type ModelSelection,
-  type NukoRsiError,
-  OrchestrationV2ConversationMessageJson,
-  type TextGenerationError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import type { DayReviewModelFinding } from "@t3tools/provider-core/server/textGeneration";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

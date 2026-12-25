@@ -1,6 +1,7 @@
 import { nukoEmptySidebarLayout } from "@t3tools/client-runtime/nuko/bot-roster";
 import { nukoTeams } from "@t3tools/client-runtime/nuko/bot-teams";
-import { EnvironmentId, type NukoSidebarLayout, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../../test-fixtures";

@@ -7,7 +7,8 @@ import {
   enrollmentStatusLabel,
   sortEnrollments,
 } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import type { EnvironmentId, StandbyEnrollment } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { StandbyEnrollment } from "@t3tools/contracts/nuko/standbyChat";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

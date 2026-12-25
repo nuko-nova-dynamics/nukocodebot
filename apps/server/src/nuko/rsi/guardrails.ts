@@ -3,13 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import {
-  type RsiDomain,
-  type RsiImprovement,
-  type RsiMetricBag,
-  type RsiRiskTier,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  RsiDomain,
+  RsiImprovement,
+  RsiMetricBag,
+  RsiRiskTier,
+} from "@t3tools/contracts/nuko/rsi";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

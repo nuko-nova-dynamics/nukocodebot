@@ -1,11 +1,9 @@
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
-  RunId,
-  ThreadId,
   type OrchestrationV2ConversationMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { formatThreadLink as formatSharedThreadLink } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

@@ -1,15 +1,12 @@
-import {
-  NukoBotTitle,
-  NukoBotToolCheck,
-  OrchestratorMcpFailure,
-  ProjectId,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { NukoBotTitle } from "@t3tools/contracts/nuko";
+import { NukoBotToolCheck } from "@t3tools/contracts/nuko/botTools";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";

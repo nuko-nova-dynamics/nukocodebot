@@ -1,14 +1,13 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_BUDGET_VALUES,
-  ProjectId,
-  ThreadId,
   type RsiBudgetConfig,
   type RsiHillClimbPoint,
   type RsiImprovement,
   type RsiKnowledgeEntry,
   type RsiTelemetryCategorySummary,
   type RsiWeakness,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";

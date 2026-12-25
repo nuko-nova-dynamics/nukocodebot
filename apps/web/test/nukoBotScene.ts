@@ -1,9 +1,6 @@
-import {
-  NUKO_BOT_CHAT_WS_METHODS,
-  type NukoSidebarLayout,
-  type OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_BOT_CHAT_WS_METHODS, type NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { type ClientSettings, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";

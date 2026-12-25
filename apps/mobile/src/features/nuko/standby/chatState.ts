@@ -8,13 +8,11 @@ import {
   standbyRoute,
 } from "@t3tools/client-runtime/nuko/standby-chat";
 import { createStandbyChatEnvironmentAtoms } from "@t3tools/client-runtime/nuko/standby-chat";
-import type {
-  EnvironmentId,
-  ScopedThreadRef,
-  StandbyBotRef,
-  StandbyChatCopy,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StandbyBotRef, StandbyChatCopy } from "@t3tools/contracts/nuko/standbyChat";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../../connection/runtime";
 import { useEnvironments } from "../../../state/environments";

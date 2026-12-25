@@ -287,6 +287,7 @@ export const makeFxAdapter = Effect.fn("makeFxAdapter")(function* (options: FxAd
       yield* Effect.context<FileSystem.FileSystem | Path.Path>(), // nuko:
     ),
     selfInvocation: options.selfInvocation,
+    environment: options.environment,
     ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
     ...(options.testHooks === undefined ? {} : { testHooks: options.testHooks }),
   });

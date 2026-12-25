@@ -1,10 +1,8 @@
 import { buildUsageReviewChatMessage, formatRsiPercent } from "@t3tools/client-runtime/nuko/rsi";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type RsiTelemetryTriggerKind,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { RsiTelemetryTriggerKind } from "@t3tools/contracts/nuko/rsi";
 import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {

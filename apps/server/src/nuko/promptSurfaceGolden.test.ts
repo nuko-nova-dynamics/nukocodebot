@@ -4,12 +4,9 @@ import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import {
-  DEFAULT_RSI_BEHAVIOR_POLICY,
-  type NukoOwner,
-  type RsiBehaviorPolicy,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RSI_BEHAVIOR_POLICY, type RsiBehaviorPolicy } from "@t3tools/contracts/nuko/rsi";
+import type { NukoOwner } from "@t3tools/contracts/settings";
 import {
   t3AcpPromptWithInstructions,
   t3CodeOrchestrationInstructions,
@@ -18,7 +15,7 @@ import {
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { McpServer } from "effect/ai";
+import * as McpServer from "effect/ai/McpServer";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";

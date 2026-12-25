@@ -1,13 +1,15 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadTimelineItem,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { projectLocationFlags } from "../cli/config.ts";
 // thread.ts registers this command, so its values are read only when the command runs.

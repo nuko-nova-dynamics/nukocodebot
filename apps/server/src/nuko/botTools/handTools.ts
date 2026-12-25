@@ -1,9 +1,6 @@
-import {
-  type NukoBotCandidate,
-  nukoIsBot,
-  OrchestratorMcpFailure,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
