@@ -4,22 +4,30 @@ import * as NodeCrypto from "node:crypto";
 import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadTimelineItem } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { nukoBotRoster } from "../botRoster.ts";
+import { isManagedBox } from "../boxes/registry.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -30,8 +38,15 @@ import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 import { hasDomainSubject } from "./stateTransition.ts";
 
-/** How often silent project/orchestrator thread state sync checks for newly completed runs. */
+/** Fallback interval when domain events are unavailable; local and linked lanes use slower safety cadences. */
 const THREAD_STATE_SYNC_INTERVAL = "60 seconds";
+const LOCAL_SYNC_SAFETY_INTERVAL = "15 minutes";
+const LINKED_SYNC_SAFETY_INTERVAL = "5 minutes";
+const EVENT_COALESCE_DELAY = "1 second";
+const CONTINUATION_RETRY_DELAY = "5 seconds";
+const CONTINUATION_RETRY_MAX_DELAY = "60 seconds";
+const STREAM_RECONNECT_DELAY = "5 seconds";
+const LINKED_LIST_CONCURRENCY = 4;
 /** Only sync runs completed within this window so deploys never backfill ancient history. */
 const THREAD_STATE_SYNC_LOOKBACK_MS = 6 * 60 * 60_000;
 /** Recent OpenWork window for unwatched orchestrator threads whose project is not explicitly mapped. */
@@ -48,7 +63,7 @@ const LINKED_RPC_TIMEOUT_MS = 10_000;
 const MAX_LOCAL_THREADS_PER_PASS = 24;
 const MAX_SUMMARY_CHARS = 480;
 const PEER_BACKOFF_BASE_MS = 60_000;
-const PEER_BACKOFF_MAX_MS = 10 * 60_000;
+const PEER_BACKOFF_MAX_MS = 15 * 60_000;
 
 const SKIP_TITLE_RE =
   /^(?:sol\s+review\b|code\s+review\b|review\s+round\b|nightly\s+dream\b|\[dream\b)/iu;
@@ -347,6 +362,28 @@ export interface SyncRememberInput {
   readonly occurredAt: string;
 }
 
+export type ThreadStateSyncScope = "local" | "linked" | "all";
+
+export interface ThreadStateSyncPassResult {
+  readonly synced: number;
+  readonly hasMoreLocal: boolean;
+  readonly hasMoreLinked: boolean;
+  readonly hasLinkedTargets: boolean;
+}
+
+export interface ThreadStateSyncLoopOptions {
+  readonly domainEvents?:
+    | Stream.Stream<OrchestrationV2DomainEvent, Orchestrator.OrchestratorV2Error>
+    | undefined;
+  readonly coalesceDelay?: Duration.Input | undefined;
+  readonly localSafetyInterval?: Duration.Input | undefined;
+  readonly linkedSafetyInterval?: Duration.Input | undefined;
+  readonly fallbackPollInterval?: Duration.Input | undefined;
+  readonly retryDelay?: Duration.Input | undefined;
+  readonly maxRetryDelay?: Duration.Input | undefined;
+  readonly reconnectDelay?: Duration.Input | undefined;
+}
+
 export interface ThreadStateSyncDeps {
   readonly sql: SqlClient.SqlClient;
   readonly projections: Pick<
@@ -358,7 +395,7 @@ export interface ThreadStateSyncDeps {
   readonly remember: (input: SyncRememberInput) => Effect.Effect<boolean>;
   readonly linked?: {
     readonly forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "call" | "readThread">;
-    readonly links: Pick<PeerLinks.PeerLinks["Service"], "list">;
+    readonly links: Pick<PeerLinks.PeerLinks["Service"], "names">;
   };
   readonly lookbackMs?: number;
   readonly linkedRpcTimeoutMs?: number;
@@ -366,19 +403,24 @@ export interface ThreadStateSyncDeps {
 }
 
 export interface ThreadStateSyncState {
+  ensuredSql: SqlClient.SqlClient | null;
+  lastHasLinkedTargets: boolean;
+  readonly knownBotRouting: Map<ThreadId, string>;
   readonly peerBackoff: Map<string, { readonly next: number; readonly delay: number }>;
   openWorkCursor: number;
+  readonly openWorkSweepVisited: Set<string>;
   projectListCursor: number;
   readonly projectPageCursors: Map<string, number>;
   /** Carries partial progress for unusually large truncated replies across passes so no tail is skipped. */
   readonly pendingTruncatedItems: Map<
     string,
-    { readonly text: string; readonly nextOffset: number }
+    { readonly projectId: ProjectId | null; readonly text: string; readonly nextOffset: number }
   >;
   /** Carries backward-paging cursors and unread top gaps across passes when large replies exceed one pass's page budget. */
   readonly pendingBackfillPages: Map<
     string,
     {
+      readonly projectId: ProjectId | null;
       readonly itemsById: Map<string, OrchestratorMcpThreadTimelineItem>;
       readonly earlierPosition: number | null;
       readonly newestCoveredPosition: number;
@@ -388,13 +430,80 @@ export interface ThreadStateSyncState {
 }
 
 export const makeThreadStateSyncState = (): ThreadStateSyncState => ({
+  ensuredSql: null,
+  lastHasLinkedTargets: false,
+  knownBotRouting: new Map(),
   peerBackoff: new Map(),
   openWorkCursor: 0,
+  openWorkSweepVisited: new Set(),
   projectListCursor: 0,
   projectPageCursors: new Map(),
   pendingTruncatedItems: new Map(),
   pendingBackfillPages: new Map(),
 });
+
+const botRoutingSignature = (botConfig: ThreadBotConfig): string =>
+  JSON.stringify({
+    chief: botConfig.chief === true,
+    projects: (botConfig.projects ?? [])
+      .map((project) => `${project.environmentId}\0${project.projectId}`)
+      .toSorted(),
+  });
+
+const isMissingTableCause = (cause: Cause.Cause<unknown>): boolean =>
+  /no such table:/iu.test(Cause.pretty(cause));
+
+const keyEnvironmentId = (key: string): string => {
+  const sep = key.indexOf("\0");
+  return sep === -1 ? key : key.slice(0, sep);
+};
+
+function syncScopeForDomainEvent(
+  event: OrchestrationV2DomainEvent,
+  homeEnvironmentId: EnvironmentId,
+  knownBotRouting: ReadonlyMap<ThreadId, string>,
+): ThreadStateSyncScope | null {
+  switch (event.type) {
+    case "run.updated":
+    case "run.created":
+      return event.payload.status === "completed" ? "local" : null;
+    case "thread.created":
+    case "thread.unarchived":
+    case "thread.metadata-updated": {
+      if (nukoIsBot(event.payload)) {
+        const nextSignature = botRoutingSignature(event.payload.botConfig);
+        if (
+          event.type === "thread.metadata-updated" &&
+          knownBotRouting.get(event.payload.id) === nextSignature
+        ) {
+          return null;
+        }
+        const hasRemoteProject = (event.payload.botConfig.projects ?? []).some(
+          (project) =>
+            project.environmentId !== homeEnvironmentId && !isManagedBox(project.environmentId),
+        );
+        return hasRemoteProject ? "all" : "local";
+      }
+      if (
+        shouldSkipSyncedThread({
+          environmentId: "",
+          threadId: event.payload.id,
+          projectId: event.payload.projectId,
+          title: event.payload.title,
+          relationshipToParent: event.payload.lineage.relationshipToParent,
+          archived: event.payload.archivedAt !== null,
+          deletedAt:
+            event.payload.deletedAt === null ? null : DateTime.formatIso(event.payload.deletedAt),
+        })
+      ) {
+        return null;
+      }
+      return "local";
+    }
+    default:
+      return null;
+  }
+}
 
 const readWatermark = (
   sql: SqlClient.SqlClient,
@@ -438,8 +547,14 @@ const loadRoutineThreadIds = (sql: SqlClient.SqlClient) =>
   sql<{ readonly thread_id: string }>`
     SELECT thread_id FROM nuko_routine_runs WHERE thread_id IS NOT NULL
   `.pipe(
-    Effect.map((rows) => new Set(rows.map((row) => row.thread_id))),
-    Effect.orElseSucceed(() => new Set<string>()),
+    Effect.map((rows): ReadonlySet<string> | null => new Set(rows.map((row) => row.thread_id))),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.interrupt
+        : isMissingTableCause(cause)
+          ? Effect.succeed(new Set<string>() as ReadonlySet<string> | null)
+          : Effect.succeed(null as ReadonlySet<string> | null),
+    ),
   );
 
 const ACTIVE_LINKED_RUN_STATUSES = new Set([
@@ -456,7 +571,16 @@ const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
     WHERE changed_at >= ${sinceIso}
       AND state IN ('running', 'needsInput', 'ended', 'reported', 'closed')
     ORDER BY changed_at DESC
-  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OpenWorkOwnerRow>));
+  `.pipe(
+    Effect.map((rows): ReadonlyArray<OpenWorkOwnerRow> | null => rows),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.interrupt
+        : isMissingTableCause(cause)
+          ? Effect.succeed([] as ReadonlyArray<OpenWorkOwnerRow> | null)
+          : Effect.succeed(null as ReadonlyArray<OpenWorkOwnerRow> | null),
+    ),
+  );
 
 const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
   sql<{ readonly role: string; readonly text: string }>`
@@ -486,9 +610,29 @@ const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runI
 export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(function* (
   deps: ThreadStateSyncDeps,
   state: ThreadStateSyncState = makeThreadStateSyncState(),
+  options?: { readonly scope?: ThreadStateSyncScope | undefined },
 ) {
-  yield* ensureThreadStateSyncTable(deps.sql);
-  const roster = yield* nukoBotRoster(deps.projections).pipe(Effect.orElseSucceed(() => []));
+  const passScope = options?.scope ?? "all";
+  const runLocal = passScope === "all" || passScope === "local";
+  const runLinked = passScope === "all" || passScope === "linked";
+
+  if (state.ensuredSql !== deps.sql) {
+    yield* ensureThreadStateSyncTable(deps.sql);
+    state.ensuredSql = deps.sql;
+  }
+  const roster = yield* nukoBotRoster(deps.projections).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(null),
+    ),
+  );
+  if (roster === null) {
+    return {
+      synced: 0,
+      hasMoreLocal: runLocal,
+      hasMoreLinked: runLinked && deps.linked !== undefined,
+      hasLinkedTargets: deps.linked !== undefined && state.lastHasLinkedTargets,
+    };
+  }
   const bots: SyncBotEntry[] = roster.flatMap((thread) =>
     nukoIsBot(thread) && thread.deletedAt === null && thread.archivedAt === null
       ? [
@@ -501,7 +645,26 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         ]
       : [],
   );
-  if (bots.length === 0) return { synced: 0 };
+  const nextBotIds = new Set(bots.map((bot) => bot.id));
+  for (const existingId of state.knownBotRouting.keys()) {
+    if (!nextBotIds.has(existingId)) state.knownBotRouting.delete(existingId);
+  }
+  for (const bot of bots) {
+    state.knownBotRouting.set(bot.id, botRoutingSignature(bot.botConfig));
+  }
+  if (bots.length === 0) {
+    state.projectPageCursors.clear();
+    state.pendingBackfillPages.clear();
+    state.pendingTruncatedItems.clear();
+    state.openWorkSweepVisited.clear();
+    state.lastHasLinkedTargets = false;
+    return {
+      synced: 0,
+      hasMoreLocal: false,
+      hasMoreLinked: false,
+      hasLinkedTargets: false,
+    };
+  }
 
   const nowMs = yield* Clock.currentTimeMillis;
   const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
@@ -514,7 +677,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     DateTime.makeUnsafe(nowMs - Math.max(lookbackMs, OPEN_WORK_RECENT_WINDOW_MS)),
   );
   const homeEnvId = yield* deps.environmentId;
-  const openWorkRows = yield* loadOpenWorkRows(deps.sql, openWorkSinceIso);
+  const openWorkRowsResult = yield* loadOpenWorkRows(deps.sql, openWorkSinceIso);
+  const openWorkReadFailed = openWorkRowsResult === null;
+  const openWorkRows = openWorkRowsResult ?? [];
 
   const openWorkOwnersByKey = new Map<string, ThreadId[]>();
   for (const row of openWorkRows) {
@@ -524,7 +689,56 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     openWorkOwnersByKey.set(key, owners);
   }
 
+  const eligibleRemoteProjects = new Set<string>();
+  const eligibleRemoteEnvs = new Set<string>();
+  for (const bot of bots) {
+    for (const project of bot.botConfig.projects ?? []) {
+      if (project.environmentId === homeEnvId || isManagedBox(project.environmentId)) continue;
+      eligibleRemoteProjects.add(`${project.environmentId}\0${project.projectId}`);
+      eligibleRemoteEnvs.add(project.environmentId);
+    }
+  }
+  for (const row of openWorkRows) {
+    if (row.environment_id !== "" && !isManagedBox(row.environment_id)) {
+      eligibleRemoteEnvs.add(row.environment_id);
+    }
+  }
+  if (!openWorkReadFailed) {
+    const isPendingEntryEligible = (
+      key: string,
+      entry: { readonly projectId: ProjectId | null },
+    ) => {
+      const sep1 = key.indexOf("\0");
+      if (sep1 === -1) return false;
+      const envId = key.slice(0, sep1);
+      if (!eligibleRemoteEnvs.has(envId)) return false;
+      const rest = key.slice(sep1 + 1);
+      const sep2 = rest.indexOf("\0");
+      const threadId = sep2 === -1 ? rest : rest.slice(0, sep2);
+      if (openWorkOwnersByKey.has(`${envId}\0${threadId}`)) return true;
+      return entry.projectId !== null && eligibleRemoteProjects.has(`${envId}\0${entry.projectId}`);
+    };
+    for (const key of state.projectPageCursors.keys()) {
+      if (!eligibleRemoteProjects.has(key)) state.projectPageCursors.delete(key);
+    }
+    for (const [key, entry] of state.pendingBackfillPages) {
+      if (!isPendingEntryEligible(key, entry)) state.pendingBackfillPages.delete(key);
+    }
+    for (const [key, entry] of state.pendingTruncatedItems) {
+      if (!isPendingEntryEligible(key, entry)) state.pendingTruncatedItems.delete(key);
+    }
+    for (const key of state.openWorkSweepVisited) {
+      if (!eligibleRemoteEnvs.has(keyEnvironmentId(key))) state.openWorkSweepVisited.delete(key);
+    }
+  }
+  const hasLinkedTargets =
+    deps.linked !== undefined &&
+    (eligibleRemoteEnvs.size > 0 || (openWorkReadFailed && state.lastHasLinkedTargets));
+  state.lastHasLinkedTargets = hasLinkedTargets;
+
   let synced = 0;
+  let hasMoreLocal = runLocal && openWorkReadFailed;
+  let hasMoreLinked = runLinked && deps.linked !== undefined && openWorkReadFailed;
 
   const commitRunsForOwners = Effect.fn("ThreadStateSync.commitRuns")(function* (input: {
     readonly owners: ReadonlyArray<SyncBotEntry>;
@@ -540,6 +754,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     /** True only when every in-window completed run was inspected (so updatedAt may be checkpointed). */
     readonly allRunsInspected: boolean;
   }) {
+    let anyFailed = false;
     for (const owner of input.owners) {
       const watermark = yield* readWatermark(
         deps.sql,
@@ -575,6 +790,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
             .pipe(Effect.catchCause(() => Effect.succeed(false)));
           if (!saved) {
             failed = true;
+            anyFailed = true;
             break;
           }
           synced += 1;
@@ -607,157 +823,210 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         });
       }
     }
+    return anyFailed;
   });
 
   // 1. Local completed non-Bot threads (same machine as the owning Bot).
   // Filter to Bot-owned projects/parents/OpenWork threads in SQL with no premature row cap before
   // eligibility and watermark filtering, then process up to MAX_LOCAL_THREADS_PER_PASS eligible
   // threads with every unsynced run in ascending ordinal order.
-  const routineThreadIds = yield* loadRoutineThreadIds(deps.sql);
-  const localBotIds = bots.map((bot) => bot.id);
-  const localOwnedProjectIds = [
-    ...new Set(
-      bots.flatMap((bot) =>
-        (bot.botConfig.projects ?? [])
-          .filter((project) => project.environmentId === homeEnvId)
-          .map((project) => project.projectId),
+  if (runLocal) {
+    const routineThreadIds = yield* loadRoutineThreadIds(deps.sql);
+    const localBotIds = bots.map((bot) => bot.id);
+    const localOwnedProjectIds = [
+      ...new Set(
+        bots.flatMap((bot) =>
+          (bot.botConfig.projects ?? [])
+            .filter((project) => project.environmentId === homeEnvId)
+            .map((project) => project.projectId),
+        ),
       ),
-    ),
-  ];
-  const localOpenWorkThreadIds = [
-    ...new Set(openWorkRows.filter((row) => row.environment_id === "").map((row) => row.thread_id)),
-  ];
-  const localOwnershipFilters = [
-    ...(localOwnedProjectIds.length > 0
-      ? [deps.sql`t.project_id IN ${deps.sql.in(localOwnedProjectIds)}`]
-      : []),
-    ...(localOpenWorkThreadIds.length > 0
-      ? [deps.sql`t.thread_id IN ${deps.sql.in(localOpenWorkThreadIds)}`]
-      : []),
-    deps.sql`json_extract(t.payload_json, '$.groupedUnderThreadId') IN ${deps.sql.in(localBotIds)}`,
-    deps.sql`json_extract(t.payload_json, '$.lineage.parentThreadId') IN ${deps.sql.in(localBotIds)}`,
-  ];
-  const localRunRows = yield* deps.sql<LocalCandidateRunRow>`
-    SELECT
-      t.thread_id,
-      t.project_id,
-      t.title,
-      t.updated_at,
-      json_extract(t.payload_json, '$.groupedUnderThreadId') AS grouped_under,
-      json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
-      json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
-      r.ordinal,
-      r.completed_at,
-      r.run_id
-    FROM orchestration_v2_projection_threads AS t
-    INNER JOIN orchestration_v2_projection_runs AS r
-      ON r.thread_id = t.thread_id
-    WHERE t.deleted_at IS NULL
-      AND t.archived_at IS NULL
-      AND json_valid(t.payload_json)
-      AND json_extract(t.payload_json, '$.botConfig') IS NULL
-      AND COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
-      AND r.status = 'completed'
-      AND r.completed_at IS NOT NULL
-      AND r.completed_at >= ${cutoffIso}
-      AND (${deps.sql.or(localOwnershipFilters)})
-    ORDER BY r.completed_at ASC, r.ordinal ASC
-  `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<LocalCandidateRunRow>));
+    ];
+    const localOpenWorkThreadIds = [
+      ...new Set(
+        openWorkRows.filter((row) => row.environment_id === "").map((row) => row.thread_id),
+      ),
+    ];
+    const localOwnershipFilters = [
+      ...(localOwnedProjectIds.length > 0
+        ? [deps.sql`t.project_id IN ${deps.sql.in(localOwnedProjectIds)}`]
+        : []),
+      ...(localOpenWorkThreadIds.length > 0
+        ? [deps.sql`t.thread_id IN ${deps.sql.in(localOpenWorkThreadIds)}`]
+        : []),
+      deps.sql`json_extract(t.payload_json, '$.groupedUnderThreadId') IN ${deps.sql.in(localBotIds)}`,
+      deps.sql`json_extract(t.payload_json, '$.lineage.parentThreadId') IN ${deps.sql.in(localBotIds)}`,
+    ];
+    const localRunRows =
+      routineThreadIds === null
+        ? null
+        : yield* deps.sql<LocalCandidateRunRow>`
+      SELECT
+        t.thread_id,
+        t.project_id,
+        t.title,
+        t.updated_at,
+        json_extract(t.payload_json, '$.groupedUnderThreadId') AS grouped_under,
+        json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_thread_id,
+        json_extract(t.payload_json, '$.lineage.relationshipToParent') AS relationship_to_parent,
+        r.ordinal,
+        r.completed_at,
+        r.run_id
+      FROM orchestration_v2_projection_threads AS t
+      INNER JOIN orchestration_v2_projection_runs AS r
+        ON r.thread_id = t.thread_id
+      WHERE t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND json_valid(t.payload_json)
+        AND json_extract(t.payload_json, '$.botConfig') IS NULL
+        AND COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+        AND r.status = 'completed'
+        AND r.completed_at IS NOT NULL
+        AND r.completed_at >= ${cutoffIso}
+        AND (${deps.sql.or(localOwnershipFilters)})
+      ORDER BY r.completed_at ASC, r.ordinal ASC
+    `.pipe(
+            Effect.map((rows): ReadonlyArray<LocalCandidateRunRow> | null => rows),
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause)
+                ? Effect.interrupt
+                : Effect.succeed(null as ReadonlyArray<LocalCandidateRunRow> | null),
+            ),
+          );
 
-  const localRunsByThread = new Map<string, LocalCandidateRunRow[]>();
-  for (const row of localRunRows) {
-    if (routineThreadIds.has(row.thread_id)) continue;
-    const list = localRunsByThread.get(row.thread_id) ?? [];
-    list.push(row);
-    localRunsByThread.set(row.thread_id, list);
-  }
-
-  let processedLocalThreads = 0;
-  for (const [rawThreadId, threadRuns] of localRunsByThread) {
-    if (processedLocalThreads >= MAX_LOCAL_THREADS_PER_PASS) break;
-    const sample = threadRuns[0];
-    if (sample === undefined) continue;
-    const threadId = ThreadId.make(rawThreadId);
-    if (
-      shouldSkipSyncedThread({
-        environmentId: "",
-        threadId,
-        projectId: sample.project_id === null ? null : (sample.project_id as ProjectId),
-        title: sample.title,
-        relationshipToParent: sample.relationship_to_parent,
-      })
-    ) {
-      continue;
+    const localRunsByThread = new Map<string, LocalCandidateRunRow[]>();
+    if (localRunRows === null || routineThreadIds === null) {
+      hasMoreLocal = true;
+    } else {
+      for (const row of localRunRows) {
+        if (routineThreadIds.has(row.thread_id)) continue;
+        const list = localRunsByThread.get(row.thread_id) ?? [];
+        list.push(row);
+        localRunsByThread.set(row.thread_id, list);
+      }
     }
-    const localParents = [sample.grouped_under, sample.parent_thread_id]
-      .filter((id): id is string => id !== null && id !== "")
-      .map((id) => ThreadId.make(id));
-    const owners = resolveOwningBotsForThread({
-      bots,
-      environmentId: "",
-      homeEnvironmentId: homeEnvId,
-      projectId: sample.project_id === null ? null : (sample.project_id as ProjectId),
-      openWorkOwnerIds: openWorkOwnersByKey.get(`\0${rawThreadId}`),
-      localParentBotIds: localParents,
-    });
-    if (owners.length === 0) continue;
 
-    const ownerWatermarks = yield* Effect.forEach(owners, (owner) =>
-      readWatermark(deps.sql, owner.id, "", threadId).pipe(
-        Effect.map((wm) => wm?.last_run_ordinal ?? 0),
-      ),
-    );
-    const minAfterOrdinal = Math.min(...ownerWatermarks);
-    const orderedUnsynced = threadRuns
-      .filter((run) => run.ordinal > minAfterOrdinal)
-      .toSorted((left, right) => left.ordinal - right.ordinal);
-    if (orderedUnsynced.length === 0) continue;
+    let processedLocalThreads = 0;
+    for (const [rawThreadId, threadRuns] of localRunsByThread) {
+      const sample = threadRuns[0];
+      if (sample === undefined) continue;
+      const threadId = ThreadId.make(rawThreadId);
+      if (
+        shouldSkipSyncedThread({
+          environmentId: "",
+          threadId,
+          projectId: sample.project_id === null ? null : (sample.project_id as ProjectId),
+          title: sample.title,
+          relationshipToParent: sample.relationship_to_parent,
+        })
+      ) {
+        continue;
+      }
+      const localParents = [sample.grouped_under, sample.parent_thread_id]
+        .filter((id): id is string => id !== null && id !== "")
+        .map((id) => ThreadId.make(id));
+      const owners = resolveOwningBotsForThread({
+        bots,
+        environmentId: "",
+        homeEnvironmentId: homeEnvId,
+        projectId: sample.project_id === null ? null : (sample.project_id as ProjectId),
+        openWorkOwnerIds: openWorkOwnersByKey.get(`\0${rawThreadId}`),
+        localParentBotIds: localParents,
+      });
+      if (owners.length === 0) continue;
 
-    processedLocalThreads += 1;
-    const runs: SyncCompletedRun[] = [];
-    let allLocalRunsInspected = true;
-    for (const runRow of orderedUnsynced) {
-      const msgs = yield* readLocalRunMessages(deps.sql, threadId, runRow.run_id);
-      if (msgs === null) {
-        allLocalRunsInspected = false;
+      const ownerWatermarks = yield* Effect.forEach(owners, (owner) =>
+        readWatermark(deps.sql, owner.id, "", threadId).pipe(
+          Effect.map((wm) => wm?.last_run_ordinal ?? 0),
+        ),
+      );
+      const minAfterOrdinal = Math.min(...ownerWatermarks);
+      const orderedUnsynced = threadRuns
+        .filter((run) => run.ordinal > minAfterOrdinal)
+        .toSorted((left, right) => left.ordinal - right.ordinal);
+      if (orderedUnsynced.length === 0) continue;
+
+      if (processedLocalThreads >= MAX_LOCAL_THREADS_PER_PASS) {
+        hasMoreLocal = true;
         break;
       }
-      const finalAssistant =
-        msgs.findLast((m) => m.role === "assistant" && m.text.trim() !== "")?.text ?? "";
-      runs.push({
-        ordinal: runRow.ordinal,
-        completedAt: runRow.completed_at,
-        userMessages: msgs
-          .filter((m) => m.role === "user" && m.text.trim() !== "")
-          .map((m) => m.text),
-        finalAssistantMessage: finalAssistant,
+
+      processedLocalThreads += 1;
+      const runs: SyncCompletedRun[] = [];
+      let allLocalRunsInspected = true;
+      for (const runRow of orderedUnsynced) {
+        const msgs = yield* readLocalRunMessages(deps.sql, threadId, runRow.run_id);
+        if (msgs === null) {
+          allLocalRunsInspected = false;
+          hasMoreLocal = true;
+          break;
+        }
+        const finalAssistant =
+          msgs.findLast((m) => m.role === "assistant" && m.text.trim() !== "")?.text ?? "";
+        runs.push({
+          ordinal: runRow.ordinal,
+          completedAt: runRow.completed_at,
+          userMessages: msgs
+            .filter((m) => m.role === "user" && m.text.trim() !== "")
+            .map((m) => m.text),
+          finalAssistantMessage: finalAssistant,
+        });
+      }
+      const commitFailed = yield* commitRunsForOwners({
+        owners,
+        environmentId: "",
+        threadId,
+        threadTitle: sample.title,
+        threadUpdatedAt: allLocalRunsInspected ? sample.updated_at : null,
+        runs,
+        allRunsInspected: allLocalRunsInspected,
       });
+      if (commitFailed) hasMoreLocal = true;
     }
-    yield* commitRunsForOwners({
-      owners,
-      environmentId: "",
-      threadId,
-      threadTitle: sample.title,
-      threadUpdatedAt: allLocalRunsInspected ? sample.updated_at : null,
-      runs,
-      allRunsInspected: allLocalRunsInspected,
-    });
   }
 
   // 2. Linked-machine threads (e.g. orchestrator or project threads steered by the owner on another Mac).
-  if (deps.linked === undefined) return { synced };
+  if (!runLinked || deps.linked === undefined || !hasLinkedTargets) {
+    return { synced, hasMoreLocal, hasMoreLinked, hasLinkedTargets };
+  }
   const linked = deps.linked;
-  const allLinks = yield* linked.links.list.pipe(Effect.orElseSucceed(() => []));
+  const allLinks = yield* linked.links.names.pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(null),
+    ),
+  );
+  if (allLinks === null) {
+    return { synced, hasMoreLocal, hasMoreLinked: true, hasLinkedTargets };
+  }
+  const activeNonBoxLinkEnvs = new Set(
+    allLinks
+      .filter((link) => !isManagedBox(link.environmentId))
+      .map((link) => link.environmentId as string),
+  );
+  for (const key of state.projectPageCursors.keys()) {
+    if (!activeNonBoxLinkEnvs.has(keyEnvironmentId(key))) state.projectPageCursors.delete(key);
+  }
+  for (const key of state.pendingBackfillPages.keys()) {
+    if (!activeNonBoxLinkEnvs.has(keyEnvironmentId(key))) state.pendingBackfillPages.delete(key);
+  }
+  for (const key of state.pendingTruncatedItems.keys()) {
+    if (!activeNonBoxLinkEnvs.has(keyEnvironmentId(key))) state.pendingTruncatedItems.delete(key);
+  }
+  for (const key of state.openWorkSweepVisited) {
+    if (!activeNonBoxLinkEnvs.has(keyEnvironmentId(key))) state.openWorkSweepVisited.delete(key);
+  }
   const reachableLinks = new Map(
     allLinks
       .filter(
         (link) =>
-          DateTime.toEpochMillis(link.expiresAt) > nowMs &&
+          !isManagedBox(link.environmentId) &&
           (state.peerBackoff.get(link.environmentId)?.next ?? 0) <= nowMs,
       )
       .map((link) => [link.environmentId, link]),
   );
-  if (reachableLinks.size === 0) return { synced };
+  if (reachableLinks.size === 0) {
+    return { synced, hasMoreLocal, hasMoreLinked, hasLinkedTargets };
+  }
 
   const notePeerFailure = (envId: string) => {
     const prev = state.peerBackoff.get(envId);
@@ -810,34 +1079,56 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
 
   const projectQueryList = [...projectQueries.values()];
   const listBudget = Math.min(projectQueryList.length, Math.max(1, maxLinkedListCalls));
-  let listVisited = 0;
-  for (let i = 0; i < projectQueryList.length && listVisited < listBudget; i += 1) {
+  const selectedQueries: Array<{
+    readonly key: string;
+    readonly envId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly scopeBot: SyncBotEntry;
+  }> = [];
+  for (let i = 0; i < projectQueryList.length && selectedQueries.length < listBudget; i += 1) {
     const idx = (state.projectListCursor + i) % projectQueryList.length;
-    const { key, envId, projectId, scopeBot } = projectQueryList[idx]!;
-    if ((state.peerBackoff.get(envId)?.next ?? 0) > nowMs) continue;
-    listVisited += 1;
-    const cursor = state.projectPageCursors.get(key) ?? 0;
-    const scope: McpInvocationScope = linkedWorkerScope(
-      homeEnvId,
-      scopeBot.id,
-      scopeBot.providerInstanceId,
-    );
-    const listed = yield* linked.forwarding
-      .call(scope, OrchestratorToolkit.tools.t3_thread_list, envId, {
-        projectId,
-        cursor,
-        limit: MAX_LINKED_THREADS_PER_PROJECT,
-      })
-      .pipe(
-        Effect.timeout(linkedRpcTimeoutMs),
-        Effect.tap(() => Effect.sync(() => notePeerSuccess(envId))),
-        Effect.catchCause(() =>
-          Effect.sync(() => {
-            notePeerFailure(envId);
-            return null;
-          }),
-        ),
+    const query = projectQueryList[idx]!;
+    if ((state.peerBackoff.get(query.envId)?.next ?? 0) > nowMs) continue;
+    selectedQueries.push(query);
+  }
+
+  const listResults = yield* Effect.forEach(
+    selectedQueries,
+    (query) => {
+      const cursor = state.projectPageCursors.get(query.key) ?? 0;
+      const scope: McpInvocationScope = linkedWorkerScope(
+        homeEnvId,
+        query.scopeBot.id,
+        query.scopeBot.providerInstanceId,
       );
+      return linked.forwarding
+        .call(scope, OrchestratorToolkit.tools.t3_thread_list, query.envId, {
+          projectId: query.projectId,
+          cursor,
+          limit: MAX_LINKED_THREADS_PER_PROJECT,
+        })
+        .pipe(
+          Effect.timeout(linkedRpcTimeoutMs),
+          Effect.map((listed) => ({ query, listed })),
+          Effect.catchCause(() => Effect.succeed({ query, listed: null })),
+        );
+    },
+    { concurrency: LINKED_LIST_CONCURRENCY },
+  );
+
+  const peerBatchOutcome = new Map<string, { succeeded: boolean; failed: boolean }>();
+  for (const { query, listed } of listResults) {
+    const outcome = peerBatchOutcome.get(query.envId) ?? { succeeded: false, failed: false };
+    if (listed === null) outcome.failed = true;
+    else outcome.succeeded = true;
+    peerBatchOutcome.set(query.envId, outcome);
+  }
+  for (const [envId, outcome] of peerBatchOutcome) {
+    if (outcome.succeeded) notePeerSuccess(envId);
+    else if (outcome.failed) notePeerFailure(envId);
+  }
+
+  for (const { query, listed } of listResults) {
     if (listed === null) continue;
     // Page forward only while the oldest item on this page is still inside the lookback window.
     const oldestOnPageMs = listed.threads.reduce(
@@ -845,16 +1136,16 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       Number.POSITIVE_INFINITY,
     );
     if (listed.nextCursor !== null && oldestOnPageMs >= cutoffMs) {
-      state.projectPageCursors.set(key, listed.nextCursor);
+      state.projectPageCursors.set(query.key, listed.nextCursor);
     } else {
-      state.projectPageCursors.delete(key);
+      state.projectPageCursors.delete(query.key);
     }
-    const machineLabel = reachableLinks.get(envId)?.label ?? envId;
+    const machineLabel = reachableLinks.get(query.envId)?.label ?? query.envId;
     for (const thread of listed.threads) {
       if (Date.parse(thread.updatedAt) < cutoffMs) continue;
       if (
         shouldSkipSyncedThread({
-          environmentId: envId,
+          environmentId: query.envId,
           threadId: thread.threadId,
           projectId: thread.projectId,
           title: thread.title,
@@ -866,14 +1157,14 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       }
       const owners = resolveOwningBotsForThread({
         bots,
-        environmentId: envId,
+        environmentId: query.envId,
         homeEnvironmentId: homeEnvId,
         projectId: thread.projectId,
-        openWorkOwnerIds: openWorkOwnersByKey.get(`${envId}\0${thread.threadId}`),
+        openWorkOwnerIds: openWorkOwnersByKey.get(`${query.envId}\0${thread.threadId}`),
       });
       if (owners.length === 0) continue;
-      linkedCandidates.set(`${envId}\0${thread.threadId}`, {
-        environmentId: envId,
+      linkedCandidates.set(`${query.envId}\0${thread.threadId}`, {
+        environmentId: query.envId,
         threadId: thread.threadId,
         title: thread.title,
         machineLabel,
@@ -883,8 +1174,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       });
     }
   }
-  if (projectQueryList.length > 0 && listVisited > 0) {
-    state.projectListCursor = (state.projectListCursor + listVisited) % projectQueryList.length;
+  if (projectQueryList.length > 0 && selectedQueries.length > 0) {
+    state.projectListCursor =
+      (state.projectListCursor + selectedQueries.length) % projectQueryList.length;
   }
 
   // 2b. Include recent linked OpenWork threads even if the Bot has no project mapping for them.
@@ -896,7 +1188,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     const envId = row.environment_id as EnvironmentId;
     const threadId = ThreadId.make(row.thread_id);
     const key = `${envId}\0${threadId}`;
-    if (linkedCandidates.has(key)) continue;
+    if (linkedCandidates.has(key) || state.openWorkSweepVisited.has(key)) continue;
     if (shouldSkipSyncedThread({ environmentId: envId, threadId, title: row.title })) continue;
     const owners = resolveOwningBotsForThread({
       bots,
@@ -937,8 +1229,8 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     );
 
   let linkedReads = 0;
+  let hitLinkedReadCap = false;
   for (const candidate of linkedCandidates.values()) {
-    if (linkedReads >= MAX_LINKED_READS_PER_PASS) break;
     if ((state.peerBackoff.get(candidate.environmentId)?.next ?? 0) > nowMs) continue;
 
     // Skip reading when we know the thread's updatedAt has not moved since our last sync.
@@ -954,6 +1246,12 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         ),
       );
       if (!anyChanged.some(Boolean)) continue;
+    }
+
+    if (linkedReads >= MAX_LINKED_READS_PER_PASS) {
+      hitLinkedReadCap = true;
+      hasMoreLinked = true;
+      break;
     }
 
     linkedReads += 1;
@@ -981,6 +1279,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         archived: read.thread.archived,
       })
     ) {
+      if (candidate.updatedAt === null) {
+        state.openWorkSweepVisited.add(`${candidate.environmentId}\0${candidate.threadId}`);
+      }
       continue;
     }
 
@@ -1136,6 +1437,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     const hasUnreadPages = pendingGaps.length > 0 || earlierPosition !== null;
     if ((!topGapClosed || !hasContextForAllPending()) && hasUnreadPages) {
       state.pendingBackfillPages.set(backfillKey, {
+        projectId: read.thread.projectId,
         itemsById,
         earlierPosition,
         newestCoveredPosition,
@@ -1217,14 +1519,22 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
         }
         if (continuationFailed) {
           if (nextOffset !== null && fullText.length > (finalItem.text?.length ?? 0)) {
-            state.pendingTruncatedItems.set(progressKey, { text: fullText, nextOffset });
+            state.pendingTruncatedItems.set(progressKey, {
+              projectId: read.thread.projectId,
+              text: fullText,
+              nextOffset,
+            });
           }
           allRunsInspected = false;
           break;
         }
         if (truncated && nextOffset !== null) {
           // Still more chunks to fetch: preserve cursor across passes and do NOT checkpoint yet.
-          state.pendingTruncatedItems.set(progressKey, { text: fullText, nextOffset });
+          state.pendingTruncatedItems.set(progressKey, {
+            projectId: read.thread.projectId,
+            text: fullText,
+            nextOffset,
+          });
           allRunsInspected = false;
           break;
         }
@@ -1244,7 +1554,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
     const hasActiveRun =
       read.thread.activeRunId != null ||
       read.recentRuns.some((run) => ACTIVE_LINKED_RUN_STATUSES.has(run.status));
-    yield* commitRunsForOwners({
+    const commitFailed = yield* commitRunsForOwners({
       owners: candidate.owners,
       environmentId: candidate.environmentId,
       threadId: candidate.threadId,
@@ -1255,9 +1565,258 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       skipBelowCutoffOrdinal: pendingCompletedRuns.length === 0 ? skipBelowCutoffOrdinal : 0,
       allRunsInspected,
     });
+    if (commitFailed) hasMoreLinked = true;
+    else if (candidate.updatedAt === null && allRunsInspected) {
+      state.openWorkSweepVisited.add(backfillKey);
+    }
   }
 
-  return { synced };
+  if (!hitLinkedReadCap) {
+    state.openWorkSweepVisited.clear();
+  }
+
+  const hasActivePendingKey = (keys: Iterable<string>) => {
+    for (const key of keys) {
+      const envId = keyEnvironmentId(key);
+      if (
+        reachableLinks.has(envId as EnvironmentId) &&
+        (state.peerBackoff.get(envId)?.next ?? 0) <= nowMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (
+    hasActivePendingKey(state.pendingBackfillPages.keys()) ||
+    hasActivePendingKey(state.pendingTruncatedItems.keys()) ||
+    hasActivePendingKey(state.projectPageCursors.keys())
+  ) {
+    hasMoreLinked = true;
+  }
+
+  return { synced, hasMoreLocal, hasMoreLinked, hasLinkedTargets };
+});
+
+export const startThreadStateSyncLoop = Effect.fn("ThreadStateSync.loop")(function* (
+  deps: ThreadStateSyncDeps,
+  state: ThreadStateSyncState = makeThreadStateSyncState(),
+  options?: ThreadStateSyncLoopOptions,
+) {
+  const homeEnvId = yield* deps.environmentId;
+  const coalesceDelayMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.coalesceDelay ?? EVENT_COALESCE_DELAY),
+  );
+  const localSafetyIntervalMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.localSafetyInterval ?? LOCAL_SYNC_SAFETY_INTERVAL),
+  );
+  const linkedSafetyIntervalMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.linkedSafetyInterval ?? LINKED_SYNC_SAFETY_INTERVAL),
+  );
+  const fallbackPollIntervalMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.fallbackPollInterval ?? THREAD_STATE_SYNC_INTERVAL),
+  );
+  const retryDelayMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.retryDelay ?? CONTINUATION_RETRY_DELAY),
+  );
+  const maxRetryDelayMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.maxRetryDelay ?? CONTINUATION_RETRY_MAX_DELAY),
+  );
+  const reconnectDelayMs = Duration.toMillis(
+    Duration.fromInputUnsafe(options?.reconnectDelay ?? STREAM_RECONNECT_DELAY),
+  );
+
+  let linkedTargetsActive = false;
+
+  const runPassSafe = (scope: "local" | "linked") =>
+    syncBotThreadStatesPass(deps, state, { scope }).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Silent thread state memory sync pass failed.", { cause }).pipe(
+              Effect.as({
+                synced: 0,
+                hasMoreLocal: scope === "local",
+                hasMoreLinked: scope === "linked" && deps.linked !== undefined,
+                hasLinkedTargets: deps.linked !== undefined && linkedTargetsActive,
+              } satisfies ThreadStateSyncPassResult),
+            ),
+      ),
+    );
+
+  const makeLane = (config: {
+    readonly scope: "local" | "linked";
+    readonly getSafetyIntervalMs: () => number | null;
+    readonly hasMore: (result: ThreadStateSyncPassResult) => boolean;
+    readonly onResult: (result: ThreadStateSyncPassResult) => Effect.Effect<void>;
+  }) => {
+    let currentWake: Deferred.Deferred<void> | null = null;
+    let pendingAtMs: number | null = null;
+    let nextSafetyAtMs: number | null = null;
+    let retryStreak = 0;
+
+    const wakeNow = () => {
+      const wake = currentWake;
+      return wake === null ? Effect.void : Deferred.succeed(wake, undefined).pipe(Effect.asVoid);
+    };
+
+    const schedule = (delayMs: number) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((nowMs) => {
+          const dueAt = nowMs + delayMs;
+          pendingAtMs = pendingAtMs === null ? dueAt : Math.min(pendingAtMs, dueAt);
+          return wakeNow();
+        }),
+      );
+
+    const start = Effect.forever(
+      Effect.gen(function* () {
+        const nowMs = yield* Clock.currentTimeMillis;
+        let shouldRun = false;
+        let waitMs: number | null = null;
+
+        if (pendingAtMs !== null) {
+          if (pendingAtMs <= nowMs) {
+            shouldRun = true;
+            pendingAtMs = null;
+          } else {
+            waitMs = pendingAtMs - nowMs;
+          }
+        }
+
+        const safetyInterval = config.getSafetyIntervalMs();
+        if (safetyInterval === null) {
+          nextSafetyAtMs = null;
+        } else if (nextSafetyAtMs !== null) {
+          if (nextSafetyAtMs <= nowMs) {
+            shouldRun = true;
+            nextSafetyAtMs = null;
+          } else {
+            const safetyWait = nextSafetyAtMs - nowMs;
+            waitMs = waitMs === null ? safetyWait : Math.min(waitMs, safetyWait);
+          }
+        }
+
+        if (shouldRun) {
+          const result = yield* runPassSafe(config.scope);
+          const afterMs = yield* Clock.currentTimeMillis;
+          yield* config.onResult(result);
+
+          const nextSafety = config.getSafetyIntervalMs();
+          nextSafetyAtMs = nextSafety === null ? null : nowMs + nextSafety;
+
+          if (config.hasMore(result)) {
+            const delayMs = Math.min(retryDelayMs * 2 ** Math.min(retryStreak, 6), maxRetryDelayMs);
+            retryStreak = result.synced > 0 ? 0 : retryStreak + 1;
+            const retryAt = afterMs + delayMs;
+            pendingAtMs = pendingAtMs === null ? retryAt : Math.min(pendingAtMs, retryAt);
+          } else {
+            retryStreak = 0;
+          }
+          return;
+        }
+
+        const wake = Deferred.makeUnsafe<void>();
+        currentWake = wake;
+        const timerFiber =
+          waitMs === null
+            ? null
+            : yield* Effect.sleep(Duration.millis(waitMs)).pipe(
+                Effect.andThen(Deferred.succeed(wake, undefined)),
+                Effect.asVoid,
+                Effect.forkChild({ startImmediately: true }),
+              );
+        yield* Deferred.await(wake).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              if (currentWake === wake) currentWake = null;
+              return timerFiber === null ? Effect.void : Fiber.interrupt(timerFiber);
+            }),
+          ),
+        );
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    return { schedule, wakeNow, start };
+  };
+
+  const linkedLane =
+    deps.linked === undefined
+      ? null
+      : makeLane({
+          scope: "linked",
+          getSafetyIntervalMs: () =>
+            options?.domainEvents === undefined
+              ? fallbackPollIntervalMs
+              : linkedTargetsActive
+                ? linkedSafetyIntervalMs
+                : null,
+          hasMore: (result) => result.hasMoreLinked,
+          onResult: (result) =>
+            Effect.sync(() => {
+              linkedTargetsActive = result.hasLinkedTargets;
+            }),
+        });
+
+  const localLane = makeLane({
+    scope: "local",
+    getSafetyIntervalMs: () =>
+      options?.domainEvents === undefined ? fallbackPollIntervalMs : localSafetyIntervalMs,
+    hasMore: (result) => result.hasMoreLocal,
+    onResult: (result) =>
+      Effect.suspend(() => {
+        const wasLinkedActive = linkedTargetsActive;
+        linkedTargetsActive = result.hasLinkedTargets;
+        if (linkedLane === null) return Effect.void;
+        if (!wasLinkedActive && linkedTargetsActive) {
+          return linkedLane.schedule(0);
+        }
+        if (wasLinkedActive && !linkedTargetsActive) {
+          return linkedLane.wakeNow();
+        }
+        return Effect.void;
+      }),
+  });
+
+  const scheduleScope = Effect.fn("ThreadStateSync.scheduleScope")(function* (
+    scope: ThreadStateSyncScope,
+    delayMs: number,
+  ) {
+    if (scope === "all" || scope === "local") {
+      yield* localLane.schedule(delayMs);
+    }
+    if ((scope === "all" || scope === "linked") && linkedLane !== null) {
+      yield* linkedLane.schedule(delayMs);
+    }
+  });
+
+  if (options?.domainEvents !== undefined) {
+    const events = options.domainEvents;
+    const listen = (): Effect.Effect<void> =>
+      Stream.runForEach(events, (event) => {
+        const scope = syncScopeForDomainEvent(event, homeEnvId, state.knownBotRouting);
+        return scope === null ? Effect.void : scheduleScope(scope, coalesceDelayMs);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Thread state sync domain event stream failed; reconnecting.", {
+                cause,
+              }).pipe(
+                Effect.andThen(Effect.sleep(Duration.millis(reconnectDelayMs))),
+                Effect.andThen(scheduleScope(linkedTargetsActive ? "all" : "local", 0)),
+                Effect.andThen(Effect.suspend(listen)),
+              ),
+        ),
+      );
+    yield* listen().pipe(Effect.forkScoped({ startImmediately: true }));
+  }
+
+  yield* localLane.schedule(0);
+  if (linkedLane !== null) {
+    yield* linkedLane.start;
+  }
+  yield* localLane.start;
 });
 
 /** Background layer running silent thread state sync into each owning Bot's memory. */
@@ -1276,6 +1835,7 @@ export function threadStateSyncLayer(settings: MemorySettings = configuredSettin
       const environment = yield* ServerEnvironment.ServerEnvironment;
       const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
       const linksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+      const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
       const memory = BotMemory.make(
         settings,
         Effect.fn("ThreadStateSync.findBotConfig")(function* (
@@ -1309,7 +1869,7 @@ export function threadStateSyncLayer(settings: MemorySettings = configuredSettin
         Option.isSome(forwardingOpt) && Option.isSome(linksOpt)
           ? { forwarding: forwardingOpt.value, links: linksOpt.value }
           : undefined;
-      const runPass = syncBotThreadStatesPass(
+      yield* startThreadStateSyncLoop(
         {
           sql,
           projections,
@@ -1324,14 +1884,9 @@ export function threadStateSyncLayer(settings: MemorySettings = configuredSettin
           ...(linked === undefined ? {} : { linked }),
         },
         state,
-      ).pipe(
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Silent thread state memory sync pass failed.", { cause }),
-        ),
-      );
-      yield* Effect.forever(Effect.andThen(Effect.sleep(THREAD_STATE_SYNC_INTERVAL), runPass)).pipe(
-        Effect.forkScoped,
+        Option.isSome(orchestratorOpt)
+          ? { domainEvents: orchestratorOpt.value.streamReactorEvents("lifecycle") }
+          : undefined,
       );
     }),
   );
