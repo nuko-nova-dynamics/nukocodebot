@@ -1,7 +1,7 @@
 import type { NukoTeam } from "@t3tools/client-runtime/nuko/bot-teams";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useGT } from "gt-react";
 import { ChevronDownIcon, FolderPlusIcon, PinIcon } from "lucide-react";
 import type { ReactNode } from "react";

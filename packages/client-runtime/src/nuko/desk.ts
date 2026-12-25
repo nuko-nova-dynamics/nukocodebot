@@ -12,17 +12,16 @@ import {
 } from "../state/models.ts";
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
-import {
-  type EnvironmentId,
-  type NukoBotChatState,
-  type NukoBotQuestion,
-  type NukoInstructionsProposal,
-  type NukoProposalsWaiting,
-  nukoBotMessagePreview,
-  nukoIsBot,
-  type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoBotMessagePreview, nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  NukoBotChatState,
+  NukoBotQuestion,
+  NukoInstructionsProposal,
+  NukoProposalsWaiting,
+} from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>

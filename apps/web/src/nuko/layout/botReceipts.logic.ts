@@ -1,10 +1,10 @@
 import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2UserInputQuestion,
-  ProviderRequestKind,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 
 import type { MessagesTimelineRow } from "~/components/chat/MessagesTimeline.logic";
 import type { TimelineEntry } from "~/session-logic";

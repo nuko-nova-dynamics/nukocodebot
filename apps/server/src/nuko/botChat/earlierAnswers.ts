@@ -1,4 +1,5 @@
-import type { NukoBotQuestionAnswer, NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotQuestionAnswer, NukoBotQuestionOption } from "@t3tools/contracts/nuko/botChat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

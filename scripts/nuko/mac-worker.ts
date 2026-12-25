@@ -388,6 +388,41 @@ function maskSecrets(text: string) {
 
 const tail = (text: string, lines: number) => text.trimEnd().split("\n").slice(-lines).join("\n");
 
+const maxFailedTestsNamed = 40;
+const maxLineLength = 400;
+
+export function failureDetail(exit: string, log: string) {
+  const lines = maskSecrets(log.replace(/\u001b\[[0-9;]*m/g, "")).split("\n");
+  const isFailedTest = (line: string) => /^\s*FAIL\s.*\.(?:test|spec)\.[cm]?[jt]sx?\b/.test(line);
+  const isProgress = (line: string) =>
+    /^\s*(?:[✓×↓❯⎯]|(?:Test Files|Tests|Start at|Duration)\s\s)/.test(line);
+  const errorByTest = new Map<string, string>();
+  for (const [index, line] of lines.entries()) {
+    if (!isFailedTest(line)) continue;
+    const test = line.trim().replace(/\s+/g, " ");
+    if (errorByTest.has(test)) continue;
+    const rest = lines.slice(index + 1);
+    const endOfFailure = rest.findIndex((next) => /⎯\[\d+\/\d+\]⎯/.test(next));
+    const failure = rest
+      .slice(0, endOfFailure < 0 ? undefined : endOfFailure)
+      .filter((next) => next.trim() !== "" && !isFailedTest(next) && !isProgress(next));
+    const errorAmongOutputOfParallelSuites =
+      failure.find((next) => /^\s*\w*(?:Error|Failure)\b/.test(next)) ?? failure[0] ?? "";
+    errorByTest.set(test, errorAmongOutputOfParallelSuites.trim());
+  }
+  const unnamed = errorByTest.size - maxFailedTestsNamed;
+  return [
+    `exit ${maskSecrets(exit)}`,
+    ...[...errorByTest]
+      .slice(0, maxFailedTestsNamed)
+      .flatMap(([test, error]) => [test, `  ${error}`]),
+    ...(unnamed > 0 ? [`${unnamed} more failed tests`] : []),
+    ...tail(lines.join("\n"), 60).split("\n"),
+  ]
+    .map((line) => line.slice(0, maxLineLength))
+    .join("\n");
+}
+
 /**
  * Docker for this run: the CLI alone on PATH, a config with only Docker Desktop's CLI plugins, and
  * its socket. With its keychain helpers on PATH the CLI asks the keychain for registry
@@ -790,11 +825,9 @@ node apps/server/node_modules/playwright-core/cli.js install --only-shell chromi
     else {
       record.status = "failed";
       failed = check.name;
-      record.detail = maskSecrets(
-        [
-          `exit ${result.error ? String(result.error) : (result.status ?? result.signal)}`,
-          tail(NodeFS.readFileSync(log, "utf8"), 60),
-        ].join("\n"),
+      record.detail = failureDetail(
+        String(result.error ?? result.status ?? result.signal),
+        NodeFS.readFileSync(log, "utf8"),
       );
     }
     if (check.name === "upstream baseline" && record.status === "passed") {

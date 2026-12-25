@@ -2,11 +2,9 @@ import {
   nukoApprovalDeliveryStatus,
   nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
-import type {
-  ProviderApprovalDecision,
-  RuntimeRequestId,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";

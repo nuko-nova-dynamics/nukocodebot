@@ -1,5 +1,5 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import { useAtomValue } from "@effect/atom-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   applyNukoBotNotificationsChange,
   type NukoBotNotificationsChange,
@@ -8,8 +8,8 @@ import {
   type NukoNotifyLevel,
   nukoNotifyLevel,
   nukoUrgentAlerts,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
+import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";

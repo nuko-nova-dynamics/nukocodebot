@@ -1,18 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, describe, it } from "@effect/vitest";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BotError, type ThreadBotConfig } from "@t3tools/contracts/bots";
 import {
-  BotError,
-  MessageId,
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
-  ProviderInstanceId,
   ROUTINE_NOTHING_TO_REPORT,
-  RunId,
-  ScheduledTaskId,
-  ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

@@ -1,5 +1,5 @@
 import { nukoBotPresence, nukoBotStepOf } from "@t3tools/client-runtime/nuko/bot-transcript";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
