@@ -398,7 +398,7 @@ const flag = (name) => args[args.indexOf(name) + 1];
 if (args[0] === "snapshot" && args[1] === "ls") {
   const day = 86_400_000;
   const copy = (name, age) => ({ name, createdAt: new Date(Date.now() - age * day).toISOString() });
-  process.stdout.write(JSON.stringify([copy("nra-old-seed-copy", 2), copy("nra-new-seed-copy", 0.1), copy("nuko-test-base-x", 9)]));
+  process.stdout.write(JSON.stringify([copy("nra-2612230345-61f6a3-seed-copy", 2), copy("nts-2612250345-0a1b2c-seed-copy", 0.1), copy("nra-backup-seed-copy", 9), copy("nuko-test-base-x", 9)]));
   process.exit(0);
 }
 if (args[0] === "ls") {
@@ -473,7 +473,7 @@ process.stdout.write(JSON.stringify({ id: name + "-id", name }));
   it("deletes only the old seed copies a stopped run left", async () => {
     await withFakeInstabox([], async (calls) => {
       await sweepDead(() => {});
-      expect(calls()).toEqual(["snapshot rm nra-old-seed-copy"]);
+      expect(calls()).toEqual(["snapshot rm nra-2612230345-61f6a3-seed-copy"]);
     });
   });
 

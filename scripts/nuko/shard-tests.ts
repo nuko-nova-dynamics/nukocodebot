@@ -572,7 +572,10 @@ async function sweepDead(log: Log) {
       ? (JSON.parse(listed.stdout) as Array<{ name: string; createdAt: string }>)
       : [];
   for (const { name, createdAt } of copies)
-    if (/^n(?:ra|ts)-.*-seed-copy$/.test(name) && Date.now() - Date.parse(createdAt) > 86_400_000) {
+    if (
+      /^n(?:ra|ts)-\d{10}-[0-9a-f]{6}-seed-copy$/.test(name) &&
+      Date.now() - Date.parse(createdAt) > 86_400_000
+    ) {
       log(`deleting snapshot ${name} left by an interrupted run`);
       await instabox(["snapshot", "rm", "--yes", name], 120_000);
     }
