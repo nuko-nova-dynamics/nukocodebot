@@ -15,7 +15,7 @@ import type {
 } from "./ProjectionStore.ts";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { nukoOwnerMayWait } from "../nuko/lostWork.ts"; // nuko:
+import { nukoOwnerMayWait, nukoStoppedWorkOf } from "../nuko/lostWork.ts"; // nuko:
 import { nukoSkipRestartContinuation } from "../nuko/memory/dream.ts"; // nuko:
 import { nukoOwedAfterRestart } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
@@ -329,6 +329,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         createdBy: "agent",
         creationSource: "server",
         restartContinuationOfRunId: input.sourceRunId,
+        ...nukoStoppedWorkOf(note.work), // nuko: whether the owner sees what comes of it now
         ...(noteText !== undefined && note.settled
           ? { restartBackgroundWorkOnly: true as const }
           : {}),
