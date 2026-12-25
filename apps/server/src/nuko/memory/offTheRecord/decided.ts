@@ -17,7 +17,7 @@ export const continuesRunOf = (payload: string) => `COALESCE(
 
 export const ENDED_EARLY = "('interrupted', 'failed', 'cancelled')";
 
-const aTurnCompleted = (message: string) => `EXISTS (
+export const aTurnCompleted = (message: string) => `EXISTS (
   SELECT 1 FROM ${RUNS} own
   WHERE own.run_id = ${message}.run_id AND (
     own.status = 'completed'

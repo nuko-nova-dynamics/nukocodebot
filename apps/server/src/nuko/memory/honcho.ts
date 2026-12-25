@@ -190,7 +190,8 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     bot: ThreadId,
     messageIds: ReadonlyArray<string>,
   ) {
-    yield* Effect.forEach(messageIds, (id) => send.cancel(bot, id), { discard: true });
+    const waiting = yield* Effect.forEach(messageIds, (id) => send.cancel(bot, id));
+    const mayStillArrive = waiting.some((state) => state === "sending" || state === "kept");
     const holdsNone = yield* call(
       `/${workspace}/sessions/${botSession(bot)}/messages/list?size=1`,
       { filters: { metadata: { nuko_message_id: { in: messageIds } } } },
@@ -199,7 +200,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       Effect.map((page) => isMessagePage(page) && page.items.length === 0),
       Effect.orElseSucceed(() => false),
     );
-    return holdsNone
+    return holdsNone && !mayStillArrive
       ? ({ removed: true } as ForgetResult)
       : ({
           removed: false,

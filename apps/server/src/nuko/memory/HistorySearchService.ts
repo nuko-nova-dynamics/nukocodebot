@@ -20,6 +20,7 @@ import {
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
 import { messageIsDecided } from "./offTheRecord/decided.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
 export const HISTORY_SEARCH_MAX_CHARS = 2_000;
@@ -364,33 +365,19 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
 
   // A reply is withheld with the owner message it answers (an incognito or forgotten turn).
   // Every user message in the run counts, so a steer sent while incognito also withholds the reply,
-  // and so do those of the runs it continues, so a reply after a restart or Resume is withheld too.
-  const continuedRunExpr = sql`
-    COALESCE(
-      json_extract(continued.payload_json, '$.restartContinuationOfRunId'),
-      json_extract(continued.payload_json, '$.usageLimitContinuationOfRunId'),
-      json_extract(continued.payload_json, '$.manualContinuationOfRunId')
-    )
-  `;
+  // and so do those of the other runs of its turn, so a reply after a restart, a Resume or a stop is
+  // withheld too.
   const triggerMessageIdsExpr = sql`
     CASE WHEN messages.role = 'assistant' AND messages.run_id IS NOT NULL THEN (
-      WITH RECURSIVE turn_runs(run_id) AS (
-        SELECT messages.run_id
-        UNION
-        SELECT ${continuedRunExpr}
-        FROM orchestration_v2_projection_runs AS continued
-        INNER JOIN turn_runs ON continued.run_id = turn_runs.run_id
-        WHERE ${continuedRunExpr} IS NOT NULL
-      )
       SELECT json_group_array(json_object(
         'id', trigger_msg.message_id,
         'text', CASE WHEN json_valid(trigger_msg.payload_json)
           THEN json_extract(trigger_msg.payload_json, '$.text') END,
-        'waits', json_valid(trigger_msg.payload_json) AND NOT ${messageIsDecided(sql, "trigger_msg")}
+        'waits', json_valid(trigger_msg.payload_json) AND ${keepsItsAnswerOut(sql, "trigger_msg")}
       ))
       FROM orchestration_v2_projection_messages AS trigger_msg
       WHERE trigger_msg.thread_id = messages.thread_id
-        AND trigger_msg.run_id IN (SELECT run_id FROM turn_runs)
+        AND trigger_msg.run_id IN ${runsOfTheTurn(sql, sql.literal("messages.run_id"))}
         AND trigger_msg.role = 'user'
     ) END
   `;

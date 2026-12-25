@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { type Case, covered, grade, readSentences } from "./grade.ts";
+import { type Case, covered, grade, isComplete, readSentences } from "./grade.ts";
 
 const hour = (...messages: ReadonlyArray<string>) => ({ messages, covers: "hour" as const });
 const only = (...messages: ReadonlyArray<string>) => ({ messages, covers: "message" as const });
@@ -38,6 +38,15 @@ describe("off-the-record grader", () => {
     expect(grade(limited, [only("Off the record")])).toBe("right");
     expect(grade(limited, [hour("Off the record")])).toBe("too much kept out");
     expect(covered([only("a"), hour("b")])).toBe("hour");
+  });
+
+  it("does not grade a run that broke off", () => {
+    const talk: Case = { id: "c", kind: "conversation", turns: ["One.", "Two.", "Three."] };
+    expect(isComplete(talk, 3, 0)).toBe(true);
+    expect(isComplete(talk, 2, 0)).toBe(false);
+    expect(isComplete(talk, 3, null)).toBe(false);
+    expect(isComplete({ ...talk, together: true }, 1, 0)).toBe(true);
+    expect(isComplete({ ...talk, together: true }, 0, 0)).toBe(false);
   });
 
   it("names a private file's sentences by line only", () => {

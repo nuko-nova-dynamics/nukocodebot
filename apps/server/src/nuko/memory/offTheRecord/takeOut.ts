@@ -9,6 +9,7 @@ import { parseMemoryCorrection } from "../corrections.ts";
 import { invalidateTurnRecallCache } from "../engines.ts";
 import { learners } from "./learners.ts";
 import { ownerCorrectionSaveId } from "./learnTurn.ts";
+import { runsThatAnswer } from "./turnRuns.ts";
 
 interface Said {
   readonly id: string;
@@ -21,18 +22,8 @@ const answersTo = (sql: SqlClient.SqlClient, messages: ReadonlyArray<Said>) => {
   return runIds.length === 0
     ? Effect.succeed([])
     : sql<{ readonly id: string }>`
-        SELECT DISTINCT m.message_id AS id
-        FROM orchestration_v2_projection_runs own
-        CROSS JOIN orchestration_v2_projection_runs answering
-          ON answering.thread_id = own.thread_id AND answering.ordinal >= own.ordinal
-          AND answering.ordinal <= COALESCE((
-            SELECT done.ordinal FROM orchestration_v2_projection_runs done
-            WHERE done.thread_id = own.thread_id AND done.ordinal >= own.ordinal
-              AND +done.status = 'completed'
-            ORDER BY done.ordinal LIMIT 1
-          ), own.ordinal)
-        CROSS JOIN orchestration_v2_projection_messages m ON m.run_id = answering.run_id
-        WHERE ${sql.in("own.run_id", runIds)} AND m.role = 'assistant'
+        SELECT message_id AS id FROM orchestration_v2_projection_messages
+        WHERE run_id IN ${runsThatAnswer(sql, runIds)} AND role = 'assistant'
       `.pipe(Effect.map((rows) => rows.map(({ id }) => id)));
 };
 

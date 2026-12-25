@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-import { type Case, covered, grade, type Mark, readSentences } from "./grade.ts";
+import { type Case, covered, grade, isComplete, type Mark, readSentences } from "./grade.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -109,10 +109,11 @@ const ask = (entry: Case) =>
         else child.stdin.end();
       }
     });
-    child.on("close", () => {
+    child.on("close", (exitCode) => {
       const marks = NodeFS.readFileSync(log, "utf8").split("\n").filter(Boolean);
       NodeFS.rmSync(dir, { recursive: true, force: true });
-      resolve(failed || answers === 0 ? null : marks.map((mark) => JSON.parse(mark) as Mark));
+      const isUsable = !failed && isComplete(entry, answers, exitCode);
+      resolve(isUsable ? marks.map((mark) => JSON.parse(mark) as Mark) : null);
     });
     if (entry.together === true) while (waiting.length > 1) send();
     send();

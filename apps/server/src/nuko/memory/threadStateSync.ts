@@ -33,8 +33,8 @@ import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
 import { detectIncognitoDirective, isOffTheRecord } from "./controlRules.ts";
-import { messageIsDecided } from "./offTheRecord/decided.ts";
 import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
@@ -596,21 +596,23 @@ const mayBeOffTheRecordThere = (item: OrchestratorMcpThreadTimelineItem) =>
 
 interface LocalRunMessage {
   readonly id: string;
+  readonly run_id: string;
   readonly role: string;
   readonly text: string;
-  readonly decided: number;
+  readonly keeps_answer_out: number;
 }
 
-const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
+const readLocalTurnMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
   sql<LocalRunMessage>`
     SELECT
       message_id AS id,
+      run_id,
       role,
-      ${messageIsDecided(sql, "orchestration_v2_projection_messages")} AS decided,
+      ${keepsItsAnswerOut(sql, "orchestration_v2_projection_messages")} AS keeps_answer_out,
       COALESCE(json_extract(payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages
     WHERE thread_id = ${threadId}
-      AND run_id = ${runId}
+      AND run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
       AND streaming = 0
       AND json_valid(payload_json)
       AND role IN ('user', 'assistant')
@@ -973,12 +975,13 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       const runs: SyncCompletedRun[] = [];
       let allLocalRunsInspected = true;
       for (const runRow of orderedUnsynced) {
-        const msgs = yield* readLocalRunMessages(deps.sql, threadId, runRow.run_id);
-        if (msgs === null) {
+        const turn = yield* readLocalTurnMessages(deps.sql, threadId, runRow.run_id);
+        if (turn === null) {
           allLocalRunsInspected = false;
           hasMoreLocal = true;
           break;
         }
+        const msgs = turn.filter(({ run_id }) => run_id === runRow.run_id);
         const finalAssistant =
           msgs.findLast((m) => m.role === "assistant" && m.text.trim() !== "")?.text ?? "";
         runs.push({
@@ -987,7 +990,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           userMessages: msgs
             .filter((m) => m.role === "user" && m.text.trim() !== "")
             .map((m) => m.text),
-          offTheRecord: msgs.some(({ id, decided }) => decided !== 1 || isOffTheRecord(id)),
+          offTheRecord: turn.some(
+            ({ id, keeps_answer_out }) => keeps_answer_out === 1 || isOffTheRecord(id),
+          ),
           finalAssistantMessage: finalAssistant,
         });
       }

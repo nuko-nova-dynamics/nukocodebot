@@ -25,12 +25,13 @@ import { holdsSecret } from "../secrets.ts";
 import { chatLine, isNeverLearned, isTrivialObserveMessage, typedByOwner } from "../turnMemory.ts";
 import { takeHeld } from "./held.ts";
 import { learners } from "./learners.ts";
-import { runsOfTheTurn } from "./turnEnds.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./turnRuns.ts";
 import { wasLeftUndecided } from "./undecided.ts";
 
 const decodeMessage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
+const decodeIds = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeBotConfig = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadBotConfig));
 
 export const ownerCorrectionSaveId = (messageId: string) => `owner-correction-${messageId}`;
@@ -55,13 +56,25 @@ const replyBefore = Effect.fn("Nuko.replyBefore")(function* (
   threadId: ThreadId,
   message: OrchestrationV2ConversationMessage,
 ) {
-  const [row] = yield* sql<{ readonly payload_json: string }>`
-    SELECT payload_json FROM orchestration_v2_projection_messages
-    WHERE thread_id = ${threadId} AND role = 'assistant' AND streaming = 0
-      AND created_at < ${DateTime.formatIso(message.createdAt)}
-    ORDER BY created_at DESC, message_id DESC LIMIT 1
+  const turn = runsOfTheTurn(sql, sql.literal("reply.run_id"));
+  const [row] = yield* sql<{
+    readonly payload_json: string;
+    readonly asked: string;
+    readonly undecided: number;
+  }>`
+    SELECT reply.payload_json,
+      (SELECT json_group_array(asked.message_id) FROM orchestration_v2_projection_messages asked
+        WHERE asked.run_id IN ${turn} AND asked.role = 'user') AS asked,
+      EXISTS (SELECT 1 FROM orchestration_v2_projection_messages asked
+        WHERE asked.run_id IN ${turn} AND ${keepsItsAnswerOut(sql, "asked")}) AS undecided
+    FROM orchestration_v2_projection_messages reply
+    WHERE reply.thread_id = ${threadId} AND reply.role = 'assistant' AND reply.streaming = 0
+      AND reply.created_at < ${DateTime.formatIso(message.createdAt)}
+    ORDER BY reply.created_at DESC, reply.message_id DESC LIMIT 1
   `;
-  return row === undefined ? undefined : (yield* decodeMessage(row.payload_json)).text;
+  if (row === undefined || row.undecided === 1) return undefined;
+  if ((yield* decodeIds(row.asked)).some(isOffTheRecord)) return undefined;
+  return (yield* decodeMessage(row.payload_json)).text;
 });
 
 const botConfigOf = Effect.fn("Nuko.botConfigOf")(function* (
@@ -158,6 +171,7 @@ export const nukoLearnTurn = Effect.fn("Nuko.learnTurn")(function* (
       discard: true,
     });
 
+  if (engineList.length === 0) return;
   for (const message of mayLearn.filter((one) => isCorrection(one) && !isSuppressed(one)))
     yield* learnCorrection(sql, threadId, message, settings, engineList);
 });

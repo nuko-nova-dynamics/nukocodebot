@@ -106,6 +106,44 @@ it.live("a correction about something the owner had asked to forget is not saved
   }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.live("a correction takes no words from the answer to a private message", () =>
+  Effect.gen(function* () {
+    const settings = { graphiti: (yield* graphitiFixture).config };
+    swapLearners({ settings, engines: () => memoryEngines(settings) });
+    const before = RunId.make("run:zero");
+    const earlier = MessageId.make("msg:earlier");
+    const savedWhen = Effect.fnUntraced(function* (isPrivate: boolean) {
+      resetMemoryControlStoreForTest();
+      const sql = yield* SqlClient.SqlClient;
+      yield* attachMemoryControlStore(sql);
+      yield* ensureBotChatTables(sql);
+      yield* ensureRuleCopies(sql, undefined);
+      const reply = MessageId.make("msg:reply");
+      const at = (time: string) => ({
+        createdAt: DateTime.makeUnsafe(`2027-01-10T${time}:00.000Z`),
+      });
+      yield* seedProjectionTables(sql, {
+        runs: [makeRun(before, 1, earlier), makeRun(run, 2, asked)],
+        messages: [
+          makeMessage(earlier, before, "user", "Which account is it?", 0, at("16:00")),
+          makeMessage(reply, before, "assistant", "The ops account, on GitHub.", 0, at("16:01")),
+          makeMessage(asked, run, "user", "why ops? use Ardia", 0, at("17:00")),
+          makeMessage(answered, run, "assistant", "Ardia from now on.", 0, at("17:01")),
+        ],
+      });
+      if (isPrivate) yield* keepOffTheRecord({ threadId: botId, id: earlier, sentAtMs: 0 }, sql);
+      yield* nukoLearnTurn(sql, botId, run);
+      return (yield* findSave(sql, ownerCorrectionSaveId(asked)))?.text ?? "";
+    });
+    const inItsOwnDatabase = (isPrivate: boolean) =>
+      savedWhen(isPrivate).pipe(Effect.provide(SqlitePersistence.layerMemory));
+    assert.match(yield* inItsOwnDatabase(false), /github/iu);
+    const saved = yield* inItsOwnDatabase(true);
+    assert.include(saved, "Ardia");
+    assert.notMatch(saved, /github/iu);
+  }).pipe(Effect.scoped),
+);
+
 it.live("Graphiti takes out what it learned from a message, by the message's id", () =>
   Effect.gen(function* () {
     const graphiti = yield* graphitiFixture;
@@ -117,22 +155,31 @@ it.live("Graphiti takes out what it learned from a message, by the message's id"
   }).pipe(Effect.scoped),
 );
 
-it.live("Honcho says so when it already holds a message it cannot delete", () =>
+it.live("Honcho says so when it holds a message it cannot delete, or may still get it", () =>
   Effect.gen(function* () {
     let held: ReadonlyArray<object> = [];
+    let writes = 0;
     const server = yield* Effect.acquireRelease(
       Effect.callback<NodeHttp.Server>((resume) => {
         const http = NodeHttp.createServer((request, response) => {
           request.resume();
+          if (/\/messages$/u.test(request.url ?? "")) {
+            writes += 1;
+            return;
+          }
           response.setHeader("content-type", "application/json");
           response.end(JSON.stringify({ items: held }));
         });
         http.listen(0, "127.0.0.1", () => resume(Effect.succeed(http)));
       }),
-      (http) => Effect.sync(() => void http.close()),
+      (http) =>
+        Effect.sync(() => {
+          http.close();
+          http.closeAllConnections();
+        }),
     );
     const { port } = server.address() as NodeNet.AddressInfo;
-    const { unlearn } = honchoEngine({
+    const { observe, unlearn } = honchoEngine({
       url: new URL(`http://127.0.0.1:${port}`),
       key: undefined,
       workspace: "nuko",
@@ -141,6 +188,12 @@ it.live("Honcho says so when it already holds a message it cannot delete", () =>
     assert.deepEqual(yield* unlearn!(botId, [asked]), { removed: true });
     held = [{ metadata: { nuko_message_id: asked } }];
     assert.propertyVal(yield* unlearn!(botId, [asked]), "removed", false);
+    held = [];
+    yield* observe!(botId, [{ id: answered, author: "owner", text: "I sold the cabin." }]).pipe(
+      Effect.forkScoped,
+    );
+    yield* Effect.promise(() => expect.poll(() => writes).toBe(1));
+    assert.propertyVal(yield* unlearn!(botId, [answered]), "removed", false);
   }).pipe(Effect.scoped),
 );
 

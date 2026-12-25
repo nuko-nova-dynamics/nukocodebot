@@ -15,3 +15,9 @@ export const takeHeld = (messageId: MessageId): Effect.Effect<unknown> => {
   heldUntilDecided.delete(messageId);
   return held;
 };
+
+export const isHeld = (messageId: string): boolean => heldUntilDecided.has(messageId);
+
+export const dropHeld = (messageId: string): void => {
+  heldUntilDecided.delete(messageId);
+};

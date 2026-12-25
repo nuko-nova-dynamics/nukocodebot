@@ -30,7 +30,7 @@ import { firstWords, namedMessages } from "./namedMessages.ts";
 import { mayDecideOffTheRecord, noteOffTheRecordOffered } from "./offered.ts";
 import { takeOutOfMemory } from "./takeOut.ts";
 import { type OffTheRecordResult, OffTheRecordToolkit } from "./tool.ts";
-import { runsOfTheTurn } from "./turnEnds.ts";
+import { runsOfTheTurn } from "./turnRuns.ts";
 
 type Message = OrchestrationV2ConversationMessage;
 

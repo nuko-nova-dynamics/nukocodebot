@@ -9,6 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { steerTaken, type StoryServices } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { scrubModelPromptText } from "../../alreadyHandled/modelFallback.ts";
 import { privateMessagesOf } from "../../constitution/mergeHold.ts";
 import { makePrivateThreads } from "../../dayReview/privateThreads.ts";
 import type { ForgetResult, MemoryEngine } from "../engines.ts";
@@ -22,8 +23,10 @@ import {
 import { readDreamExchanges } from "../dream.ts";
 import { searchBotHistory } from "../HistorySearchService.ts";
 import { nukoDecideOffTheRecord } from "./handler.ts";
+import { holdUntilDecided } from "./held.ts";
 import { swapLearners } from "./learners.ts";
 import { noteOffTheRecordOffered, resetOffTheRecordOffersForTest } from "./offered.ts";
+import { offTheRecordForPeer } from "./toldToPeers.ts";
 import type { OffTheRecordResult } from "./tool.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
 import { swapNukoOwner } from "../../owner.ts";
@@ -132,6 +135,14 @@ const nightReads = Effect.gen(function* () {
     until: "2027-01-11T00:00:00.000Z",
   });
   return ownerMessages;
+});
+const nightReadsAnswers = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const { exchanges } = yield* readDreamExchanges(sql, bot, {
+    since: "2027-01-10T00:00:00.000Z",
+    until: "2027-01-11T00:00:00.000Z",
+  });
+  return exchanges.flatMap(({ role, text }) => (role === "bot" ? [text] : []));
 });
 const searchFinds = (query: string) =>
   Effect.gen(function* () {
@@ -366,8 +377,22 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         starts(TUNER),
         answers("The small one, and Monday."),
         isIn(ORDINARY, TUNER),
+        does(
+          "the search and the night have that answer",
+          Effect.gen(function* () {
+            assert.equal(yield* searchFinds("small Monday"), 1);
+            assert.deepEqual(yield* nightReadsAnswers, ["The small one, and Monday."]);
+          }),
+        ),
         starts("What I asked about the plans was off the record."),
         decides("message", ["Which plan is cheaper"]),
+        does(
+          "neither has it any more",
+          Effect.gen(function* () {
+            assert.equal(yield* searchFinds("small Monday"), 0);
+            assert.deepEqual(yield* nightReadsAnswers, []);
+          }),
+        ),
         does(
           "the message and that answer are taken out",
           Effect.gen(function* () {
@@ -425,6 +450,10 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         answers("Monday."),
         isIn(TUNER),
         staysOut(ORDINARY),
+        does(
+          "the answer, which knew nothing of it, is there",
+          Effect.map(nightReadsAnswers, (said) => assert.deepEqual(said, ["Monday."])),
+        ),
         starts(PRICE),
         answers("That sounds fair."),
         staysOut(ORDINARY),
@@ -517,6 +546,37 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
       ),
     );
 
+    it.effect("hands on its recall test case without any memory engine, unless undecided", () => {
+      let recorded = 0;
+      const holds = does(
+        "a recall missed",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const [row] = yield* sql<{ readonly id: MessageId }>`
+            SELECT message_id AS id FROM orchestration_v2_projection_messages
+            WHERE role = 'user' ORDER BY created_at DESC, rowid DESC LIMIT 1
+          `;
+          holdUntilDecided(
+            row!.id,
+            Effect.sync(() => void (recorded += 1)),
+          );
+        }),
+      );
+      return story("held-without-engines")(
+        ...createsBot,
+        checks("no engine", () => void swapLearners({ settings: {}, engines: () => [] })),
+        starts(ORDINARY),
+        holds,
+        answers("The small one."),
+        checks("recorded once", () => assert.equal(recorded, 1)),
+        starts(TUNER),
+        holds,
+        checks("the session lists no tools", resetOffTheRecordOffersForTest),
+        answers("Monday."),
+        checks("dropped", () => assert.equal(recorded, 1)),
+      );
+    });
+
     it.effect("stays out when the Bot never had the tool", () =>
       story("no-tool")(
         ...createsBot,
@@ -528,12 +588,17 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
           Effect.gen(function* () {
             assert.deepEqual(learned, []);
             assert.deepEqual(yield* nightReads, []);
+            assert.deepEqual(yield* nightReadsAnswers, []);
           }),
         ),
         checks("the next session lists them", () => noteOffTheRecordOffered(bot as ThreadId)),
         starts(TUNER),
         answers("Monday."),
         checks("and learns", () => assert.include(learned, `owner: ${TUNER}`)),
+        does(
+          "the night reads that answer only",
+          Effect.map(nightReadsAnswers, (said) => assert.deepEqual(said, ["Monday."])),
+        ),
       ),
     );
   });
@@ -588,6 +653,56 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         mergeCheckReads(NO),
         answers("Fine."),
         mergeCheckReads(ORDER, false),
+      ),
+    );
+  });
+
+  it.effect("in a thread without a Bot, where nobody can decide, the words still count", () => {
+    const own = Thread.ref("own-thread");
+    const asks = (text: string): Steps => [
+      Story.when(Thread.send(own, text)),
+      ...Story.turnStarts(own),
+      checks("the session lists no tools", resetOffTheRecordOffersForTest),
+      Story.emit(Provider.assistantMessage(own, "Done.", { phase: "final_answer" })),
+      Story.emit(Provider.turnCompleted(own)),
+    ];
+    return story("no-bot")(
+      ...createsBot,
+      Story.when(Thread.create(own, { title: "Own thread" })),
+      asks(ORDINARY),
+      asks(CABIN),
+      does(
+        "only what was said in those words stays out",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.lengthOf(yield* sql`SELECT * FROM nuko_undecided_messages`, 0);
+          const rows = yield* sql<{ readonly id: MessageId; readonly text: string }>`
+            SELECT message_id AS id, json_extract(payload_json, '$.text') AS text
+            FROM orchestration_v2_projection_messages WHERE thread_id = ${own} AND role = 'user'
+          `;
+          const told = yield* offTheRecordForPeer(
+            sql,
+            true,
+            rows.map(({ id }) => id),
+          );
+          const review = yield* makePrivateThreads(sql, "2027-01-10T00:00:00.000Z");
+          const hidden = (text: string) =>
+            review.hiddenBy({
+              createdAt: 0,
+              said: [{ id: "one", text, at: 0, byOwner: true, fromAgent: false }],
+              texts: [],
+            });
+          const id = (text: string) => rows.find((row) => row.text === text)!.id;
+          assert.deepEqual(
+            [ORDINARY, CABIN].map((text) => [told.get(id(text)), hidden(text)]),
+            [
+              [false, null],
+              [true, "own_words"],
+            ],
+          );
+          assert.equal(scrubModelPromptText(CABIN, 200), "[withheld: private]");
+          assert.include(scrubModelPromptText(ORDINARY, 200), "workshop");
+        }),
       ),
     );
   });

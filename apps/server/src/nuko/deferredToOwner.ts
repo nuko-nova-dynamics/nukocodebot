@@ -12,7 +12,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "./memory/controlRules.ts";
-import { messageIsDecided } from "./memory/offTheRecord/decided.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./memory/offTheRecord/turnRuns.ts";
 import { nearDuplicate } from "./memory/hygiene.ts";
 import { holdsSecret } from "./memory/secrets.ts";
 import { ownerWords } from "./owner.ts";
@@ -80,9 +80,12 @@ const askedInTurn = (sql: SqlClient.SqlClient) => sql`(
     ) THEN NULL ELSE (
       SELECT json_group_array(json_object(
         'id', a.message_id, 'text', json_extract(a.payload_json, '$.text'),
-        'waits', NOT ${messageIsDecided(sql, "a")}))
+        'waits', ${keepsItsAnswerOut(sql, "a")}))
       FROM orchestration_v2_projection_messages a
-      WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)
+      WHERE a.role = 'user' AND (
+        a.run_id IN (SELECT run_id FROM turn)
+        OR a.run_id IN ${runsOfTheTurn(sql, sql.literal("m.run_id"))}
+      )
     ) END
   )`;
 

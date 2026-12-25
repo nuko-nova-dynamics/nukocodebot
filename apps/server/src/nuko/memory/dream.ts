@@ -64,6 +64,7 @@ import {
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
 import { ownerMessageIsDecided } from "./offTheRecord/decided.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import {
   formatRecallPromotionCandidatesForDream,
   listRecallPromotionCandidates,
@@ -460,14 +461,33 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   };
   const turns = new Map(completed.map((run) => [run.run_id, turnOf(run.run_id)]));
   const asked = new Map<string, Array<OrchestrationV2ConversationMessageJson>>();
-  const userRows = yield* sql<{ readonly run_id: string; readonly payload_json: string }>`
-    SELECT run_id, payload_json FROM orchestration_v2_projection_messages
-    WHERE ${sql.in("run_id", [...new Set([...turns.values()].flat())])} AND role = 'user'
-    ORDER BY created_at ASC, message_id ASC
+  const askedIn = new Map<string, Set<string>>();
+  const undecidedRuns = new Set<string>();
+  const userRows = yield* sql<{
+    readonly answered_run_id: string;
+    readonly run_id: string;
+    readonly payload_json: string;
+    readonly keeps_answer_out: number;
+  }>`
+    SELECT answered.run_id AS answered_run_id, asked.run_id, asked.payload_json,
+      ${keepsItsAnswerOut(sql, "asked")} AS keeps_answer_out
+    FROM orchestration_v2_projection_runs answered
+    CROSS JOIN orchestration_v2_projection_messages asked
+      ON asked.run_id IN ${runsOfTheTurn(sql, sql.literal("answered.run_id"))}
+    WHERE ${sql.in(
+      "answered.run_id",
+      completed.map((run) => run.run_id),
+    )} AND asked.role = 'user'
+    ORDER BY asked.created_at ASC, asked.message_id ASC
   `;
   for (const row of userRows) {
+    if (row.keeps_answer_out === 1) undecidedRuns.add(row.answered_run_id);
+    const runs = askedIn.get(row.answered_run_id) ?? new Set();
+    askedIn.set(row.answered_run_id, runs.add(row.run_id));
     const message = Option.getOrUndefined(decodeMessage(row.payload_json));
-    if (message !== undefined) asked.set(row.run_id, [...(asked.get(row.run_id) ?? []), message]);
+    const known = asked.get(row.run_id) ?? [];
+    if (message !== undefined && !known.some(({ id }) => id === message.id))
+      asked.set(row.run_id, [...known, message]);
   }
   // A secret anywhere in the turn keeps its answer out, since the Bot may repeat it bare.
   const ownerRuns = completed.filter((run) => {
@@ -476,7 +496,8 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     return (
       starter !== undefined &&
       isAttestedDreamOwnerMessage(starter) &&
-      !turn.some((runId) =>
+      !undecidedRuns.has(run.run_id) &&
+      ![...(askedIn.get(run.run_id) ?? [])].some((runId) =>
         (asked.get(runId) ?? []).some(
           (message) => holdsSecret(message.text) || isExcludedMessage(message),
         ),

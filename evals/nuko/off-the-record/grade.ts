@@ -73,3 +73,6 @@ export const readSentences = (file: string): ReadonlyArray<Case> =>
     const { kind, turns } = JSON.parse(line) as Case;
     return [{ id, turns, ...(kind === undefined ? {} : { kind }) }];
   });
+
+export const isComplete = (entry: Case, answers: number, exitCode: number | null): boolean =>
+  exitCode === 0 && (entry.together === true ? answers > 0 : answers === entry.turns.length);

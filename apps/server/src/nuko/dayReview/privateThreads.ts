@@ -6,8 +6,13 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoCardOfMessage } from "../botChat/answerMessage.ts";
-import { isClaimForgotten, readEveryActiveControlRule } from "../memory/controlRules.ts";
+import {
+  asksInWordsWhereNoBotDecides,
+  isClaimForgotten,
+  readEveryActiveControlRule,
+} from "../memory/controlRules.ts";
 import { continuesRunOf, ownerMessageIsDecided } from "../memory/offTheRecord/decided.ts";
+import { theTurnThatAnswered } from "../memory/offTheRecord/turnRuns.ts";
 import { isKeptPrivate } from "../memory/privateText.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import type { HiddenBy } from "./types.ts";
@@ -96,16 +101,22 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
     said.byOwner && (said.keptOut === true || isKeptPrivate(said.text) || isWithheld(said));
 
   const messages = yield* sql<{
+    readonly thread_id: string;
     readonly run_id: string | null;
     readonly payload_json: string;
     readonly decided: number;
     readonly status: string | null;
     readonly completed_at: string | null;
+    readonly answering_from: string | null;
+    readonly answering_to: string | null;
   }>`
-    SELECT m.run_id, m.payload_json, ${ownerMessageIsDecided(sql, "m")} AS decided,
-      turn.status, turn.completed_at
+    SELECT m.thread_id, m.run_id, m.payload_json, ${ownerMessageIsDecided(sql, "m")} AS decided,
+      turn.status, turn.completed_at,
+      answering.requested_at AS answering_from, answering.completed_at AS answering_to
     FROM orchestration_v2_projection_messages m
     LEFT JOIN orchestration_v2_projection_runs turn ON turn.run_id = m.run_id
+    LEFT JOIN orchestration_v2_projection_runs answering
+      ON ${theTurnThatAnswered(sql, "turn", "m")}
     WHERE m.role = 'user' AND m.created_at > ${since}
       AND json_extract(m.payload_json, '$.createdBy') = 'user'
   `;
@@ -139,11 +150,30 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
         );
   const secrets: Array<string> = [];
   const turns: Array<{ readonly from: number; readonly to: number }> = [];
-  for (const { run_id, payload_json, decided } of messages) {
-    const said = readMessage(payload_json, decided);
-    if (said === null || !isPrivate(said)) continue;
+  const read = messages.map(({ payload_json, decided, ...message }) => ({
+    ...message,
+    said: readMessage(payload_json, decided),
+  }));
+  const asking = read.filter(
+    ({ said }) => said !== null && said.byOwner && asksInWordsWhereNoBotDecides(said.text),
+  );
+  const withoutABot = new Set(
+    asking.length === 0
+      ? []
+      : (yield* sql<{ readonly thread_id: string }>`
+          SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE ${sql.in("thread_id", [...new Set(asking.map(({ thread_id }) => thread_id))])}
+            AND json_extract(payload_json, '$.botConfig') IS NULL
+        `).map(({ thread_id }) => thread_id),
+  );
+  const asksThere = new Set(asking.filter(({ thread_id }) => withoutABot.has(thread_id)));
+  for (const one of read) {
+    const { run_id, said, answering_from, answering_to } = one;
+    if (said === null || !(isPrivate(said) || asksThere.has(one))) continue;
     secrets.push(said.text);
     turns.push({ from: said.at, to: Math.max(said.at, endOf(run_id)) });
+    if (answering_from !== null && answering_to !== null)
+      turns.push({ from: Date.parse(answering_from), to: Date.parse(answering_to) });
   }
   return {
     rules,
@@ -175,7 +205,7 @@ const judge = (known: Effect.Success<ReturnType<typeof readPrivate>>): PrivateTh
     const read = said?.filter((one) => one !== null) ?? [];
     if (said === null || read.length < said.length) return "unread";
     const saysItPrivately = ({ byOwner, keptOut, text }: SaidMessage) =>
-      byOwner && (keptOut === true || isKeptPrivate(text));
+      byOwner && (keptOut === true || isKeptPrivate(text) || asksInWordsWhereNoBotDecides(text));
     if (read.some(saysItPrivately)) return "own_words";
     const received = read.filter(({ fromAgent }) => fromAgent).map(({ at }) => at);
     if (received.some((at) => at < known.chatsReadSince)) return "unread";

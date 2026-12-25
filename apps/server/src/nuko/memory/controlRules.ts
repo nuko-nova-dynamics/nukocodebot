@@ -207,6 +207,9 @@ export const incognitoDirectiveWords = (messageText: string): string | undefined
     ? undefined
     : INCOGNITO_DIRECTIVE_RE.exec(messageText)?.[0].replace(/\s+/gu, " ");
 
+export const asksInWordsWhereNoBotDecides = (messageText: string): boolean =>
+  INCOGNITO_DIRECTIVE_RE.test(messageText);
+
 /** Detects explicit inline incognito directives (English & Spanish) in an owner message. */
 export function detectIncognitoDirective(messageText: string): boolean {
   return incognitoDirectiveWords(messageText) !== undefined;

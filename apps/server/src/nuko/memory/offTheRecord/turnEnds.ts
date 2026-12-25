@@ -7,10 +7,12 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { EffectOutboxV2Shape } from "../../../orchestration-v2/EffectOutbox.ts";
-import { ENDED_EARLY } from "./decided.ts";
+import { aTurnCompleted } from "./decided.ts";
+import { dropHeld, isHeld } from "./held.ts";
 import { learners } from "./learners.ts";
 import { couldDecideOffTheRecord } from "./offered.ts";
 import { messagesTheTurnSaw } from "./seen.ts";
+import { runsOfTheTurn } from "./turnRuns.ts";
 import { botDecidesOffTheRecord } from "./switch.ts";
 import { leaveUndecided } from "./undecided.ts";
 
@@ -22,37 +24,25 @@ interface EndedTurn {
   readonly runId: RunId;
   readonly threadId: ThreadId;
   readonly isBot: number;
+  readonly isUnderABot: number;
   readonly said: string;
 }
-
-export const runsOfTheTurn = (
-  sql: SqlClient.SqlClient,
-  runId: ReturnType<SqlClient.SqlClient["literal"]>,
-) => sql`(
-  SELECT earlier.run_id
-  FROM orchestration_v2_projection_runs this
-  CROSS JOIN orchestration_v2_projection_runs earlier
-  WHERE this.run_id = ${runId} AND earlier.thread_id = this.thread_id
-    AND earlier.ordinal <= this.ordinal
-    AND earlier.ordinal > COALESCE((
-      SELECT done.ordinal FROM orchestration_v2_projection_runs done
-      WHERE done.thread_id = this.thread_id AND done.ordinal < this.ordinal
-        AND +done.status = 'completed'
-      ORDER BY done.ordinal DESC LIMIT 1
-    ), 0)
-    AND (earlier.run_id = this.run_id OR earlier.status IN ${sql.literal(ENDED_EARLY)})
-)`;
 
 const turnsWithOwnersWords = (sql: SqlClient.SqlClient, runIds: ReadonlyArray<RunId>) =>
   sql<EndedTurn>`
     SELECT * FROM (
       SELECT run.run_id AS "runId", run.thread_id AS "threadId",
         json_extract(thread.payload_json, '$.botConfig') IS NOT NULL AS "isBot",
+        COALESCE(
+          json_extract(thread.payload_json, '$.groupedUnderThreadId'),
+          json_extract(thread.payload_json, '$.lineage.parentThreadId')
+        ) IS NOT NULL AS "isUnderABot",
         (
           SELECT json_group_array(json_object('id', m.message_id, 'runId', m.run_id))
           FROM orchestration_v2_projection_messages m
           WHERE m.run_id IN ${runsOfTheTurn(sql, sql.literal("run.run_id"))} AND m.role = 'user'
             AND json_extract(m.payload_json, '$.createdBy') = 'user'
+            AND NOT ${sql.literal(aTurnCompleted("m"))}
         ) AS said
       FROM orchestration_v2_projection_runs run
       JOIN orchestration_v2_projection_threads thread ON thread.thread_id = run.thread_id
@@ -66,7 +56,11 @@ const settleTurns = Effect.fnUntraced(function* (
   outbox: Pick<EffectOutboxV2Shape, "enqueue">,
   runIds: ReadonlyArray<RunId>,
 ) {
-  for (const { runId, threadId, isBot, said } of yield* turnsWithOwnersWords(sql, runIds)) {
+  for (const { runId, threadId, isBot, isUnderABot, said } of yield* turnsWithOwnersWords(
+    sql,
+    runIds,
+  )) {
+    if (isBot !== 1 && isUnderABot !== 1) continue;
     const messages = yield* decodeSaid(said);
     const hadTheTool = couldDecideOffTheRecord(threadId);
     const ofStoppedTurns = messages.filter((message) => message.runId !== runId);
@@ -76,10 +70,9 @@ const settleTurns = Effect.fnUntraced(function* (
       hadTheTool ? ofStoppedTurns.map(({ id }) => id) : [],
     );
     const undecided = hadTheTool ? ofStoppedTurns.filter(({ id }) => !seen.has(id)) : messages;
-    yield* leaveUndecided(
-      sql,
-      undecided.map(({ id }) => id),
-    );
+    const undecidedIds = undecided.map(({ id }) => id);
+    yield* leaveUndecided(sql, undecidedIds, !hadTheTool);
+    undecidedIds.forEach(dropHeld);
     if (undecided.length > 0)
       yield* Effect.logWarning("The Bot could not decide about these messages; they stay out.", {
         threadId,
@@ -88,7 +81,8 @@ const settleTurns = Effect.fnUntraced(function* (
         messages: undecided.length,
       });
     if (undecided.length === messages.length || isBot !== 1) continue;
-    if (learners().engines().length === 0) continue;
+    const nothingToDo = learners().engines().length === 0 && !messages.some(({ id }) => isHeld(id));
+    if (nothingToDo) continue;
     yield* outbox.enqueue([
       {
         id: `effect:nuko-learn-turn:${runId}`,
