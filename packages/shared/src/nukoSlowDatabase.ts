@@ -6,11 +6,7 @@ import * as Option from "effect/Option";
 import * as Tracer from "effect/Tracer";
 
 /** A statement that runs, or work that waits for a connection, this long is logged. */
-export const SlowDatabaseMs = Context.Reference<number>(
-  "@t3tools/shared/nukoSlowDatabase/SlowDatabaseMs",
-  { defaultValue: () => 3_000 },
-);
-
+const SLOW_MS = 3_000;
 const REPEAT_MS = 10 * 60_000;
 const loggedAt = new Map<string, number>();
 
@@ -40,7 +36,7 @@ export const logSlowWait = (
   wait: { readonly connection: "writer" | "reader"; readonly lockWaitMs: number },
   behind: string | undefined,
 ) => {
-  if (wait.lockWaitMs < Context.get(fiber.context, SlowDatabaseMs)) return;
+  if (wait.lockWaitMs < SLOW_MS) return;
   if (wait.connection === "writer" && behind === undefined) return;
   const caller = callerPath(fiber);
   warnOnce(fiber, `waited:${caller}`, "Waited for the database", {
@@ -62,7 +58,7 @@ export const logSlowStatement = <A, E, R>(
   return Effect.onExit(effect, () =>
     Effect.sync(() => {
       const ms = Number(clock.monotonicTimeNanosUnsafe() - start) / 1e6;
-      if (ms < Context.get(fiber.context, SlowDatabaseMs)) return;
+      if (ms < SLOW_MS) return;
       const statements = "sql" in input ? [input.sql] : input.batch.map(({ sql }) => sql);
       const statement = [...new Set(statements)]
         .join("; ")
