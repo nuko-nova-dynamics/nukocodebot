@@ -298,8 +298,12 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
           );
         }
         const isInherited = route === "launch" && from !== undefined && pick(2) === 0;
-        if (route === "launch" && from !== undefined && direct.has(from)) direct.add(worker);
-        if (route === "first message") yield* world.launchesIdle(worker);
+        const isLaunched = route === "launch" || (isLinked && route === "first message");
+        if (isLaunched && from !== undefined && direct.has(from)) direct.add(worker);
+        if (route === "first message")
+          yield* isLinked
+            ? hands(worker, at + 500, true, false, { text: "" })
+            : world.launchesIdle(worker);
         const isJoining = route === "running worker";
         const text = isInherited ? "Go on with it." : HANDED;
         yield* hands(worker, at + 1000, route === "launch", isJoining, { text });
@@ -315,6 +319,14 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         });
         yield* world.endTurn;
         steps.push(`no to ${told}`);
+      }
+      if (pick(2) === 0) {
+        const to = pick(length);
+        yield* world.says("owner", harbor, "turn-more", "Please add tests too.", pm(5, 40));
+        const isJoining = pick(2) === 0;
+        yield* hands(workers[to]!, pm(5, 41), false, isJoining, { text: "Add tests too." });
+        yield* world.endTurn;
+        steps.push(`more work ordered directly from ${to}${isJoining ? ", same run" : ""}`);
       }
       const merged: Array<string> = [];
       for (const worker of workers) {
@@ -1140,18 +1152,23 @@ describe("an order handed to a worker the Bot already has", () => {
     play((world) =>
       Effect.gen(function* () {
         const refusal = "Don't merge the menu before I have seen it.";
+        const inOwnersTurn = ThreadId.make("worker-in-owners-turn");
         yield* world.says("owner", harbor, "turn-1", refusal, pm(1));
+        yield* world.messages(inOwnersTurn, "Prices", pm(1, 1));
         yield* world.endTurn;
         yield* ownWork(world, false);
-        yield* world.says("bot", harbor, "turn-4", "The list is ready.", pm(4), {
-          senderThreadId: checkout,
-        });
-        const text = `The owner wrote: "${refusal}"`;
-        yield* world.messages(menu, "Menu", pm(4, 1), false, { text });
-        yield* world.endTurn;
-        const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${menu}`;
-        assert.deepStrictEqual(rows, [{ by_owner: 0 }]);
+        for (const [n, name] of ["after-a-worker", "after-the-server"].entries()) {
+          const worker = ThreadId.make(name);
+          const from = n === 0 ? { senderThreadId: checkout } : {};
+          const by = n === 0 ? "bot" : "report";
+          yield* world.says(by, harbor, `turn-4-${n}`, "The list is ready.", pm(4, n), from);
+          const text = `The owner wrote: "${refusal}"`;
+          yield* world.messages(worker, "Menu", pm(4, n) + 1000, false, { text });
+          yield* world.endTurn;
+          const sql = yield* SqlClient.SqlClient;
+          const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${worker}`;
+          assert.deepStrictEqual(rows, [{ by_owner: 0 }], name);
+        }
       }),
     ),
   );

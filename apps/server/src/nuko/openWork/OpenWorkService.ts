@@ -69,8 +69,9 @@ import type { HandedJob } from "../constitution/handedOrder.ts";
 import { notePassedOn } from "../constitution/passedOn.ts";
 import {
   botsThatWroteTo,
-  carriersOf,
+  carriersOfTheSameOrders,
   ensurePassedOnTable,
+  isOrderCarriedBy,
   readPassedOn,
   saveOrder,
 } from "../constitution/passedOnTable.ts";
@@ -696,22 +697,27 @@ const make = Effect.gen(function* () {
   const cameFrom = (raw: string | null) =>
     raw === null ? undefined : Option.getOrUndefined(decodeCameFrom(raw));
 
-  const ordersOf = (job: Pick<OpenWorkRow, "merge_grant_json" | "job_grant_json">) =>
-    [job.merge_grant_json, job.job_grant_json].map((json) => parseStoredGrant(json)?.originRunId);
-
   const startsNoLaterThan = (raw: string | undefined, atMs: number) => {
     const { startedAtMs = atMs, threadIds = [] } = cameFrom(raw ?? null) ?? {};
     return encodeCameFrom({ startedAtMs: Math.min(startedAtMs, atMs), threadIds });
   };
+
+  const workersBehind = Effect.fn("OpenWork.workersBehind")(function* (
+    chats: Pick<typeof threads, "getThreadShell" | "getThreadRecords">,
+    botThreadId: ThreadId,
+    callerRun: CallerRun,
+  ) {
+    const turn =
+      callerRun === null ? undefined : yield* nukoAttestedTurn(chats, botThreadId, callerRun);
+    return yield* workersBehindMessages(sql, botThreadId, turn?.messages ?? []);
+  });
 
   const jobsBehind = Effect.fn("OpenWork.jobsBehind")(function* (
     botThreadId: ThreadId,
     grant: LineageTaskGrant,
     callerRun: CallerRun,
   ) {
-    const turn =
-      callerRun === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, callerRun);
-    const workers = yield* workersBehindMessages(sql, botThreadId, turn?.messages ?? []);
+    const workers = yield* workersBehind(threads, botThreadId, callerRun);
     const behind = (yield* store.jobsOfBots([botThreadId])).filter((job) =>
       workers.length > 0
         ? workers.includes(job.thread_id)
@@ -732,17 +738,6 @@ const make = Effect.gen(function* () {
       ],
     });
   });
-
-  const isCarried = (botThreadId: ThreadId, order: string | undefined) =>
-    store
-      .jobsOfBots([botThreadId])
-      .pipe(
-        Effect.map((jobs) =>
-          jobs.some(
-            (job) => jobOrigin(job) === OPEN_WORK_BY_OWNER && ordersOf(job).includes(order),
-          ),
-        ),
-      );
 
   const grantFromRow = (
     row: OpenWorkRow,
@@ -914,21 +909,26 @@ const make = Effect.gen(function* () {
       yield* notePassedOn(reading, input.botThreadId, input.threadId, callerRun, input.job);
     const isOnlyAHold =
       derivedGrant?.mergeWithheld === true && derivedGrant.originRunId === callerRun?.id;
-    const isByWords = derivedGrant?.wordsSinceMs !== undefined;
+    const starting = opensEntry && origin !== "owner" && !isOnlyAHold ? derivedGrant : undefined;
+    const isByWords = starting?.wordsSinceMs !== undefined;
     const behindJson =
-      opensEntry && origin !== "owner" && derivedGrant !== undefined && !isOnlyAHold
-        ? yield* jobsBehind(input.botThreadId, derivedGrant, callerRun)
-        : undefined;
+      starting === undefined || isByWords
+        ? undefined
+        : yield* jobsBehind(input.botThreadId, starting, callerRun);
     const cameFromJson =
-      opensEntry && origin !== "owner" && derivedGrant !== undefined && !isOnlyAHold
-        ? startsNoLaterThan(
-            isByWords ? undefined : behindJson,
-            derivedGrant.wordsSinceMs ?? derivedGrant.grantedAtMs,
-          )
-        : undefined;
+      starting === undefined
+        ? undefined
+        : startsNoLaterThan(behindJson, starting.wordsSinceMs ?? starting.grantedAtMs);
     const followsAnOrder =
-      behindJson !== undefined &&
-      (!isByWords || (yield* isCarried(input.botThreadId, derivedGrant?.originRunId)));
+      behindJson !== undefined ||
+      (starting?.mergeWithheld === true &&
+        isByWords &&
+        (yield* isOrderCarriedBy(
+          sql,
+          input.botThreadId,
+          yield* workersBehind(reading, input.botThreadId, callerRun),
+          starting.originRunId,
+        )));
     const isOrdered =
       derivedGrant !== undefined &&
       !isOnlyAHold &&
@@ -2056,15 +2056,10 @@ const make = Effect.gen(function* () {
         ...origins.map(({ startedAtMs }) => startedAtMs),
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
-      const threadIds = [
-        ...new Set([
-          ...workers,
-          ...ours.map((job) => job.thread_id),
-          ...(input.restsOnPassedWords
-            ? yield* carriersOf(sql, [...bots], ours.flatMap(ordersOf))
-            : []),
-        ]),
-      ];
+      const ownThreadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
+      const threadIds = input.restsOnPassedWords
+        ? [...new Set([...ownThreadIds, ...(yield* carriersOfTheSameOrders(sql, ownThreadIds))])]
+        : ownThreadIds;
       const passedOn = yield* readPassedOn(sql, threadIds);
       const writers = input.restsOnPassedWords ? yield* botsThatWroteTo(sql, threadIds) : [];
       const writersHere = writers.flatMap(({ bot, environment }) =>

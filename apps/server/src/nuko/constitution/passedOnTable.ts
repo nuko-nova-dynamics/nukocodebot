@@ -40,19 +40,35 @@ export const saveOrder = (
     VALUES (${botThreadId}, ${workerThreadId}, ${`${ORDER}${order}`})
   `.pipe(Effect.asVoid);
 
-export const carriersOf = (
+export const isOrderCarriedBy = (
   sql: SqlClient.SqlClient,
-  botThreadIds: ReadonlyArray<string>,
-  orders: ReadonlyArray<string | undefined>,
-) => {
-  const keys = orders.flatMap((order) => (order === undefined ? [] : [`${ORDER}${order}`]));
-  return keys.length === 0
+  botThreadId: ThreadId,
+  workerThreadIds: ReadonlyArray<string>,
+  order: string,
+) =>
+  workerThreadIds.length === 0
+    ? Effect.succeed(false)
+    : sql`
+        SELECT 1 FROM nuko_passed_on_words
+        WHERE bot_thread_id = ${botThreadId} AND ${sql.in("worker_thread_id", workerThreadIds)}
+          AND message_id = ${`${ORDER}${order}`}
+        LIMIT 1
+      `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const carriersOfTheSameOrders = (
+  sql: SqlClient.SqlClient,
+  workerThreadIds: ReadonlyArray<string>,
+) =>
+  workerThreadIds.length === 0
     ? Effect.succeed([])
     : sql<{ readonly worker: string }>`
-        SELECT DISTINCT worker_thread_id AS worker FROM nuko_passed_on_words
-        WHERE ${sql.in("bot_thread_id", botThreadIds)} AND ${sql.in("message_id", keys)}
+        SELECT DISTINCT other.worker_thread_id AS worker
+        FROM nuko_passed_on_words AS own
+        JOIN nuko_passed_on_words AS other
+          ON other.bot_thread_id = own.bot_thread_id AND other.message_id = own.message_id
+        WHERE ${sql.in("own.worker_thread_id", workerThreadIds)}
+          AND substr(own.message_id, 1, ${ORDER.length}) = ${ORDER}
       `.pipe(Effect.map((rows) => rows.map(({ worker }) => worker)));
-};
 
 export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
   workerThreadIds.length === 0
