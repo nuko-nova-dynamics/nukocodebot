@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date, effecttsgo/global-timers -- Standalone maintenance tooling that runs with Node built-ins only.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -38,6 +39,7 @@ const testParts = 12;
 const botParts = 4;
 const wholeParts = ["checks", "baseline", "build", "regression"] as const;
 const hoursUntilUndecided = 3;
+const hoursUntilRefIsOld = 24;
 const sha = /^[0-9a-f]{40}$/;
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 const t3TestFile = /^apps\/server\/.+\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
@@ -125,30 +127,48 @@ function dropRef(cwd: string, ref: string) {
   return dropped.status === 0 || /remote ref does not exist/.test(dropped.stderr);
 }
 
-function dropOldRefs(cwd: string, kind: string) {
-  for (const line of git(cwd, "ls-remote", "origin", `${refs}/${kind}/*`).split("\n")) {
-    const ref = line.split("\t")[1];
-    if (ref) dropRef(cwd, ref);
+function dropOldRefs(cwd: string, repository: string) {
+  const held = git(cwd, "ls-remote", "origin", `${refs}/*`).split("\n").filter(Boolean);
+  if (held.length === 0) return;
+  const { workflow_runs: runs } = JSON.parse(
+    gh(
+      cwd,
+      "api",
+      `repos/${repository}/actions/workflows/${testWorkflow}/runs?per_page=100&event=workflow_dispatch`,
+    ),
+  ) as { workflow_runs: Array<{ display_title: string; status: string }> };
+  for (const line of held) {
+    const [commit = "", ref = ""] = line.split("\t");
+    const isTested = runs.some(
+      (seen) => seen.status !== "completed" && seen.display_title.includes(commit),
+    );
+    const { committer } = JSON.parse(
+      gh(cwd, "api", `repos/${repository}/git/commits/${commit}`),
+    ) as { committer: { date: string } };
+    const hours = (Date.now() - Date.parse(committer.date)) / 3_600_000;
+    if (!isTested && hours > hoursUntilRefIsOld) dropRef(cwd, ref);
   }
 }
 
 export function startOnGitHub(options: {
   readonly cwd: string;
+  readonly commit: string;
   readonly base: string;
   readonly rollback: string | null;
   readonly upstreamMain: string;
   readonly nukoMain: string;
   readonly dryRun: boolean;
 }): GitHubRun {
-  const { cwd, base, rollback, upstreamMain, nukoMain, dryRun } = options;
-  if (git(cwd, "status", "--porcelain") !== "")
-    throw new Error("the checkout has uncommitted changes");
+  const { cwd, commit, base, rollback, upstreamMain, nukoMain, dryRun } = options;
   const repository = repositoryOf(cwd);
-  const commit = git(cwd, "rev-parse", "HEAD");
-  const tree = git(cwd, "rev-parse", "HEAD^{tree}");
-  const kind = dryRun ? "dry" : "night";
-  const ref = `${refs}/${kind}/${commit}`;
-  if (!dryRun) dropOldRefs(cwd, kind);
+  const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
+  const own = NodeCrypto.randomBytes(4).toString("hex");
+  const ref = `${refs}/${dryRun ? "dry" : "night"}/${commit}-${own}`;
+  try {
+    dropOldRefs(cwd, repository);
+  } catch (error) {
+    console.log(`Could not look for old test refs on GitHub: ${reasonOf(error)}`);
+  }
   git(cwd, "push", "-q", "--no-follow-tags", "origin", `+${commit}:${ref}`);
   try {
     const inputs = { commit, tree, ref, base, rollback, upstream: upstreamMain, main: nukoMain };
@@ -275,9 +295,8 @@ export function decide(
   const byPart = new Map(results.map((result) => [result.part, result]));
   const failed: string[] = [];
   const undecided: string[] = [];
-  const allowed = (byPart.get("baseline")?.allowance ?? []).filter(
-    (file) => !isRegressionTest(file),
-  );
+  const allowance = byPart.get("baseline")?.allowance;
+  const allowed = (allowance ?? []).filter((file) => !isRegressionTest(file));
   const asked = new Set(byPart.get("checks")?.asked);
   const planned = new Set(plan.tests.flat());
   const t3 = new Set(plan.t3Tests);
@@ -296,9 +315,11 @@ export function decide(
       const blocking = result.failed.filter(
         (file) => (isBotPart || asked.has(file) || t3.has(file)) && !isExcused(file, isBotPart),
       );
-      if (blocking.length > 0) failed.push(`${part}: ${blocking.join(", ")}\n${result.detail}`);
-      else if (result.unattributed)
+      const isUnknown = allowance === undefined && !blocking.some(isRegressionTest);
+      if (result.unattributed)
         failed.push(`${part} failed outside any test file\n${result.detail}`);
+      else if (blocking.length > 0)
+        (isUnknown ? undecided : failed).push(`${part}: ${blocking.join(", ")}\n${result.detail}`);
     }
   }
   const notRun = [...asked].filter((file) => !planned.has(file));
@@ -328,7 +349,7 @@ export function requestFrom(env: NodeJS.ProcessEnv): Request {
   };
   const commit = read("COMMIT");
   const ref = env.REF ?? "";
-  if (![`${refs}/night/${commit}`, `${refs}/dry/${commit}`].includes(ref))
+  if (!new RegExp(`^${refs}/(?:night|dry)/${commit}-[0-9a-f]{8}$`).test(ref))
     throw new Error("REF must be the catch-up ref of COMMIT.");
   return {
     commit,
@@ -431,11 +452,16 @@ status=0
 echo "== check:changed"
 CHECK_CHANGED_TIMEOUT=3600 CI=nuko-nightly-${asked.upstreamMain} vp run check:changed ${asked.base} || status=1
 echo "== i18n:check"
-vp run i18n:check || status=1
+vp run i18n:check || { status=1; echo "  FAIL  i18n:check"; }
 echo "== rebrand test"
-vp test run scripts/lib/nuko/rebrand.test.ts || status=1
+vp test run scripts/lib/nuko/rebrand.test.ts || { status=1; echo "  FAIL  rebrand test"; }
 exit $status
 `;
+
+export const ranOutOfTime = (log: string) => {
+  const plain = log.replace(/\u001b\[[0-9;]*m/g, "");
+  return /^\s+TIMEOUT\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
+};
 
 const lastLines = (file: string, lines: number) =>
   maskSecrets(
@@ -463,9 +489,10 @@ function runWhole(
   NodeFS.writeFileSync("/tmp/nuko-selected.json", JSON.stringify(planned.selected));
   const log = `/tmp/nuko-${part}.log`;
   const passed = shell(script(), boxEnv(node), log) === 0;
+  const isCutOff = part === "checks" && ranOutOfTime(NodeFS.readFileSync(log, "utf8"));
   return {
     part,
-    outcome: passed ? "passed" : "failed",
+    outcome: passed ? "passed" : isCutOff ? "undecided" : "failed",
     detail: passed ? "passed" : lastLines(log, 60),
     ...(part === "checks"
       ? {
@@ -538,7 +565,15 @@ function runTests(
   if (timedOut) {
     console.log(`Running ${timedOut.length} timed-out files once more: ${timedOut.join(", ")}`);
     const again = runFiles(timedOut, env, 2);
-    if (again.report) {
+    const isLost = !again.report || (again.code !== 0 && again.code !== 1);
+    const { files: failedBefore } = failures([result], boxRepo);
+    if (isLost && failedBefore.size <= timedOut.length)
+      return {
+        part,
+        outcome: "undecided",
+        detail: `the second run of ${timedOut.join(", ")} gave no result`,
+      };
+    if (again.report && !isLost) {
       const report = withRetry(result.report!, again.report);
       const isGreen = again.code === 0 && report.success && !hasUnhandledError(again.log);
       result = {
@@ -559,6 +594,16 @@ function runTests(
     failed: [...failed],
     unattributed,
   };
+}
+
+export function readResults(folder: string) {
+  return NodeFS.readdirSync(folder).flatMap((name) => {
+    const part = name.replace(/^catch-up-result-/, "");
+    const file = NodePath.join(folder, name, `${part}.json`);
+    if (!NodeFS.existsSync(file)) return [];
+    const result = json<PartResult>(file);
+    return result.part === part ? [result] : [];
+  });
 }
 
 const fetchForScripts = (asked: Request) =>
@@ -601,9 +646,7 @@ function main() {
     return;
   }
   if (command === "decide" && values.plan && values.results && values.out) {
-    const results = NodeFS.readdirSync(values.results, { recursive: true, encoding: "utf8" })
-      .filter((file) => file.endsWith(".json"))
-      .map((file) => json<PartResult>(NodePath.join(values.results!, file)));
+    const results = readResults(values.results);
     fetchForScripts(asked);
     const listed = JSON.parse(
       git(import.meta.dirname, "show", `${asked.commit}:scripts/nuko/upstream-test-failures.json`),

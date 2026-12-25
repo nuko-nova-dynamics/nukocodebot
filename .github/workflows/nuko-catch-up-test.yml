@@ -48,10 +48,6 @@ permissions:
 
 cache-mode: none
 
-concurrency:
-  group: nuko-catch-up-test-${{ inputs.ref }}
-  cancel-in-progress: true
-
 env:
   COMMIT: ${{ inputs.commit }}
   TREE: ${{ inputs.tree }}

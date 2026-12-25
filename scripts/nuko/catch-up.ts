@@ -186,8 +186,9 @@ type Prepared = HandState & {
     hand?: HandResolved | undefined;
     tested?: Tested | undefined;
   } | null;
-  github?: GitHubRun | undefined;
-  githubUndecided?: number;
+  github?: (GitHubRun & { readonly refused: string }) | undefined;
+  githubUndecided?: string[];
+  failedOnGitHub?: string | undefined;
   /** The last recorded round of the Codex review of the hand-resolved paths. */
   review?: ResolutionReview;
   /** How many times Nuko main moved after `base` and was merged in. */
@@ -198,6 +199,7 @@ type Prepared = HandState & {
 const maxMainMoves = 3;
 const maxTriesPerCycle = 6;
 const maxUndecidedOnGitHub = 2;
+const hourOfFirstTimerStart = 1;
 const hourOfLastHandoverToGitHub = 5;
 const hourOfLastTimerStart = 7;
 const afterLastTimerStart = () => new Date().getHours() >= hourOfLastTimerStart;
@@ -205,6 +207,9 @@ const isLastTry = (tries: number) =>
   tries >= maxTriesPerCycle || (values.scheduled === true && afterLastTimerStart());
 const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000);
 const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
+
+const nobodyCould = (refused: string, github: string) =>
+  `No Mac, instabox box or GitHub could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself. ${refused} GitHub: ${github}.`;
 
 const stoppedReason = (tries: number, needs: string) =>
   `Stopped after ${tries} ${tries === 1 ? "try" : "tries"} tonight. What it needs: ${needs}`;
@@ -229,6 +234,7 @@ await job(
     /** Runs the full catch-up verification suite on `cwd` relative to `base` and `upstreamMain`. */
     async function verifyChecks(options: {
       cwd: string;
+      commit: string;
       base: string;
       upstreamMain: string;
       scratch: string;
@@ -239,7 +245,7 @@ await job(
       rollback?: string | null;
       /** The Nuko main this tree merges, whose every regression test it must keep. */
       nukoMain: string;
-      handOver?: ((started: GitHubRun) => void) | undefined;
+      handOver?: ((started: GitHubRun, refused: string) => void) | undefined;
       refusedByGitHub?: string | undefined;
     }): Promise<Tested | undefined> {
       const { cwd, base, upstreamMain, scratch, migrationParents, rollback = base } = options;
@@ -291,22 +297,26 @@ await job(
       // A full run here took a Bot host down; the timer tries again, unless the Mac failed a check.
       if (hosts.length > 0) {
         if (mac?.failed) throw new Error(`${mac.failed} No instabox box could check it again.`);
-        const nobody = (github: string) =>
-          new Skip(
-            `No Mac, instabox box or GitHub could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself. Mac: ${said.mac}. Boxes: ${said.boxes}. GitHub: ${github}.`,
-          );
+        const refused = `Mac: ${said.mac}. Boxes: ${said.boxes}.`;
+        const nobody = (github: string) => new Skip(nobodyCould(refused, github));
+        if (
+          git(cwd, "rev-parse", "HEAD") !== options.commit ||
+          git(cwd, "status", "--porcelain") !== ""
+        )
+          throw new Error("The worktree changed during verification.");
         if (options.refusedByGitHub) throw nobody(options.refusedByGitHub);
         step("Verify on GitHub");
         let started: GitHubRun;
         try {
-          started = startOnGitHub({ cwd, base, rollback, upstreamMain, nukoMain, dryRun });
+          const { commit } = options;
+          started = startOnGitHub({ cwd, commit, base, rollback, upstreamMain, nukoMain, dryRun });
         } catch (error) {
           throw nobody(error instanceof Error ? error.message : String(error));
         }
         note(`GitHub tests ${started.commit}: ${started.url}`);
         console.log(`GitHub tests ${started.commit}: ${started.url}`);
         if (options.handOver) {
-          options.handOver(started);
+          options.handOver(started, refused);
           throw new TestedOnGitHub(
             `GitHub tests this merge now, because the Mac and the boxes could not: ${started.url}. The next timer run reads the result.`,
           );
@@ -425,6 +435,7 @@ await job(
       try {
         const tested = await verifyChecks({
           cwd,
+          commit,
           base,
           upstreamMain,
           scratch,
@@ -596,6 +607,12 @@ await job(
       }
     }
 
+    function countTry() {
+      trying = true;
+      tries += 1;
+      atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
+    }
+
     /** The prepared merge and its unresolved paths, or undefined when there is nothing to merge. */
     async function prepare() {
       terminal = true;
@@ -604,9 +621,7 @@ await job(
       if (action === "fallback" && !dryRun) {
         if (values.scheduled && tries >= maxTriesPerCycle)
           throw giveUp(new Error(), last?.cycle === cycle ? last.reason! : "See its last logs.");
-        trying = true;
-        tries += 1;
-        atomicJson(triesFile, { cycle, tries, last: isLastTry(tries) });
+        countTry();
         if (resumed)
           note(
             `Try ${tries} of ${maxTriesPerCycle}, after "${resumed.step}" failed: ${resumed.reason}`,
@@ -685,6 +700,7 @@ await job(
           worktree: state.cwd,
           unresolved: conflicts,
           verified: conflicts.length === 0 && passedVerifyAsItStands(state),
+          ...(state.failedOnGitHub === undefined ? {} : { failedOnGitHub: state.failedOnGitHub }),
         }),
       );
       terminal = false;
@@ -696,9 +712,9 @@ await job(
       if (!asked) return false;
       step("Read GitHub's result");
       const finish = () => {
+        if (!stopOnGitHub(cwd, asked)) note(`Could not delete ${asked.ref} on GitHub.`);
         prepared.github = undefined;
         save(prepared);
-        if (!stopOnGitHub(cwd, asked)) note(`Could not delete ${asked.ref} on GitHub.`);
       };
       if (
         git(cwd, "rev-parse", "HEAD") !== asked.commit ||
@@ -716,14 +732,22 @@ await job(
         terminal = true;
         result.gaveUp = true;
         throw new Error(
-          `Stopped for tonight: the Mac and the boxes could not run the checks, and GitHub had no result by ${hourOfLastTimerStart}:00 AM (${asked.url}).`,
+          stoppedReason(
+            tries,
+            nobodyCould(asked.refused, `no result by ${hourOfLastTimerStart}:00 AM (${asked.url})`),
+          ),
         );
       }
       finish();
-      if (outcome === "failed") throw new Error(detail);
-      if (outcome === "undecided") {
-        prepared.githubUndecided = (prepared.githubUndecided ?? 0) + 1;
+      if (outcome === "failed") {
+        prepared.failedOnGitHub = detail;
         save(prepared);
+        throw new Error(detail);
+      }
+      if (outcome === "undecided") {
+        prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
+        save(prepared);
+        if (action === "fallback" && !trying) countTry();
         return false;
       }
       prepared.verdict = {
@@ -740,8 +764,8 @@ await job(
     }
 
     function handOverToGitHub(prepared: Prepared) {
-      return (started: GitHubRun) => {
-        prepared.github = started;
+      return (started: GitHubRun, refused: string) => {
+        prepared.github = { ...started, refused };
         save(prepared);
         clearLease = true;
         if (resumed)
@@ -761,6 +785,7 @@ await job(
       }
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
+      prepared.failedOnGitHub = undefined;
       save(prepared);
       step("Check for running threads");
       idle();
@@ -815,16 +840,19 @@ await job(
       const hand = handResolvedAt(prepared, commit);
       prepared.verdict = { commit, tree, passed: false, hand };
       save(prepared);
-      const undecided = prepared.githubUndecided ?? 0;
+      const undecided = prepared.githubUndecided ?? [];
+      const hour = new Date().getHours();
+      const isReadByTimer = hour >= hourOfFirstTimerStart && hour < hourOfLastHandoverToGitHub;
       const tested = await verifyChecks({
         cwd,
+        commit,
         base: checkBase ?? base,
         upstreamMain: tips.main,
-        handOver: dryRun ? undefined : handOverToGitHub(prepared),
+        handOver: dryRun || !isReadByTimer ? undefined : handOverToGitHub(prepared),
         refusedByGitHub:
-          undecided >= maxUndecidedOnGitHub
-            ? `${undecided} runs tonight ended without a decision`
-            : values.scheduled === true && new Date().getHours() >= hourOfLastHandoverToGitHub
+          undecided.length >= maxUndecidedOnGitHub
+            ? `${undecided.length} runs tonight ended without a decision, the last one: ${undecided.at(-1)}`
+            : values.scheduled === true && !isReadByTimer
               ? `after ${hourOfLastHandoverToGitHub}:00 AM a run would end too late`
               : undefined,
         scratch,

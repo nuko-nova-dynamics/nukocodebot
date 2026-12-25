@@ -5,6 +5,7 @@ import {
   failureLines,
   judge,
   partsOf,
+  ranOutOfTime,
   type PartResult,
   type Plan,
   requestFrom,
@@ -43,6 +44,7 @@ describe("a catch-up's verdict from GitHub", () => {
   it.each([
     ["a missing job", { "tests-2": null }],
     ["a job that was cut off", { build: { outcome: "undecided" as const, detail: "no result" } }],
+    ["a failed test and no baseline", { "tests-1": failedIn(server), baseline: null }],
   ])("is undecided with %s", (_, changes) => {
     expect(decide(plan, results(changes), {}).outcome).toBe("undecided");
   });
@@ -77,6 +79,13 @@ describe("a catch-up's verdict from GitHub", () => {
     expect(decide(plan, broken, { [regression]: "since then" }).outcome).toBe("failed");
   });
 
+  it("knows a check that ran out of time from one that failed", () => {
+    const summary = "check:changed summary\n  pass  format  1s\n  TIMEOUT  type check  3600s\n";
+    expect(ranOutOfTime(summary)).toBe(true);
+    expect(ranOutOfTime(`${summary}  FAIL  knip  2s\n`)).toBe(false);
+    expect(ranOutOfTime("  pass  format  1s\n")).toBe(false);
+  });
+
   it("counts only for the commit, tree and workflow that were asked for", () => {
     const asked = { commit: id("a"), tree: id("b"), url: "run" };
     const seen = { conclusion: "success", path: `.github/workflows/${testWorkflow}@main` };
@@ -94,7 +103,7 @@ describe("a catch-up's verdict from GitHub", () => {
     const env = {
       COMMIT: id("a"),
       TREE: id("b"),
-      REF: `refs/nuko-catch-up/night/${id("a")}`,
+      REF: `refs/nuko-catch-up/night/${id("a")}-0123abcd`,
       BASE: id("c"),
       ROLLBACK: "",
       UPSTREAM: id("d"),

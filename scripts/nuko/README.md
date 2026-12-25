@@ -100,13 +100,13 @@ The regression suite (`node scripts/nuko/regression-suite.ts`, every `*.regressi
 
 A host with `NUKO_BUILD_HOSTS` never runs the heavy checks itself. When neither the Mac nor a box can take them, it hands the finished merge to GitHub (`scripts/nuko/github-verify.ts`, `.github/workflows/nuko-catch-up-test.yml`). GitHub only tests; this host alone publishes.
 
-- **What is tested:** the exact commit, pushed to `refs/nuko-catch-up/night/<commit>`. That is no branch or tag, so no other workflow starts. The ref is deleted when the result is read, and refs an earlier night left are deleted at the next hand-over.
+- **What is tested:** the exact commit, pushed to its own ref under `refs/nuko-catch-up/`. That is no branch or tag, so no other workflow starts. The ref is deleted when the result is read. One that a crash left is deleted by the next hand-over after a day, when no run tests its commit any more.
 - **The checks are the boxes' own,** with the same setup and scripts: `check:changed`, `i18n:check` and the rebrand test, the upstream baseline, the regression suite, the build with the database upgrade and rollback, the changed-file and t3 tests on 12 jobs, and the Bot and Nuko tests on 4. The scripts that judge come from `main`, not from the merge. Every job asks for a GitHub-hosted runner, because `NUKO_CI_RUNS_ON` can point at the boxes that are missing.
-- **The night's run ends after the hand-over** and frees the maintenance lock. Each later timer run reads the result; reading doesn't count as a try. `nightly.sh accept` and a dry run wait for it instead.
+- **The night's run ends after the hand-over** and frees the maintenance lock. Each later timer run reads the result; reading doesn't count as a try. A run that no later timer run would read waits for the result instead: `nightly.sh accept`, a dry run, and an agent or a start by hand outside 1:00 to 5:00 AM.
 - **Passed** counts only for the same commit and tree, from that workflow, with a result from every job. The acceptance record then says `"tested":{"on":"GitHub","run":"<link>"}`; it names the Mac or the boxes the same way.
-- **Failed** goes to the agent with the names of the failed tests, as a failure on a box does.
-- **Undecided** is everything else: a job that was cut off, cancelled or gave no result, or no result after 3 hours. It is never a pass and never a failure of the merge. The next timer run starts over with the Mac, and after two undecided runs GitHub isn't asked again that night.
-- **No hand-over after 5:00 AM,** and a run without a result at 7:00 AM ends the night. When no place could decide, the night fails with a notice that gives the reason for each place.
+- **Failed** goes to the agent. `prepare` shows it the failed tests as `failedOnGitHub`, because no log of them is on this host.
+- **Undecided** is everything else: a job that was cut off, cancelled or gave no result, a step of `check:changed` that ran out of time, a failed test when the upstream baseline is missing, or no result after 3 hours. It is never a pass and never a failure of the merge. The timer run that reads it starts over with the Mac, which counts as a try, and after two undecided runs GitHub isn't asked again that night.
+- **The timer hands nothing over after 5:00 AM,** and a run without a result at 7:00 AM ends the night. When no place could decide, the night fails with a notice that gives the reason for each place.
 - The host needs the `gh` CLI signed in with the scopes `repo` and `workflow`.
 
 ## Checks on a Mac
