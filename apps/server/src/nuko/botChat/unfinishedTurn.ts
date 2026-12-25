@@ -21,6 +21,7 @@ import { nukoContinues } from "./sharedTurn.ts";
 
 const LATER_RUNS = 100;
 const BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE = { minutes: 2 };
+const WORKER_WAITS_AT_MOST = Duration.hours(24);
 const SECOND_LOOKS = { minimum: Duration.minutes(2), maximum: Duration.hours(1) };
 
 export const nukoBotReplyEffect = (
@@ -115,14 +116,19 @@ export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
     : "its turn was stopped";
 });
 
+export const nukoWorkerIsToldBy = (turnThatRead: OrchestrationV2Run) =>
+  DateTime.addDuration(turnThatRead.completedAt ?? turnThatRead.requestedAt, WORKER_WAITS_AT_MOST);
+
 export const nukoLookWhenWorkIsOver = Effect.fn("Nuko.lookWhenWorkIsOver")(function* (
   look: ReturnType<typeof nukoLookAgain> | undefined,
   run: OrchestrationV2Run,
+  atTheLatest: DateTime.Utc,
 ) {
   if (look === undefined) return;
   const now = yield* DateTime.now;
   const since = DateTime.distance(run.completedAt ?? now, now);
-  yield* look.at(DateTime.addDuration(now, Duration.clamp(since, SECOND_LOOKS)));
+  const next = DateTime.addDuration(now, Duration.clamp(since, SECOND_LOOKS));
+  yield* look.at(DateTime.min(next, atTheLatest));
 });
 
 export const nukoTurnsAfter = Effect.fn("Nuko.turnsAfter")(function* (

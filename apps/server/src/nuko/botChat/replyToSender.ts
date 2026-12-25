@@ -64,6 +64,7 @@ import {
   nukoLookWhenWorkIsOver,
   nukoTurnsAfter,
   nukoWhyUnanswered,
+  nukoWorkerIsToldBy,
 } from "./unfinishedTurn.ts";
 
 const REPLY_TEXT_MAX = 20_000;
@@ -601,7 +602,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       : undefined;
     if (unfinished && why === undefined) return;
     const looksForWorkersOnly = !unfinished && look?.isFirst === false;
-    let workerStillWaits = false;
+    const workersToldBy: Array<DateTime.Utc> = [];
     const noAnswer =
       why === undefined
         ? `${bot.title} has not answered your message.`
@@ -1040,8 +1041,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const isLaterLook = late || look?.isFirst === false;
       const goesOn = unfinished || isLaterLook ? backgroundGoesOn : stillWorking;
       if (goesOn || (isLaterLook && bot.activeRunId !== null)) {
-        workerStillWaits = true;
-        return;
+        const toldAtTheLatest = nukoWorkerIsToldBy(turnThatRead);
+        if (DateTime.isLessThan(yield* DateTime.now, toldAtTheLatest)) {
+          workersToldBy.push(toldAtTheLatest);
+          return;
+        }
       }
       if (asker.environmentId !== undefined) return yield* sendLinked(asker, noAnswer, question);
       if (recipient !== undefined) yield* sendHere(recipient, [], false, noAnswer, false, question);
@@ -1191,7 +1195,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       );
     if (failed.length > 0)
       return yield* new NukoBotReplyNotDeliveredError({ recipients: failed, reasons });
-    if (workerStillWaits) yield* nukoLookWhenWorkIsOver(look, run);
+    if (workersToldBy.length > 0)
+      yield* nukoLookWhenWorkIsOver(look, run, workersToldBy.reduce(DateTime.min));
     // A running effect holds back the Bot thread's later effects, so a stuck send gives up and retries.
   },
   (effect) => Effect.timeout(effect, "30 seconds"),

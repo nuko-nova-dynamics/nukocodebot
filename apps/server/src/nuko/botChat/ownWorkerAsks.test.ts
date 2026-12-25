@@ -229,6 +229,41 @@ describe("a Bot's own worker that asked its Bot", () => {
     ),
   );
 
+  const hours = (count: number) => Array.from({ length: count }, () => Story.advance("1 hour"));
+  const looksToCome = (count: number) =>
+    Story.perform(
+      `${count} looks are still to come`,
+      Effect.flatMap(SqlClient.SqlClient, (sql) =>
+        Effect.map(
+          sql`
+            SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE effect_type = 'nuko.bot-reply' AND status IN ('pending', 'running')
+          `,
+          (rows) => assert.lengthOf(rows, count),
+        ),
+      ),
+    );
+
+  it.effect("hears it once after 24 hours when the work of that turn never ends", () =>
+    story(
+      "own-worker-and-work-without-end",
+      { continueThreadsAfterServerUpdate: false },
+      asks,
+      Story.emit(
+        Provider.backgroundTasks(bot, [{ taskId: "server", kind: "command", awaited: true }]),
+      ),
+      answers(bot, "The server runs."),
+      hours(23),
+      heard(doors),
+      looksToCome(1),
+      hours(2),
+      heard(doors, none),
+      looksToCome(0),
+      hours(30),
+      heard(doors, none),
+    ),
+  );
+
   const lineCannotBeSaved = Story.perform(
     "the database takes no line",
     Effect.flatMap(
