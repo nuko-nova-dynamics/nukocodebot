@@ -84,7 +84,7 @@ const answersAfter = (
   );
 };
 
-const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
+export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
   runs: ReadonlyArray<OrchestrationV2Run>,
