@@ -47,10 +47,11 @@ export function queuedRunsInDeliveryOrder(
       left.ordinal - right.ordinal,
   );
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
-  if (queued.every((run) => laneOf(run) === "message")) return queued;
   const nukoOwners = new Set(
     projection.messages.filter(nukoIsOwnerMessage).map((message) => message.id),
   ); // nuko:
+  if (queued.every((run) => laneOf(run) === "message"))
+    return nukoChiefNoticesNext(queued, nukoOwners); // nuko:
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
     index: 0,

@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
@@ -105,6 +106,7 @@ export interface PeerRow {
 
 export const peerRow = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<PeerRow>`SELECT * FROM nuko_worker_move_peers WHERE thread_id = ${threadId}`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0]),
   );
 
@@ -219,6 +221,7 @@ const suppressMovedWorkerWake = (
       AND destination_environment = ${environmentId}
       AND 'nuko-worker-move:' || move_id = ${threadId}
       AND phase IN ('committed', 'returning', 'activation_unknown')`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
   );
 

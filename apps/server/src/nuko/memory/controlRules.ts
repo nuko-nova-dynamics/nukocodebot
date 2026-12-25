@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic control-rule identifiers.
 import * as NodeCrypto from "node:crypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
@@ -725,7 +726,7 @@ export const readActiveControlRules = Effect.fn("MemoryControl.readActive")(func
     }
   }
   return [...merged.values()];
-});
+}, NodeSqliteClient.readOnly);
 
 export const loadActiveControlRulesReadOnly = (
   ...args: Parameters<typeof readActiveControlRules>

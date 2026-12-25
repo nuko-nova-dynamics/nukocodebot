@@ -193,7 +193,7 @@ describe("the owner's message", () => {
 // Regression for c596b6fa5e3
 describe("a turn that another Bot stops after it read the owner's message", () => {
   it.effect(
-    "c596b6fa5e3 says once that there is no answer, also when the next turn starts at once",
+    "c596b6fa5e3 answers both messages, in order, instead of saying that there is no answer",
     () =>
       story(
         "read-then-stopped",
@@ -203,12 +203,13 @@ describe("a turn that another Bot stops after it read the owner's message", () =
         joinsUnread(poster),
         otherBotStops,
         theTurnStops,
-        starts(poster),
+        starts(/Check the deploy/),
+        joins(poster),
         done,
         assertAllRead(DEPLOY, POSTER),
-        assertToldInChat(1),
+        assertToldInChat(0),
         crashes,
-        assertToldInChat(1),
+        assertToldInChat(0),
       ),
   );
 });

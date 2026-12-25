@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic sync save IDs.
 import * as NodeCrypto from "node:crypto";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
@@ -522,7 +523,10 @@ const readWatermark = (
       AND environment_id = ${environmentId}
       AND thread_id = ${threadId}
     LIMIT 1
-  `.pipe(Effect.map((rows) => rows[0] ?? null));
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows[0] ?? null),
+  );
 
 const upsertWatermark = (
   sql: SqlClient.SqlClient,
@@ -552,6 +556,7 @@ const loadRoutineThreadIds = (sql: SqlClient.SqlClient) =>
   sql<{ readonly thread_id: string }>`
     SELECT thread_id FROM nuko_routine_runs WHERE thread_id IS NOT NULL
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows): ReadonlySet<string> | null => new Set(rows.map((row) => row.thread_id))),
     Effect.catchCause((cause) =>
       Cause.hasInterrupts(cause)
@@ -577,6 +582,7 @@ const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
       AND state IN ('running', 'needsInput', 'ended', 'reported', 'closed')
     ORDER BY changed_at DESC
   `.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows): ReadonlyArray<OpenWorkOwnerRow> | null => rows),
     Effect.catchCause((cause) =>
       Cause.hasInterrupts(cause)

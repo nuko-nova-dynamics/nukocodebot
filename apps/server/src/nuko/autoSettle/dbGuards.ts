@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -107,6 +108,7 @@ const loadGuardRows = <Row>(
   query: Effect.Effect<ReadonlyArray<Row>, SqlError.SqlError>,
 ): Effect.Effect<GuardLoad<ReadonlyArray<Row>>> =>
   query.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((data): GuardLoad<ReadonlyArray<Row>> => ({ failClosed: false, data })),
     Effect.catchCause((cause) =>
       Effect.succeed<GuardLoad<ReadonlyArray<Row>>>(

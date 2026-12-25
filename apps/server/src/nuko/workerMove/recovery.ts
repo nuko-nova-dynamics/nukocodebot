@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -77,7 +78,10 @@ const sweepDue = Effect.fn("Nuko.sweepDueWorkerMoves")(function* <
   saveRetry: (entry: Row, retryAt: number) => Effect.Effect<unknown, SaveError>,
 ) {
   const now = yield* Clock.currentTimeMillis;
-  const due = yield* sql<Row>`${select} AND next_attempt <= ${now} ORDER BY next_attempt LIMIT 16`;
+  const due =
+    yield* sql<Row>`${select} AND next_attempt <= ${now} ORDER BY next_attempt LIMIT 16`.pipe(
+      NodeSqliteClient.readOnly,
+    );
   yield* Effect.forEach(
     due,
     (entry) =>

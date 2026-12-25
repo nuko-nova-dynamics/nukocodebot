@@ -57,8 +57,11 @@ import {
   nukoUnsentAnswerNotice,
   nukoWithoutOwnerPart,
 } from "./sharedTurn.ts";
+import { nukoTellResultsAgain } from "./resultAgain.ts";
 import {
+  BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE,
   nukoBotReplyEffect,
+  type nukoCarriedOn,
   nukoEndedUnfinished,
   type nukoLookAgain,
   nukoLookWhenWorkIsOver,
@@ -175,7 +178,7 @@ export const nukoRunAnswerText = (
 
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
-  "getThreadShell" | "getThreadRecords" | "sendToThread"
+  "getThreadShell" | "getThreadRecords" | "sendToThread" | "nukoResultAgain"
 >;
 
 export class NukoBotReplyNotDeliveredError extends Schema.TaggedError<NukoBotReplyNotDeliveredError>()(
@@ -393,6 +396,7 @@ const endedRuns = (events: ReadonlyArray<OrchestrationV2StoredEvent>) =>
 // Reads the projection before this batch applies, so a run that already ended is not new.
 const owedReplies = (sql: SqlClient.SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) => {
   const stopped = runs.filter(({ status }) => status === "interrupted").map(({ id }) => id);
+  const unfinished = runs.filter(({ status }) => status !== "completed").map(({ id }) => id);
   return sql<{ readonly runId: RunId; readonly threadId: ThreadId }>`
     SELECT run.run_id AS runId, run.thread_id AS threadId
     FROM orchestration_v2_projection_runs AS run
@@ -408,6 +412,11 @@ const owedReplies = (sql: SqlClient.SqlClient, runs: ReadonlyArray<Orchestration
         OR json_extract(run.payload_json, '$.backgroundContinuationOfRunId') IS NOT NULL
         OR json_type(run.payload_json, '$.nukoAskingRuns') IS NOT NULL
         OR run.run_id IN (SELECT value FROM json_each(${JSON.stringify(stopped)}))
+        OR run.run_id IN (SELECT value FROM json_each(${JSON.stringify(unfinished)})) AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages AS result
+          WHERE result.run_id = run.run_id
+            AND json_type(result.payload_json, '$.delegatedCompletion') IS NOT NULL
+        )
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages AS message
           WHERE message.run_id = run.run_id
@@ -465,6 +474,7 @@ interface DeliverOptions {
   readonly late?: boolean;
   readonly quiet?: NukoQuietNotices | undefined;
   readonly look?: ReturnType<typeof nukoLookAgain>;
+  readonly carriedOn?: ReturnType<typeof nukoCarriedOn>;
 }
 
 /**
@@ -478,7 +488,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     threads: Threads,
     botThreadId: ThreadId,
     runId: RunId,
-    { late = false, quiet, look }: DeliverOptions = {},
+    { late = false, quiet, look, carriedOn }: DeliverOptions = {},
   ) {
     // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
     const bot = yield* threads.getThreadShell(botThreadId);
@@ -596,10 +606,47 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         message.nukoOwedTo !== undefined &&
         chain.some(({ userMessageId }) => userMessageId === message.id),
     );
-    if (senders.length === 0 && owedNote === undefined && waiting.size === 0) return;
+    const lastCompleted = chain.findIndex(({ status }) => status === "completed");
+    const cutRunIds = new Set(
+      chain.slice(0, lastCompleted === -1 ? undefined : lastCompleted).map(({ id }) => id),
+    );
+    const lostResults = unfinished
+      ? records.messages.filter(
+          (message) =>
+            message.delegatedCompletion !== undefined &&
+            message.runId !== null &&
+            cutRunIds.has(message.runId),
+        )
+      : [];
+    if (
+      senders.length === 0 &&
+      owedNote === undefined &&
+      waiting.size === 0 &&
+      lostResults.length === 0
+    )
+      return;
     const why = unfinished
       ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, late ? undefined : look)
       : undefined;
+    if (look !== undefined && carriedOn !== undefined && lostResults.length > 0) {
+      const carried = yield* carriedOn;
+      if (why !== undefined && carried === "soon")
+        yield* look.at(
+          DateTime.addDuration(yield* DateTime.now, BACKUP_CHECK_AND_LIMIT_SWEEP_TAKE),
+        );
+      else if (carried === "by its work" || (why !== undefined && carried === "by nothing"))
+        yield* nukoTellResultsAgain(
+          threads,
+          {
+            botThreadId: bot.id,
+            run,
+            runIds: [...cutRunIds],
+            messages: lostResults,
+            sendsToThreads: WRITES_TO_A_THREAD,
+          },
+          look,
+        );
+    }
     if (unfinished && why === undefined) return;
     const looksForWorkersOnly = !unfinished && look?.isFirst === false;
     const workersToldBy: Array<DateTime.Utc> = [];

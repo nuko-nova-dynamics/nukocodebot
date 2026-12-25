@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { type NukoOpenWorkOutcome, nukoOpenWorkTitle } from "@t3tools/contracts/nuko/openWork";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -937,7 +938,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         SELECT * FROM nuko_open_work
         WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
           AND state IN ('running', 'needsInput', 'ended')
-      `,
+      `.pipe(NodeSqliteClient.readOnly),
     byId: (id: string) =>
       sql<OpenWorkRow>`SELECT * FROM nuko_open_work WHERE id = ${id}`.pipe(
         Effect.map((rows) => rows[0]),
@@ -947,21 +948,21 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         SELECT * FROM nuko_open_work
         WHERE bot_thread_id = ${botThreadId} AND state IN ('running', 'needsInput', 'ended')
         ORDER BY changed_at DESC
-      `,
+      `.pipe(NodeSqliteClient.readOnly),
     closedForBot: (botThreadId: string, since: string, limit: number) =>
       sql<OpenWorkRow>`
         SELECT * FROM nuko_open_work
         WHERE bot_thread_id = ${botThreadId} AND state = 'closed' AND changed_at >= ${since}
         ORDER BY changed_at DESC LIMIT ${limit}
-      `,
+      `.pipe(NodeSqliteClient.readOnly),
     allOpen: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work WHERE state IN ('running', 'needsInput', 'ended')
-    `,
+    `.pipe(NodeSqliteClient.readOnly),
     /** Linked items whose worker is still followed: each must have a watch. */
     liveLinked: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work
       WHERE state IN ('running', 'needsInput') AND environment_id <> ''
-    `,
+    `.pipe(NodeSqliteClient.readOnly),
     setTitle: (id: string, title: string) =>
       sql`UPDATE nuko_open_work SET title = ${title} WHERE id = ${id} AND title <> ${title}`,
     touch: (id: string, at: string) =>

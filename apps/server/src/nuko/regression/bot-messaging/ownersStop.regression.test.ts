@@ -10,13 +10,13 @@ import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/S
 import * as BotService from "../../../bots/BotService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
 import { makeNukoUserDeliveryProcessor } from "../../notifications/userDeliveryOutbox.ts";
 import { NUKO_AGENT_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
 import {
   answers,
   createsBots,
+  forceStops,
   layerBots,
   ownerJoins,
   ownerStarts,
@@ -32,17 +32,20 @@ type Nested = Steps | ReadonlyArray<Nested>;
 const flat = (steps: Nested): ReadonlyArray<Step> =>
   Array.isArray(steps) ? steps.flatMap(flat) : [steps as Step];
 
-const latestRunOf = Effect.fnUntraced(function* (bot: ThreadId) {
+const latestEndedRunOf = Effect.fnUntraced(function* (bot: ThreadId) {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const { runs } = yield* store.getThreadRecords(bot, ["runs"]);
-  return runs.toSorted((left, right) => left.ordinal - right.ordinal).at(-1)!;
+  return runs
+    .filter(({ completedAt }) => completedAt !== null)
+    .toSorted((left, right) => left.ordinal - right.ordinal)
+    .at(-1)!;
 });
 
 const serverHearsTheEndOf = (bot: ThreadId): Steps =>
   Story.perform(
     `the server hears that the turn of ${bot} ended`,
     Effect.gen(function* () {
-      const run = yield* latestRunOf(bot);
+      const run = yield* latestEndedRunOf(bot);
       const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(bot);
       const bots = yield* BotService.BotService;
       yield* bots.handleMilestone({
@@ -73,7 +76,7 @@ const assertStillShows = (bot: ThreadId, text: string): Steps =>
     `the chat still shows ${text}`,
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      const replies = yield* nukoLoadRunHumanReplies(store, bot, (yield* latestRunOf(bot)).id);
+      const replies = yield* nukoLoadRunHumanReplies(store, bot, (yield* latestEndedRunOf(bot)).id);
       assert.include(
         replies.map((reply) => reply.text),
         text,
@@ -88,17 +91,6 @@ const sendsToOwner = (bot: ThreadId, text: string) =>
       toolName: "mcp__t3-code__send_to_user",
       input: { message: text },
       output: { sentMessage: text, message: "Accepted" },
-    }),
-  );
-const forceStops = (bot: ThreadId, nukoReason?: string): Steps =>
-  Story.perform(
-    `${nukoReason ?? "the owner"} force stops ${bot}`,
-    Effect.gen(function* () {
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      yield* threads.forceStopThread({
-        threadId: bot,
-        ...(nukoReason === undefined ? {} : { nukoReason }),
-      });
     }),
   );
 const ownerStops = Story.when(Thread.interrupt(guide));
@@ -169,6 +161,8 @@ describe("#483 the owner's own Stop", () => {
       interrupted,
       serverHearsTheEndOf(guide),
       assertAlert(guide, ANSWER),
+      Story.turnStarts(guide, /Is the hall free/),
+      answers(guide, ANSWER),
       Story.advance("1 minute"),
       ownerStarts(guide, "And the price?"),
       writes(guide, "Eighty euros."),
