@@ -139,6 +139,7 @@ export const CopilotDriver: ProviderDriver<CopilotSettings, CopilotDriverEnv, Pa
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: COPILOT_PROVIDER,
+      nukoIsolation: "none", // nuko:
       load: Effect.promise(() => import("./textGeneration.ts")).pipe(
         Effect.flatMap(({ makeCopilotTextGeneration }) =>
           makeCopilotTextGeneration(settings, processEnv),

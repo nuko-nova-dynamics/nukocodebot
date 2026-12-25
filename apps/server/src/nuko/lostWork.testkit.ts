@@ -518,7 +518,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       Effect.sync(() => {
         hooks.whenAskedForWork = sessions
           .open({ ...hooks.opened!, threadId })
-          .pipe(Effect.asVoid, Effect.orDie);
+          .pipe(Effect.scoped, Effect.asVoid, Effect.orDie);
       }),
     stillRuns: (threadId: ThreadId) => Effect.sync(() => running.get(threadId) ?? []),
     listed,

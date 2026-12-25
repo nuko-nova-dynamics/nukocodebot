@@ -14911,6 +14911,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 nativeThreadId: liveQuery.nativeThreadId,
                 source: liveQuery.query,
                 message: init,
+                query: input.query, // nuko:
               });
             }
             yield* applyWorkflowProgressWithoutTurn(message);

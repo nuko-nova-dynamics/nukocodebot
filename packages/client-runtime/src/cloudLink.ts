@@ -630,7 +630,9 @@ export async function reconcileCloudLink(
     if (cloudChangeReplacesLink(state, relayProviderKind, desired)) {
       if (!client.canConfigureRelay()) {
         return refused(
-          msg("This connection needs the relay configuration permission to configure Nuko Connect."),
+          msg(
+            "This connection needs the relay configuration permission to configure Nuko Connect.",
+          ),
         );
       }
       const linked = await client.link({

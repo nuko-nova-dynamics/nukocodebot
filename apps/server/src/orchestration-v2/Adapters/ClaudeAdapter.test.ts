@@ -11964,7 +11964,15 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
       yield* h.awaitContinuation(1);
-      const wake = yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+      const first = yield* h.startWakeTurn("Background task completed.", {
+        providerTurnOrdinal: 2,
+      });
+      // nuko: the first wake's result ends its own run, and the wake still running gets the next one.
+      yield* h.awaitTerminal(2);
+      yield* h.awaitContinuation(2);
+      const second = yield* h.startWakeTurn("Background task completed.", {
+        providerTurnOrdinal: 3,
+      });
       yield* h.claude.emitAndWait(F.assistantText("Second done."));
       yield* h.claude.emitAndWait(
         F.result({
@@ -11972,17 +11980,21 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-second" },
         }),
       );
-      yield* h.awaitTerminal(2);
+      yield* h.awaitTerminal(3);
+      const textsOf = (runId: RunId) =>
+        h.harness
+          .eventsOf("message.updated")
+          .flatMap((e) => (e.message.runId === runId ? [e.message.text] : []));
       assert.deepEqual(
         {
-          texts: h.harness
-            .eventsOf("message.updated")
-            .flatMap((e) => (e.message.runId === wake.runId ? [e.message.text] : [])),
+          first: textsOf(first.runId),
+          second: textsOf(second.runId),
           roster: h.publishedRoster().map((task) => task.taskId),
           pending: yield* h.hasPendingBackgroundWork,
         },
         {
-          texts: ["First done.", "Second is being handled.", "Second done."],
+          first: ["First done."],
+          second: ["Second is being handled.", "Second done."],
           roster: [],
           pending: false,
         },

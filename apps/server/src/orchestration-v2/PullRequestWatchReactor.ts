@@ -636,21 +636,25 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
   });
 
-  const finished = (
+  const finished = Effect.fnUntraced(function* (
     groupKey: string,
     target: WatchTarget,
     detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy"> &
       Partial<Pick<PullRequestDetail, "viewer">>, // nuko:
-  ) => {
+  ) {
     const reason = detail.state === "merged" ? "merged" : "closed";
     const agentCommands = agentEndsOf(target);
     // The agent needs no wake for a merge or close it made itself. Anything ending later, as a
     // `--auto` merge does, is news.
     const endedByAgent = agentCommands.some(({ succeeded }) => succeeded);
     // A running command can still fail because someone else ended it first. Its end reads again.
-    if (!endedByAgent && agentCommands.length > 0) return Effect.void;
-    const endQuietly = record(target, null).pipe(Effect.tap(() => ended(target, reason)));
-    const tell = hold({
+    if (!endedByAgent && agentCommands.length > 0) return;
+    // nuko: what the thread or its Bot did itself wakes nobody.
+    if (endedByAgent || (yield* nukoNews.endsQuietly(nukoWatched(target), detail))) {
+      yield* record(target, null);
+      return yield* ended(target, reason);
+    }
+    yield* hold({
       groupKey,
       target,
       next: null,
@@ -661,11 +665,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }),
       reason,
     });
-    // nuko: what the thread or its Bot did itself wakes nobody.
-    return Effect.flatMap(nukoNews.endsQuietly(nukoWatched(target), detail), (quietly) =>
-      quietly || endedByAgent ? endQuietly : tell,
-    );
-  };
+  });
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
   const endsWithoutRead = ({ thread }: WatchTarget): WatchEndReason | undefined =>

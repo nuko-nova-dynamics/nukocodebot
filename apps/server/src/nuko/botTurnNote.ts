@@ -32,6 +32,7 @@ import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
+import { isServerNoticeMessage } from "./serverNotice.ts";
 import { nukoTakesBack } from "./takesBack.ts";
 import { ownerMessageWithholdsMerge } from "./constitution/lineage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -648,36 +649,6 @@ const nukoIsAttestedOwnerBotMessage = (
   message.nukoBotTurn.unattested !== true &&
   message.nukoBotTurn.personRunId !== undefined &&
   message.nukoBotTurn.personOnly === true;
-
-/**
- * Status-only server notices that may arrive in-band during an active turn (a delegated completion
- * notice or a system notification without peer-authored reply content). Peer Bot reply bodies
- * (`nuko-bot-reply:...`), MCP messages, guest messages, and group messages never qualify.
- */
-export const isServerNoticeMessage = (
-  message: Pick<
-    OrchestrationV2ConversationMessage,
-    | "id"
-    | "createdBy"
-    | "creationSource"
-    | "scheduledTaskId"
-    | "senderThreadId"
-    | "notification"
-    | "delegatedCompletion"
-    | "linkedSender"
-    | "nukoBotGroup"
-    | "context"
-  >,
-): boolean =>
-  message.creationSource === "server" &&
-  (message.createdBy === "agent" || message.createdBy === "system") &&
-  message.scheduledTaskId === undefined &&
-  message.senderThreadId === undefined &&
-  message.linkedSender === undefined &&
-  message.nukoBotGroup === undefined &&
-  message.context?.guest === undefined &&
-  !message.id.startsWith("nuko-bot-reply:") &&
-  (message.delegatedCompletion !== undefined || message.notification !== undefined);
 
 /** A message Nuko or the provider wrote to wake the Bot, never one a person, routine or other Bot sent. */
 const isWakeMessage = (message: OrchestrationV2ConversationMessage) =>

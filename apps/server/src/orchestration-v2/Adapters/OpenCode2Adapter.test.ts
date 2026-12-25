@@ -1999,6 +1999,20 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         firstStep,
         ...steerSeq(STEER_ID, "steered", { sessionID: SESSION, id: STEER_ID, delivery: "steer" }),
         execOk(),
+        // T3 asks what OpenCode still holds before it lets the turn wait for the steer.
+        out("session.inbox.list", { sessionID: SESSION }),
+        reply("session.inbox.list", {
+          data: [
+            {
+              id: STEER_ID,
+              sessionID: SESSION,
+              time: { created: 2 },
+              type: "user",
+              payload: { text: "steered" },
+              delivery: "steer",
+            },
+          ],
+        }),
         execStart(),
         delivered(STEER_ID),
         execOk(),

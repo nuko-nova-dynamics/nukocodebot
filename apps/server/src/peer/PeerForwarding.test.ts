@@ -207,10 +207,13 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
             // nuko: as a machine from before "send now" answers a steer to an idle thread
             Effect.andThen(
               input.text === "To an idle thread there." && input.mode === "steer"
-                ? new ThreadManagement.ThreadManagementNoSteerableRunError({
-                    threadId: input.threadId,
-                    mode: "steer",
-                  })
+                ? Object.defineProperty(
+                    new ThreadManagement.ThreadManagementNoSteerableRunError({
+                      threadId: input.threadId,
+                    }),
+                    "message",
+                    { value: `Thread ${input.threadId} has no running turn that can be steered.` },
+                  )
                 : Effect.void,
             ),
             Effect.as({

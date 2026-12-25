@@ -950,7 +950,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         item.status === "waiting"
           ? "waiting"
           : (latest?.status ?? (item.status === "idle" ? "completed" : item.status)),
-      settled: item.settled,
+      settled: item.settledAt !== null,
       archived: false,
       pullRequests: [
         ...openPrs,
