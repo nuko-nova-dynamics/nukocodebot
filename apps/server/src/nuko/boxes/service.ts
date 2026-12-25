@@ -91,6 +91,7 @@ import { effectiveSwitch, readSelf, readSwitch, switchStore, writeSwitch } from 
 import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
 import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
+import { markOwnWork } from "../jobStatus/cardOrders.ts";
 import { ownerWords } from "../owner.ts";
 import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
@@ -549,7 +550,16 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           outcome: "completed",
           text: `Box ${place.boxName} is ready, but delegation is not running on this server. To run the task there, call delegate_task again with the same task and target: { environmentId: "${place.environmentId}" }. Request ${place.requestId}.`,
         }).pipe(Effect.as(false));
-      return makeDeliver({ ...services, wake, recorded })(request, place);
+      return makeDeliver({
+        ...services,
+        wake,
+        recorded: (requestId, childThreadId, taskId) =>
+          markOwnWork(sql, request.input, {
+            botThreadId: request.callerThreadId,
+            environmentId: place.environmentId,
+            threadId: ThreadId.make(childThreadId),
+          }).pipe(Effect.andThen(recorded(requestId, childThreadId, taskId))),
+      })(request, place);
     };
 
     const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
