@@ -1,5 +1,6 @@
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -8,14 +9,16 @@ import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import type * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
-import type {
-  NukoAskSource,
-  NukoAskSourceFailure,
-  NukoAskSourcePort,
-  NukoAskSourceQuestion,
-  NukoAskSourceRead,
-  NukoSubjectCard,
-  NukoSubjectCardThere,
+import {
+  NUKO_SUBJECT_ANSWER_HOLD_MS,
+  type NukoAskSource,
+  type NukoAskSourceFailure,
+  type NukoAskSourcePort,
+  type NukoAskSourceQuestion,
+  type NukoAskSourceRead,
+  type NukoSubjectCard,
+  type NukoSubjectCardThere,
+  type NukoSubjectOffer,
 } from "./botChat/askSource.ts";
 import { NukoPeerSharedAsk, type NukoPeerSharedAskParameters } from "./botChat/sharedAskPeer.ts";
 import { nukoIsPluginUserInput, nukoIsPluginUserInputItemId } from "./pluginUserInput.ts";
@@ -24,6 +27,25 @@ import { AnswerSender, nukoAnswerAllowsText } from "./questionAnswerPrompt.ts";
 const PendingRequest = ThreadToolkit.tools.t3_pending_request;
 /** One look at a linked machine's cards about a subject; a sleeping machine is skipped. */
 const SUBJECT_CALL_TIMEOUT = "5 seconds";
+const OPEN_SUBJECT_ACK_REFRESH_MS = NUKO_SUBJECT_ANSWER_HOLD_MS / 2;
+const SUBJECT_ACK_PRUNE_GRACE_MS = 60_000;
+
+interface SubjectOfferAck {
+  readonly fingerprint: string;
+  readonly ackedAt: number;
+}
+
+const stableJson = (value: unknown): string => {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`).join(",")}}`;
+};
+
+const subjectOfferFingerprint = (subjectKey: string, card: NukoSubjectCard): string =>
+  stableJson({ subjectKey, card });
 
 const sourceQuestions = (
   questions: ReadonlyArray<{
@@ -335,47 +357,131 @@ export const makeNukoAskSourcePort = (deps: {
       Effect.map((result) => (result.card as NukoSubjectCard | undefined) ?? null),
     );
 
-  /** The links a Bot's scope reaches now, with that scope; none when it has none. */
-  const reachable = Effect.fnUntraced(function* (botThreadId: ThreadId) {
-    const scope = yield* deps.scopeFor(botThreadId);
-    if (scope === undefined || forwarding.links === undefined) return undefined;
+  const offeredAcks = new Map<string, Map<EnvironmentId, SubjectOfferAck>>();
+
+  /** The links reachable now for `scope`, dropping acks for peers that went unreachable. */
+  const reachableLinksOf = Effect.fnUntraced(function* (scope: McpInvocationScope) {
+    if (forwarding.links === undefined) return undefined;
     const listed = yield* forwarding.links(scope).pipe(Effect.option);
     if (listed._tag === "None") return undefined;
-    return {
-      scope,
-      links: listed.value.links.filter((link) => link.status === "reachable"),
-    };
+    const links = listed.value.links.filter((link) => link.status === "reachable");
+    const reachableIds = new Set(links.map((link) => link.environmentId));
+    for (const [questionId, peerAcks] of offeredAcks) {
+      for (const peerId of peerAcks.keys()) {
+        if (!reachableIds.has(peerId)) peerAcks.delete(peerId);
+      }
+      if (peerAcks.size === 0) offeredAcks.delete(questionId);
+    }
+    return links;
   });
 
-  const offerSubject: NonNullable<NukoAskSourcePort["offerSubject"]> = Effect.fn(
-    "Nuko.askSource.offerSubject",
-  )(function* (botThreadId, subjectKey, card) {
-    const there = yield* reachable(botThreadId);
-    if (there === undefined) return [];
+  const offerToLinks = Effect.fnUntraced(function* (
+    scope: McpInvocationScope,
+    links: ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly label: string;
+      readonly access: string;
+    }>,
+    subjectKey: string,
+    card: NukoSubjectCard,
+  ) {
+    const fingerprint = subjectOfferFingerprint(subjectKey, card);
+    const now = yield* Clock.currentTimeMillis;
+    const cardAcks = offeredAcks.get(card.questionId);
+    const pendingLinks = links.filter((link) => {
+      if (link.access === "read-only") return card.status === "open";
+      const ack = cardAcks?.get(link.environmentId);
+      if (ack === undefined || ack.fingerprint !== fingerprint) return true;
+      return card.status === "open" && now - ack.ackedAt >= OPEN_SUBJECT_ACK_REFRESH_MS;
+    });
+    if (pendingLinks.length === 0) return [];
     const answers = yield* Effect.forEach(
-      there.links,
+      pendingLinks,
       (link) =>
-        subjectCall(there.scope, link.environmentId, {
+        subjectCall(scope, link.environmentId, {
           action: "offer",
           subject: subjectKey,
           card,
         }).pipe(
-          Effect.map((result) =>
-            result.standing === undefined
-              ? []
-              : [
-                  {
-                    environmentId: link.environmentId,
-                    machine: link.label,
-                    card: result.standing as NukoSubjectCard,
-                  },
-                ],
-          ),
+          Effect.map((result) => {
+            if (result.standing !== undefined) {
+              return [
+                {
+                  environmentId: link.environmentId,
+                  machine: link.label,
+                  card: result.standing as NukoSubjectCard,
+                },
+              ];
+            }
+            if (link.access !== "read-only") {
+              let acks = offeredAcks.get(card.questionId);
+              if (acks === undefined) {
+                acks = new Map();
+                offeredAcks.set(card.questionId, acks);
+              }
+              acks.set(link.environmentId, { fingerprint, ackedAt: now });
+            }
+            return [];
+          }),
           Effect.orElseSucceed(() => []),
         ),
       { concurrency: 4 },
     );
     return answers.flat();
+  });
+
+  const offerSubject: NonNullable<NukoAskSourcePort["offerSubject"]> = Effect.fn(
+    "Nuko.askSource.offerSubject",
+  )(function* (botThreadId, subjectKey, card) {
+    const scope = yield* deps.scopeFor(botThreadId);
+    if (scope === undefined) return [];
+    const links = yield* reachableLinksOf(scope);
+    if (links === undefined || links.length === 0) return [];
+    return yield* offerToLinks(scope, links, subjectKey, card);
+  });
+
+  const offerSubjects: NonNullable<NukoAskSourcePort["offerSubjects"]> = Effect.fn(
+    "Nuko.askSource.offerSubjects",
+  )(function* (offers: ReadonlyArray<NukoSubjectOffer>, onStanding) {
+    const now = yield* Clock.currentTimeMillis;
+    const activeIds = new Set(offers.map((offer) => offer.card.questionId));
+    for (const [questionId, peerAcks] of offeredAcks) {
+      if (activeIds.has(questionId)) continue;
+      let newest = -Infinity;
+      for (const ack of peerAcks.values()) {
+        if (ack.ackedAt > newest) newest = ack.ackedAt;
+      }
+      if (now - newest >= SUBJECT_ACK_PRUNE_GRACE_MS) offeredAcks.delete(questionId);
+    }
+    if (offers.length === 0 || forwarding.links === undefined) return new Map();
+    const scopes = new Map<ThreadId, McpInvocationScope | undefined>();
+    let linkScope: McpInvocationScope | undefined;
+    for (const offer of offers) {
+      if (scopes.has(offer.botThreadId)) continue;
+      const scope = yield* deps.scopeFor(offer.botThreadId);
+      scopes.set(offer.botThreadId, scope);
+      if (linkScope === undefined && scope !== undefined) linkScope = scope;
+    }
+    if (linkScope === undefined) return new Map();
+    const links = yield* reachableLinksOf(linkScope);
+    if (links === undefined || links.length === 0) return new Map();
+    const entries = yield* Effect.forEach(
+      offers,
+      Effect.fnUntraced(function* (offer) {
+        const scope = scopes.get(offer.botThreadId);
+        if (scope === undefined) return undefined;
+        const standing = yield* offerToLinks(scope, links, offer.subjectKey, offer.card);
+        if (standing.length === 0) return undefined;
+        if (onStanding !== undefined) yield* onStanding(offer.card.questionId, standing);
+        return [offer.card.questionId, standing] as const;
+      }),
+      { concurrency: 4 },
+    );
+    const standingById = new Map<string, ReadonlyArray<NukoSubjectCardThere>>();
+    for (const entry of entries) {
+      if (entry !== undefined) standingById.set(entry[0], entry[1]);
+    }
+    return standingById;
   });
 
   return {
@@ -386,5 +492,6 @@ export const makeNukoAskSourcePort = (deps: {
     findSubject,
     readSubjectCard,
     offerSubject,
+    offerSubjects,
   };
 };

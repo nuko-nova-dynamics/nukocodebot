@@ -1,4 +1,4 @@
-import { assert, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -79,7 +79,8 @@ const saveWorkerMessage = (
       INSERT INTO orchestration_v2_projection_runs (
         run_id, thread_id, ordinal, provider, status, requested_at, payload_json
       ) VALUES (
-        ${botRunId}, ${from.bot}, 7, 'claudeAgent', ${botRun.status}, ${createdAt},
+        ${botRunId}, ${from.bot}, ${Number(botRunId.split("-").at(-1))}, 'claudeAgent',
+        ${botRun.status}, ${createdAt},
         ${JSON.stringify({ startedAt: botRun.started ? createdAt : null })}
       )
     `;
@@ -280,6 +281,182 @@ it.effect.each([
     }).pipe(provideBots(orchestration));
   },
 );
+
+const botRunEnds = (botRunId: string, status: "completed" | "failed") =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      UPDATE orchestration_v2_projection_runs SET status = ${status}, completed_at = ${ENDED}
+      WHERE run_id = ${botRunId}
+    `,
+  );
+const looksFor = (minutes: number) =>
+  Effect.gen(function* () {
+    const bots = yield* BotService;
+    for (let minute = 0; minute < minutes; minute += 1) {
+      yield* TestClock.adjust("1 minute");
+      yield* bots.flushWakeBatches();
+    }
+  });
+const LAST = "2026-12-17T09:47:50.000Z";
+const EARLIER = "2026-12-17T09:47:40.000Z";
+
+describe("an end that the worker's last message stood for", () => {
+  it.effect.each([
+    { turn: "completed", delivery: undefined, told: 0 },
+    { turn: "failed", delivery: undefined, told: 1 },
+    { turn: "completed", delivery: "acknowledged", told: 0 },
+    { turn: "failed", delivery: "acknowledged", told: 1 },
+    { turn: "failed", delivery: "delivered", told: 0 },
+  ] as const)(
+    "is told $told times when the turn that read it $turn, with a delegated result $delivery",
+    ({ turn, delivery, told }) => {
+      const { orchestration, run } = linkedWorld();
+      return run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* TestClock.setTime(Date.parse(ENDED));
+          yield* saveWorkerMessage(LAST, "bot-run-7");
+          if (delivery !== undefined) yield* saveTask("completed", delivery);
+          yield* followEnded;
+          yield* looksFor(1);
+          assert.lengthOf(orchestration.sent, 0);
+          yield* botRunEnds("bot-run-7", turn);
+          if (delivery === undefined)
+            assert.strictEqual(
+              yield* workerEndReachedBot(sql, { botThreadId, local: false, ...watched }),
+              turn === "completed",
+            );
+          yield* looksFor(30);
+          assert.lengthOf(orchestration.sent, told);
+          for (const { text } of orchestration.sent) assert.include(text, "turn completed");
+        }),
+      );
+    },
+  );
+
+  it.effect.each([
+    { failed: "bot-run-7", completed: "bot-run-8", told: 0 },
+    { failed: "bot-run-8", completed: "bot-run-7", told: 1 },
+  ])("goes by the turn that read the last of two messages: $failed failed", (runs) => {
+    const { orchestration, run } = linkedWorld();
+    return run(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(ENDED));
+        yield* saveWorkerMessage(EARLIER, "bot-run-7");
+        yield* saveWorkerMessage(LAST, "bot-run-8");
+        yield* followEnded;
+        yield* botRunEnds(runs.failed, "failed");
+        yield* botRunEnds(runs.completed, "completed");
+        yield* looksFor(30);
+        assert.lengthOf(orchestration.sent, runs.told);
+      }),
+    );
+  });
+
+  const inOneBatch = (...others: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const bots = yield* BotService;
+      const members = others.map((id) => ({ ...watched, threadId: ThreadId.make(id) }));
+      yield* TestClock.setTime(Date.parse(ENDED));
+      for (const member of members)
+        yield* bots.addWatch(botThreadId, { ...member, reason: "launched" });
+      yield* bots.watchBatch(botThreadId, [target, ...members]);
+      yield* saveWorkerMessage(LAST, "bot-run-7");
+      yield* followEnded;
+      return members.map((member) =>
+        followLinkedWorker(
+          { readThread: () => Effect.succeed(ended) },
+          bots,
+          scope,
+          botThreadId,
+          member,
+        ),
+      );
+    });
+
+  it.effect.each([{ endIsSeen: "once" }, { endIsSeen: "again after a restart" }])(
+    "waits for the rest of its batch before it is told again, when its end is seen $endIsSeen",
+    ({ endIsSeen }) => {
+      const { orchestration, run } = linkedWorld();
+      return run(
+        Effect.gen(function* () {
+          const bots = yield* BotService;
+          const [secondEnds] = yield* inOneBatch("worker-2");
+          if (endIsSeen !== "once")
+            yield* bots.wakeLinkedWorker({
+              target: watched,
+              botThreadId,
+              key: workerEndWakeKey({ botThreadId, local: false, ...watched }),
+              text: "Linked worker's turn completed.",
+              notification: { source: { kind: "system" }, outcome: "completed", summary: "Audit" },
+              ends: [],
+              worker: {
+                environmentId: watched.environmentId,
+                threadId: watched.threadId,
+                phase: "end",
+                ended: { runId: watched.runId, startedAt: STARTED, completedAt: ENDED },
+              },
+            });
+          yield* botRunEnds("bot-run-7", "failed");
+          yield* looksFor(5);
+          assert.lengthOf(orchestration.sent, 0);
+          yield* secondEnds!;
+          yield* looksFor(5);
+          const told = orchestration.sent.map(({ text }) => text).join("\n");
+          assert.include(told, target.threadId);
+          assert.include(told, "worker-2");
+        }),
+      );
+    },
+  );
+
+  it.effect("does not shorten the wait of the next end in its batch", () => {
+    const { orchestration, run } = linkedWorld();
+    return run(
+      Effect.gen(function* () {
+        const [secondEnds] = yield* inOneBatch("worker-2", "worker-3");
+        yield* botRunEnds("bot-run-7", "completed");
+        yield* looksFor(8);
+        yield* secondEnds!;
+        yield* looksFor(5);
+        assert.lengthOf(orchestration.sent, 0);
+        yield* looksFor(6);
+        assert.lengthOf(orchestration.sent, 1);
+      }),
+    );
+  });
+
+  it.effect("leaves no text behind once later ends are told", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const wakes = makeBotWakeBatch(sql);
+      yield* saveWorkerMessage(LAST, "bot-run-7");
+      const told = (key: string) =>
+        wakes.told(
+          botThreadId,
+          {
+            key,
+            text: `${key} ended`,
+            notification: { source: { kind: "system" }, outcome: "completed", summary: key },
+          },
+          START,
+          { environmentId: target.environmentId, threadId: ThreadId.make(key) },
+          RunId.make("bot-run-7"),
+        );
+      const kept = sql<{ readonly text: string }>`
+        SELECT text FROM nuko_bot_wakes WHERE text <> '' ORDER BY wake_key
+      `.pipe(Effect.map((rows) => rows.map(({ text }) => text)));
+      yield* told("first");
+      yield* told("second");
+      assert.deepStrictEqual(yield* kept, ["first ended", "second ended"]);
+      yield* botRunEnds("bot-run-7", "completed");
+      yield* told("third");
+      assert.deepStrictEqual(yield* kept, []);
+    }).pipe(provideSql),
+  );
+});
 
 it.effect("a linked worker's failure after its message counts as told only once it is sent", () => {
   const orchestration = makeOrchestration();

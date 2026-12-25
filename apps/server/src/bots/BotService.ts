@@ -105,6 +105,7 @@ import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nu
 import { activeConstitutionStore } from "../nuko/constitution/store.ts"; // nuko:
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { hasAllOutboxSendDeliveries } from "../nuko/notifications/userDeliveryOutbox.ts"; // nuko:
+import { memoryStopNote } from "../nuko/memoryGuardThreads.ts";
 import { nukoWorkerOwnerNote } from "../nuko/workerOwnerNote.ts"; // nuko:
 import { nukoWorkerHandlesPullRequestNews } from "../nuko/workerPullRequestNews.ts"; // nuko:
 import { nukoBotReadTheEnd } from "../nuko/readAnswers.ts";
@@ -1321,6 +1322,8 @@ const make = Effect.gen(function* () {
     if (noticeFate({ known: told.state === "told" || unasked || hasReadIt }) !== "never")
       return "no" as const;
     const acknowledge = told.state === "told" ? told.acknowledge : [];
+    const toldInBotRun =
+      told.state === "told" && !unasked && !hasReadIt ? told.inBotRun : undefined;
     for (const { taskId, observedByRunId } of acknowledge) {
       yield* threads
         .dispatch({
@@ -1334,7 +1337,13 @@ const make = Effect.gen(function* () {
     }
     const batch = yield* sql
       .withTransaction(
-        Effect.andThen(wakeBatch.told(input.botThreadId, input.key, now, worker), holdFor(input)),
+        Effect.gen(function* () {
+          if (!(yield* wakeBatch.told(input.botThreadId, input, now, worker, toldInBotRun)))
+            return { urgent: false };
+          const held = yield* holdFor(input);
+          if (held.hold !== undefined) yield* wakeBatch.holdTold(input.key, held.hold);
+          return held;
+        }),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
     if (batch.urgent)
@@ -1723,7 +1732,8 @@ const make = Effect.gen(function* () {
         const settled = event.type === "thread.run_settled";
         const ownerLine =
           settled && event.threadId !== null
-            ? yield* nukoWorkerOwnerNote(projectionStore, event.threadId, event.runId) // nuko:
+            ? (event.outcome === "failed" ? yield* memoryStopNote(threads, event.threadId) : "") +
+              (yield* nukoWorkerOwnerNote(projectionStore, event.threadId, event.runId)) // nuko:
             : "";
         const isItsOwn =
           nukoAskers.length > 0 ? nukoAskers.includes(botThreadId) : botThreadId === leaderId;

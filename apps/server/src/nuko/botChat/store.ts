@@ -9,6 +9,7 @@ import type {
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoInstructionsRemoval } from "../instructionsChange.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import type { NukoSharedCard, NukoStoredAskSource } from "./askSource.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
@@ -46,6 +47,11 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN shared_json TEXT`;
   if (!proposalColumns.has("target"))
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN target TEXT NOT NULL DEFAULT 'instructions'`;
+  if (!proposalColumns.has("removal_lines"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN removal_lines INTEGER`;
+  if (!proposalColumns.has("removal_of"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN removal_of INTEGER`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_instruction_proposals_open ON nuko_instruction_proposals (bot_thread_id) WHERE status = 'open'`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_saves (
       save_id TEXT PRIMARY KEY,
@@ -135,6 +141,13 @@ export interface ProposalRow {
   readonly shared_json: string | null;
   /** `voice`: a change to the owner's voice profile every Bot reads, not the Bot's instructions. */
   readonly target: NukoProposalTarget;
+  readonly removal_lines: number | null;
+  readonly removal_of: number | null;
+}
+
+export interface ProposalSummaryRow extends Omit<ProposalRow, "base_text" | "proposed_text"> {
+  readonly base_text: string | null;
+  readonly proposed_text: string | null;
 }
 
 export type NukoProposalTarget = "instructions" | "voice";
@@ -167,21 +180,45 @@ export const insertProposal = (
     | "for_all_bots"
     | "shared_json"
     | "target"
+    | "removal_lines"
+    | "removal_of"
   > & {
     readonly target?: NukoProposalTarget;
     readonly forAllBots: boolean;
     readonly removed: ReadonlyArray<string>;
     readonly added: ReadonlyArray<string>;
   },
-) =>
-  sql`
+) => {
+  const removal = nukoInstructionsRemoval(row.base_text, row.proposed_text);
+  return sql`
     INSERT INTO nuko_instruction_proposals
       (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text, removed_json,
-        added_json, for_all_bots, target)
+        added_json, for_all_bots, target, removal_lines, removal_of)
     VALUES (${row.proposal_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.reason},
       ${row.base_text}, ${row.proposed_text}, ${JSON.stringify(row.removed)},
-      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0}, ${row.target ?? "instructions"})
+      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0}, ${row.target ?? "instructions"},
+      ${removal.lines}, ${removal.of})
   `.pipe(Effect.asVoid);
+};
+
+export const backfillProposalRemoval = (
+  sql: SqlClient.SqlClient,
+  proposalId: string,
+  removalLines: number,
+  removalOf: number,
+) =>
+  sql`
+    UPDATE nuko_instruction_proposals
+    SET removal_lines = ${removalLines}, removal_of = ${removalOf}
+    WHERE proposal_id = ${proposalId} AND (removal_lines IS NULL OR removal_of IS NULL)
+  `.pipe(Effect.asVoid);
+
+export const hasOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<{ readonly open: number }>`
+    SELECT 1 AS open FROM nuko_instruction_proposals
+    WHERE bot_thread_id = ${bot} AND status = 'open'
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 export const findProposal = (sql: SqlClient.SqlClient, proposalId: string) =>
   sql<ProposalRow>`SELECT * FROM nuko_instruction_proposals WHERE proposal_id = ${proposalId}`.pipe(
@@ -234,8 +271,24 @@ export const listOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
  * card Needs you counts is always one the chat can show and decide.
  */
 export const listProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
-  sql<ProposalRow>`
-    SELECT * FROM nuko_instruction_proposals
+  sql<ProposalSummaryRow>`
+    SELECT
+      proposal_id,
+      bot_thread_id,
+      created_at,
+      reason,
+      CASE WHEN removal_lines IS NULL OR removal_of IS NULL THEN base_text ELSE NULL END AS base_text,
+      CASE WHEN removal_lines IS NULL OR removal_of IS NULL THEN proposed_text ELSE NULL END AS proposed_text,
+      removed_json,
+      added_json,
+      status,
+      decided_at,
+      for_all_bots,
+      shared_json,
+      target,
+      removal_lines,
+      removal_of
+    FROM nuko_instruction_proposals
     WHERE bot_thread_id = ${bot} AND (
       status = 'open' OR proposal_id IN (
         SELECT proposal_id FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}

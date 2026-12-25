@@ -10,6 +10,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
@@ -34,7 +35,7 @@ import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistr
 import * as ServerSettings from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
-import { ensureChatTables, saveChatSupport } from "./chatStore.ts";
+import { addExchange, ensureChatTables, saveChatSupport } from "./chatStore.ts";
 import { ensureCopyTables, type HomeCopyRow, type StandbyCopyRow } from "./copyStore.ts";
 import {
   ensureHandBackTables,
@@ -45,7 +46,7 @@ import {
   readHandBackPrompt,
   recordStandbyReceipt,
 } from "./handBack.ts";
-import { type CopyRequest, standbyError } from "./peerCopy.ts";
+import { type CopyRequest, type Enrollment, standbyError } from "./peerCopy.ts";
 import type { StandbySnapshot } from "./snapshot.ts";
 import { standbyApprovals } from "./standbyApproval.ts";
 import { StandbyService, layer as standbyServiceLayer } from "./StandbyService.ts";
@@ -63,7 +64,25 @@ type Dispatch = (
   target: EnvironmentId,
   request: CopyRequest,
 ) => ReturnType<StandbyService["Service"]["receive"]>;
-const transport = vi.hoisted(() => ({ send: undefined as Dispatch | undefined }));
+const transport = vi.hoisted(() => ({
+  send: undefined as Dispatch | undefined,
+  probe: undefined as
+    | ((
+        pair: Enrollment,
+      ) => Effect.Effect<
+        | { readonly state: "reachable" | "unreachable" }
+        | { readonly state: "rejected"; readonly reason: string }
+      >)
+    | undefined,
+  checkReadiness: undefined as
+    | (() => Effect.Effect<void, import("@t3tools/contracts/nuko/standby").StandbyError>)
+    | undefined,
+  verifyLink: undefined as (() => Effect.Effect<boolean>) | undefined,
+  replyText: undefined as string | undefined,
+  replyEffect: undefined as
+    | (() => Effect.Effect<{ readonly reply: string; readonly memoryUnavailable: boolean }>)
+    | undefined,
+}));
 const sendCopy: Dispatch = (target, request) =>
   Effect.suspend(
     () => transport.send?.(target, request) ?? Effect.die("No fixture peer registered"),
@@ -74,9 +93,39 @@ vi.mock("./peerCopy.ts", async (importOriginal) => ({
   sendCopyRequest: (...args: Parameters<Dispatch>) => sendCopy(...args),
   openCopyConnection: (target: EnvironmentId) =>
     Effect.succeed((request: CopyRequest) => sendCopy(target, request)),
-  probeHome: () => Effect.die("The fixture does not open standby chat"),
+  verifyStandbyLink: () => Effect.suspend(() => transport.verifyLink?.() ?? Effect.succeed(true)),
+  probeHome: (pair: Enrollment) =>
+    Effect.suspend(
+      () => transport.probe?.(pair) ?? Effect.die("The fixture does not open standby chat"),
+    ),
 }));
-vi.mock("./readiness.ts", () => ({ checkStandbyReadiness: () => Effect.void }));
+vi.mock("./readiness.ts", () => ({
+  checkStandbyReadiness: () => Effect.suspend(() => transport.checkReadiness?.() ?? Effect.void),
+}));
+vi.mock("./standbyReply.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./standbyReply.ts")>();
+  return {
+    ...original,
+    standbyReplyModel: (copy: StandbySnapshot) =>
+      transport.replyText === undefined
+        ? original.standbyReplyModel(copy)
+        : Effect.succeed(standbyModel),
+    ensureStandInThread: (pair: Enrollment, copy: StandbySnapshot) =>
+      transport.replyText === undefined
+        ? original.ensureStandInThread(pair, copy)
+        : Effect.succeed(ThreadId.make(`standby-${pair.enrollmentId}`)),
+    generateStandbyReply: (
+      copy: StandbySnapshot,
+      past: readonly import("@t3tools/contracts/nuko/standbyChat").StandbyExchange[],
+      text: string,
+    ) =>
+      transport.replyEffect !== undefined
+        ? transport.replyEffect()
+        : transport.replyText === undefined
+          ? original.generateStandbyReply(copy, past, text)
+          : Effect.succeed({ reply: transport.replyText, memoryUnavailable: false }),
+  };
+});
 vi.mock("./snapshot.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./snapshot.ts")>()),
   buildStandbySnapshot: (id: ThreadId, previous: StandbySnapshot["summary"] | null) =>
@@ -1116,4 +1165,1080 @@ it.effect("refreshes another Bot and retries a retirement while one Bot's rewrit
       Effect.andThen(Effect.sleep("100 millis").pipe(TestClock.withLive)),
     );
   }),
+);
+
+const countingSqlite = (onQuery: (text: string) => void) =>
+  Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(
+      SqlClient.SqlClient,
+      (inner) =>
+        new Proxy(inner, {
+          apply(target, thisArg, argArray) {
+            const first = argArray[0];
+            if (Array.isArray(first)) onQuery(first.join(" "));
+            return Reflect.apply(target, thisArg, argArray);
+          },
+        }),
+    ),
+  ).pipe(Layer.provide(Layer.fresh(Sqlite.layer({ filename: ":memory:" }))));
+
+const buildInstrumentedStandbyService = (
+  id: EnvironmentId,
+  options: {
+    readonly sqliteLayer?: Layer.Layer<SqlClient.SqlClient>;
+    readonly onQuery?: (text: string) => void;
+    readonly peerGeneration?: () => string;
+    readonly peerLastError?: () => string | null;
+    readonly peerExpiresAt?: () => string;
+  } = {},
+) => {
+  const instance = {
+    enabled: true,
+    textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+      toolFree: true,
+    }),
+  } as ProviderInstance;
+  return Layer.build(
+    Layer.provideMerge(
+      standbyServiceLayer,
+      Layer.mergeAll(
+        unusedStandbyServices,
+        options.sqliteLayer ??
+          (options.onQuery === undefined
+            ? Layer.fresh(Sqlite.layer({ filename: ":memory:" }))
+            : countingSqlite(options.onQuery)),
+        SecureRandom.layerWebCrypto,
+        ServerSettings.layerTest(),
+        Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(id) }),
+        Layer.mock(PeerLinks.PeerLinks)({
+          names: Effect.succeed([
+            { environmentId: homeEnvironmentId, label: "Home" },
+            { environmentId: standbyPeerId, label: "Standby" },
+          ]),
+          generation: () => Effect.sync(() => Option.some(options.peerGeneration?.() ?? "gen-1")),
+          get: (target) =>
+            Effect.sync(() =>
+              Option.some({
+                environmentId: target,
+                label: target,
+                urls: ["https://peer.invalid"],
+                access: "full-access" as const,
+                linkedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+                expiresAt: DateTime.makeUnsafe(
+                  options.peerExpiresAt?.() ?? "2027-01-01T00:00:00.000Z",
+                ),
+                lastReachedAt: null,
+                lastError: options.peerLastError?.() ?? null,
+              }),
+            ),
+        }),
+        Layer.mock(ProviderInstanceRegistry)({ getInstance: () => Effect.succeed(instance) }),
+        Layer.mock(TextGeneration)({
+          generateStandbySummary: ({ prompt }) =>
+            Effect.succeed({ summary: `sum:${prompt.length}` }),
+        }),
+      ),
+    ),
+  );
+};
+
+const resetIdleTransport = () =>
+  Effect.sync(() => {
+    transport.send = undefined;
+    transport.probe = undefined;
+    transport.checkReadiness = undefined;
+    transport.verifyLink = undefined;
+    transport.replyText = undefined;
+    transport.replyEffect = undefined;
+  });
+
+const makeStandbyPair = Effect.gen(function* () {
+  yield* resetIdleTransport();
+  yield* TestClock.setTime(Date.parse("2026-01-01T01:00:00.000Z"));
+  let peerGeneration = "gen-1";
+  let peerLastError: string | null = null;
+  let peerExpiresAt = "2027-01-01T00:00:00.000Z";
+  let readinessCalls = 0;
+  let readinessFailure: string | null = null;
+  let homeOnline = true;
+  let homeSessionId = "home-session-1";
+  let peerSessionId = "peer-session-1";
+  const sqlCounts = {
+    homeStatusAndConfirm: 0,
+    homeStandbyTotal: 0,
+    standbyChatPoll: 0,
+    standbyReceive: 0,
+    standbyTotal: 0,
+  };
+  const counts = {
+    status: 0,
+    confirm: 0,
+    apply: 0,
+    handBack: 0,
+    retire: 0,
+    probeHome: 0,
+  };
+
+  const homeContext = yield* buildInstrumentedStandbyService(homeEnvironmentId, {
+    peerGeneration: () => peerGeneration,
+    peerLastError: () => peerLastError,
+    peerExpiresAt: () => peerExpiresAt,
+    onQuery: (query) => {
+      if (query.includes("nuko_standby_")) sqlCounts.homeStandbyTotal += 1;
+      if (
+        query.includes("INTO nuko_standby_home_approval") ||
+        query.includes("DELETE FROM nuko_standby_home_approval") ||
+        query.includes("SET reason = NULL") ||
+        query.includes("reverse_session_id, 0 AS retired")
+      ) {
+        sqlCounts.homeStatusAndConfirm += 1;
+      }
+    },
+  });
+  const peerContext = yield* buildInstrumentedStandbyService(standbyPeerId, {
+    peerGeneration: () => peerGeneration,
+    onQuery: (query) => {
+      if (query.includes("FROM nuko_standby_copy AS copy")) sqlCounts.standbyChatPoll += 1;
+      if (query.includes("nuko_standby_copy") || query.includes("nuko_standby_chat_")) {
+        sqlCounts.standbyReceive += 1;
+      }
+      if (query.includes("nuko_standby_")) sqlCounts.standbyTotal += 1;
+    },
+  });
+  const owner = Context.get(homeContext, StandbyService);
+  const standby = Context.get(peerContext, StandbyService);
+  const homeSql = Context.get(homeContext, SqlClient.SqlClient);
+  const peerSql = Context.get(peerContext, SqlClient.SqlClient);
+  yield* runMigrations({}).pipe(Effect.provideContext(homeContext));
+  yield* runMigrations({}).pipe(Effect.provideContext(peerContext));
+
+  transport.replyText = "Standby reply";
+  transport.checkReadiness = () =>
+    Effect.suspend(() => {
+      readinessCalls += 1;
+      return readinessFailure === null ? Effect.void : Effect.fail(standbyError(readinessFailure));
+    });
+  transport.send = (target, input) => {
+    const request = { ...input, chatProtocol: 1 } as const;
+    if (request.op === "status") counts.status += 1;
+    if (request.op === "confirm") counts.confirm += 1;
+    if (request.op === "apply") counts.apply += 1;
+    if (request.op === "handBack") counts.handBack += 1;
+    if (request.op === "retire") counts.retire += 1;
+    if (target === homeEnvironmentId) {
+      if (!homeOnline) return Effect.fail(standbyError("Home unreachable"));
+      return owner.receive(request, peerSessionId, "");
+    }
+    if (target === standbyPeerId) {
+      if (!homeOnline) return Effect.fail(standbyError("Home unreachable"));
+      return standby.receive(request, homeSessionId, "");
+    }
+    return Effect.die("Unexpected target");
+  };
+  transport.probe = (pair) =>
+    Effect.suspend(
+      (): Effect.Effect<
+        | { readonly state: "reachable" | "unreachable" }
+        | { readonly state: "rejected"; readonly reason: string }
+      > => {
+        counts.probeHome += 1;
+        if (!homeOnline) return Effect.succeed({ state: "unreachable" as const });
+        return owner.receive({ ...pair, op: "confirm", chatProtocol: 1 }, peerSessionId, "").pipe(
+          Effect.as({ state: "reachable" as const }),
+          Effect.catch((error) =>
+            Effect.succeed({ state: "rejected" as const, reason: error.message }),
+          ),
+        );
+      },
+    );
+  yield* Effect.addFinalizer(() => resetIdleTransport());
+
+  return {
+    owner,
+    standby,
+    homeSql,
+    peerSql,
+    counts,
+    sqlCounts,
+    getReadinessCalls: () => readinessCalls,
+    resetReadinessCalls: () => {
+      readinessCalls = 0;
+    },
+    setReadinessFailure: (reason: string | null) => {
+      readinessFailure = reason;
+    },
+    setPeerGeneration: (gen: string) => {
+      peerGeneration = gen;
+    },
+    setPeerLastError: (error: string | null) => {
+      peerLastError = error;
+    },
+    setPeerExpiresAt: (iso: string) => {
+      peerExpiresAt = iso;
+    },
+    setHomeOnline: (online: boolean) => {
+      homeOnline = online;
+    },
+    setHomeSessionId: (id: string) => {
+      homeSessionId = id;
+    },
+  };
+});
+
+it.effect(
+  "eliminates idle 5 s chat probes and redundant 1 m status/confirm round-trips across 10 Bots",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* makeStandbyPair;
+      const bots = Array.from({ length: 10 }, (_, i) => ThreadId.make(`idle-bot-${i + 1}`));
+      for (const bot of bots) {
+        yield* insertTurn(env.homeSql, bot, 1, `${bot}-r1`, `initial-${bot}`);
+      }
+      yield* TestClock.adjust(0);
+
+      for (const bot of bots) {
+        const enrolled = yield* env.owner.set({
+          botThreadId: bot,
+          standbyEnvironmentId: standbyPeerId,
+          serviceInstalled: true,
+        });
+        assert.isDefined(enrolled.enrollmentId);
+        yield* env.standby.chat.decideEnrollment({
+          homeEnvironmentId,
+          botThreadId: bot,
+          enrollmentId: enrolled.enrollmentId!,
+          approved: true,
+        });
+      }
+      yield* TestClock.adjust(0);
+
+      for (const bot of bots) {
+        const st = yield* env.owner.get({ botThreadId: bot });
+        assert.equal(st.approval, "approved");
+        assert.equal(st.status, "ready");
+      }
+
+      env.counts.status = 0;
+      env.counts.confirm = 0;
+      env.counts.apply = 0;
+      env.counts.probeHome = 0;
+      env.sqlCounts.homeStatusAndConfirm = 0;
+      env.sqlCounts.homeStandbyTotal = 0;
+      env.sqlCounts.standbyChatPoll = 0;
+      env.sqlCounts.standbyReceive = 0;
+      env.sqlCounts.standbyTotal = 0;
+      env.resetReadinessCalls();
+
+      for (let minute = 0; minute < 60; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      assert.equal(env.counts.probeHome, 716);
+      assert.equal(env.counts.apply, 0);
+      assert.equal(env.counts.status, 40);
+      assert.equal(env.counts.confirm, 40);
+      assert.equal(env.getReadinessCalls(), 40);
+      assert.equal(env.sqlCounts.standbyChatPoll, 30);
+      assert.equal(env.sqlCounts.standbyReceive, 150);
+      assert.equal(env.sqlCounts.standbyTotal, 270);
+      assert.equal(env.sqlCounts.homeStatusAndConfirm, 836);
+      assert.equal(env.sqlCounts.homeStandbyTotal, 2786);
+
+      const statusBeforeApply = env.counts.status;
+      const readinessBeforeApply = env.getReadinessCalls();
+      yield* insertTurn(env.homeSql, bots[0]!, 2, `${bots[0]!}-r2`, "new-chat-turn");
+      yield* TestClock.adjust("1 minute");
+      assert.equal(env.counts.apply, 1);
+      assert.equal(env.counts.status, statusBeforeApply);
+      assert.equal(env.getReadinessCalls(), readinessBeforeApply + 1);
+
+      const statusBeforeGen = env.counts.status;
+      env.setPeerGeneration("gen-2");
+      yield* TestClock.adjust("1 minute");
+      assert.equal(env.counts.status - statusBeforeGen, 10);
+
+      const statusBeforeReconnect = env.counts.status;
+      const readinessBeforeReconnect = env.getReadinessCalls();
+      env.setPeerLastError("Connection reset");
+      yield* TestClock.adjust("1 minute");
+      assert.equal(env.counts.status - statusBeforeReconnect, 10);
+      assert.equal(env.getReadinessCalls() - readinessBeforeReconnect, 10);
+
+      const statusBeforeRecover = env.counts.status;
+      env.setPeerLastError(null);
+      yield* TestClock.adjust("1 minute");
+      assert.equal(env.counts.status - statusBeforeRecover, 10);
+
+      const nowBeforeExpiry = (yield* DateTime.now).epochMilliseconds;
+      env.setPeerExpiresAt(DateTime.formatIso(DateTime.makeUnsafe(nowBeforeExpiry + 90_000)));
+      yield* TestClock.adjust("1 minute");
+      const statusBeforeExpiryTransition = env.counts.status;
+      yield* TestClock.adjust("1 minute");
+      assert.equal(env.counts.status - statusBeforeExpiryTransition, 10);
+      env.setPeerExpiresAt("2027-01-01T00:00:00.000Z");
+      yield* TestClock.adjust("1 minute");
+
+      const readinessBeforeSession = env.getReadinessCalls();
+      const confirmBeforeSession = env.counts.confirm;
+      const [row] = yield* env.homeSql<HomeCopyRow>`
+        SELECT * FROM nuko_standby_home WHERE bot = ${bots[1]!}
+      `;
+      env.setHomeSessionId("home-session-2");
+      yield* env.standby.receive(
+        {
+          op: "status",
+          home: homeEnvironmentId,
+          standby: standbyPeerId,
+          bot: bots[1]!,
+          enrollmentId: row!.enrollment_id,
+          revision: row!.revision,
+          chatProtocol: 1,
+        },
+        "home-session-2",
+        "",
+      );
+      assert.equal(env.getReadinessCalls(), readinessBeforeSession + 1);
+      assert.equal(env.counts.confirm, confirmBeforeSession + 1);
+
+      env.setHomeSessionId("home-session-1");
+      env.setReadinessFailure("Hindsight temporarily down");
+      env.setPeerLastError("Readiness probe trigger");
+      yield* TestClock.adjust("1 minute");
+      assert.equal((yield* env.owner.get({ botThreadId: bots[2]! })).copyReady, false);
+
+      env.setReadinessFailure(null);
+      env.setPeerLastError(null);
+      yield* TestClock.adjust("1 minute");
+      assert.equal((yield* env.owner.get({ botThreadId: bots[2]! })).copyReady, true);
+
+      const [bot0Row] = yield* env.homeSql<HomeCopyRow>`
+        SELECT * FROM nuko_standby_home WHERE bot = ${bots[0]!}
+      `;
+      const bot0EnrollmentId = bot0Row!.enrollment_id;
+      const stalledPollProbe = yield* Deferred.make<void>();
+      const baseIdleProbe = transport.probe!;
+      transport.probe = (pair) =>
+        pair.bot === bots[1]!
+          ? Deferred.await(stalledPollProbe).pipe(Effect.andThen(baseIdleProbe(pair)))
+          : baseIdleProbe(pair);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[1]! });
+      yield* TestClock.adjust("5 seconds");
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bots[0]!,
+        enrollmentId: bot0EnrollmentId,
+        approved: false,
+      });
+      yield* TestClock.adjust(0);
+      const revokedView = yield* env.standby.chat
+        .get({ homeEnvironmentId, botThreadId: bots[0]! })
+        .pipe(Effect.flip);
+      assert.equal(revokedView._tag, "StandbyError");
+      const [declinedApproval] = yield* env.homeSql<{ readonly approval: string }>`
+        SELECT approval FROM nuko_standby_home_approval WHERE enrollment_id = ${bot0EnrollmentId}
+      `;
+      assert.equal(declinedApproval?.approval, "declined");
+      transport.probe = baseIdleProbe;
+      yield* Deferred.succeed(stalledPollProbe, undefined);
+      yield* TestClock.adjust(0);
+
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bots[0]!,
+        enrollmentId: bot0EnrollmentId,
+        approved: true,
+      });
+      yield* TestClock.adjust(0);
+      const [reapprovedApproval] = yield* env.homeSql<{ readonly approval: string }>`
+        SELECT approval FROM nuko_standby_home_approval WHERE enrollment_id = ${bot0EnrollmentId}
+      `;
+      assert.equal(reapprovedApproval?.approval, "approved");
+    }),
+);
+
+it.effect(
+  "preserves lossless failover readiness, <=5 s hand-back delivery, enrollment retirement, and view freshness",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* makeStandbyPair;
+      const bot = ThreadId.make("failover-bot");
+      yield* insertTurn(env.homeSql, bot, 1, "failover-r1", "hello home");
+      yield* TestClock.adjust(0);
+
+      const enrolled = yield* env.owner.set({
+        botThreadId: bot,
+        standbyEnvironmentId: standbyPeerId,
+        serviceInstalled: true,
+      });
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bot,
+        enrollmentId: enrolled.enrollmentId!,
+        approved: true,
+      });
+      yield* TestClock.adjust(0);
+
+      yield* TestClock.adjust("5 minutes");
+      const confirmBeforeView = env.counts.confirm;
+      const readinessBeforeView = env.getReadinessCalls();
+      yield* env.owner.get({ botThreadId: bot });
+      yield* TestClock.adjust(0);
+      const freshStatus = yield* env.owner.get({ botThreadId: bot });
+      const nowMs = (yield* DateTime.now).epochMilliseconds;
+      assert.equal(freshStatus.status, "ready");
+      assert.equal(freshStatus.approval, "approved");
+      assert.isDefined(freshStatus.approvalCheckedAt);
+      assert.isAtMost(nowMs - Date.parse(freshStatus.approvalCheckedAt!), 3 * 60_000);
+      assert.equal(env.counts.confirm, confirmBeforeView + 1);
+      assert.equal(env.getReadinessCalls(), readinessBeforeView + 1);
+
+      yield* TestClock.adjust("10 minutes");
+      env.setHomeOnline(false);
+      const transientSend = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: bot,
+          messageId: MessageId.make("msg-transient-blip"),
+          text: "Should wait full 30 s after idle",
+        })
+        .pipe(Effect.flip);
+      assert.include(transientSend.message, "waiting");
+
+      yield* TestClock.adjust("25 seconds");
+      const stillWaiting = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bot,
+      });
+      assert.equal(stillWaiting.state, "waiting");
+
+      yield* TestClock.adjust("5 seconds");
+      const readyView = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bot,
+      });
+      assert.equal(readyView.state, "ready");
+
+      const releaseReply = yield* Deferred.make<void>();
+      transport.replyEffect = () =>
+        Deferred.await(releaseReply).pipe(
+          Effect.as({ reply: "Delayed reply", memoryUnavailable: false }),
+        );
+      const firstExchange = yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: bot,
+        messageId: MessageId.make("msg-1"),
+        text: "First outage message",
+      });
+      assert.equal(firstExchange.status, "pending");
+      yield* TestClock.adjust(0);
+
+      env.setHomeOnline(true);
+      const probesBeforePendingReturn = env.counts.probeHome;
+      const statusBeforePendingReturn = env.counts.status;
+      yield* TestClock.adjust("5 seconds");
+      assert.isAtMost(env.counts.probeHome - probesBeforePendingReturn, 2);
+      assert.isAtMost(env.counts.status - statusBeforePendingReturn, 2);
+
+      transport.replyEffect = undefined;
+      yield* Deferred.succeed(releaseReply, undefined);
+      yield* TestClock.adjust(0);
+
+      const imported = yield* readHandBackHistory(env.homeSql, bot);
+      assert.deepEqual(
+        imported.map(({ messageId, text, reply, status }) => ({ messageId, text, reply, status })),
+        [
+          {
+            messageId: MessageId.make("msg-1"),
+            text: "First outage message",
+            reply: "Delayed reply",
+            status: "answered",
+          },
+        ],
+      );
+      assert.lengthOf(yield* env.peerSql`SELECT * FROM nuko_standby_chat`, 0);
+
+      yield* TestClock.adjust("45 seconds");
+      const probesAfterIdle = env.counts.probeHome;
+      yield* TestClock.adjust("10 minutes");
+      assert.isAtMost(env.counts.probeHome - probesAfterIdle, 120);
+
+      env.setHomeOnline(false);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bot });
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(
+        (yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bot })).state,
+        "ready",
+      );
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("45 seconds");
+      env.setHomeOnline(false);
+      yield* TestClock.adjust("15 seconds");
+      const postRecoveryTransientSend = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: bot,
+          messageId: MessageId.make("msg-after-watch-expiry"),
+          text: "Must not admit on transient failure after recovery",
+        })
+        .pipe(Effect.flip);
+      assert.include(postRecoveryTransientSend.message, "waiting");
+
+      const slowBot = ThreadId.make("slow-probe-bot");
+      yield* insertTurn(env.homeSql, slowBot, 1, "slow-probe-r1", "slow probe bot");
+      env.setHomeOnline(true);
+      const slowEnrolled = yield* env.owner.set({
+        botThreadId: slowBot,
+        standbyEnvironmentId: standbyPeerId,
+        serviceInstalled: true,
+      });
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: slowBot,
+        enrollmentId: slowEnrolled.enrollmentId!,
+        approved: true,
+      });
+      yield* TestClock.adjust(0);
+
+      env.setHomeOnline(false);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bot });
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(
+        (yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bot })).state,
+        "ready",
+      );
+      const releaseSlowProbe = yield* Deferred.make<void>();
+      const baseProbe = transport.probe!;
+      transport.probe = (pair) =>
+        pair.bot === slowBot
+          ? Deferred.await(releaseSlowProbe).pipe(Effect.as({ state: "unreachable" as const }))
+          : baseProbe(pair);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: slowBot });
+      yield* TestClock.adjust("46 seconds");
+      const reopenedAfterDelayedCleanup = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bot,
+      });
+      assert.equal(reopenedAfterDelayedCleanup.state, "waiting");
+      const sendAfterDelayedCleanup = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: bot,
+          messageId: MessageId.make("msg-delayed-cleanup"),
+          text: "Must reset expired watch even before poll cleanup",
+        })
+        .pipe(Effect.flip);
+      assert.include(sendAfterDelayedCleanup.message, "waiting");
+      transport.probe = baseProbe;
+      yield* Deferred.succeed(releaseSlowProbe, undefined);
+
+      yield* TestClock.adjust("30 seconds");
+      yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: bot,
+        messageId: MessageId.make("msg-before-retire"),
+        text: "Flush on retire",
+      });
+      yield* TestClock.adjust(0);
+
+      env.setHomeOnline(true);
+      yield* env.owner.set({
+        botThreadId: bot,
+        standbyEnvironmentId: null,
+      });
+      const afterRetire = yield* readHandBackHistory(env.homeSql, bot);
+      assert.include(
+        afterRetire.map((entry) => entry.messageId),
+        MessageId.make("msg-before-retire"),
+      );
+      assert.lengthOf(yield* env.peerSql`SELECT * FROM nuko_standby_copy WHERE bot = ${bot}`, 0);
+      assert.lengthOf(yield* env.peerSql`SELECT * FROM nuko_standby_chat`, 0);
+    }),
+);
+
+it.effect("recovers a pre-crash standby journal on startup and then stops idle polling", () =>
+  Effect.gen(function* () {
+    yield* resetIdleTransport();
+    yield* TestClock.setTime(Date.parse("2026-01-01T02:00:00.000Z"));
+    const homeContext = yield* buildInstrumentedStandbyService(homeEnvironmentId);
+    const owner = Context.get(homeContext, StandbyService);
+    const homeSql = Context.get(homeContext, SqlClient.SqlClient);
+    yield* runMigrations({}).pipe(Effect.provideContext(homeContext));
+
+    const peerSqlite = Sqlite.layer({ filename: ":memory:" });
+    const seedContext = yield* Layer.build(peerSqlite);
+    const seedSql = Context.get(seedContext, SqlClient.SqlClient);
+    yield* ensureCopyTables(seedSql);
+    yield* ensureChatTables(seedSql);
+
+    const bot = ThreadId.make("crash-recovery-bot");
+    const enrollmentId = "enrollment-pre-crash-0000000001";
+    yield* homeSql`
+      INSERT INTO nuko_standby_home
+        (bot, standby, enrollment_id, snapshot_json, revision, acknowledged_revision, last_copied_at, reason, reverse_session_id)
+      VALUES (${bot}, ${standbyPeerId}, ${enrollmentId}, '{}', 1, 1, '2026-01-01T01:00:00.000Z', NULL, 'peer-session-1')
+    `;
+    yield* seedSql`
+      INSERT INTO nuko_standby_copy (enrollment_id, home, bot, session_id, revision, snapshot_json)
+      VALUES (${enrollmentId}, ${homeEnvironmentId}, ${bot}, 'home-session-1', 1, '{}')
+    `;
+    yield* saveChatSupport(seedSql, enrollmentId, true);
+    yield* addExchange(seedSql, enrollmentId, "hb-crash-1", 1, "stand-in", {
+      messageId: MessageId.make("pre-crash-msg"),
+      text: "Sent before crash",
+      receivedAt: "2026-01-01T01:59:00.000Z",
+      reply: null,
+      status: "pending",
+      memoryUnavailable: false,
+    });
+
+    let probes = 0;
+    transport.send = (target, input) => {
+      const request = { ...input, chatProtocol: 1 } as const;
+      if (target === homeEnvironmentId) return owner.receive(request, "peer-session-1", "");
+      return Effect.die("Unexpected standby call");
+    };
+    transport.probe = (pair) =>
+      Effect.suspend(() => {
+        probes += 1;
+        return owner
+          .receive({ ...pair, op: "confirm", chatProtocol: 1 }, "peer-session-1", "")
+          .pipe(
+            Effect.as({ state: "reachable" as const }),
+            Effect.catch((error) =>
+              Effect.succeed({ state: "rejected" as const, reason: error.message }),
+            ),
+          );
+      });
+    yield* Effect.addFinalizer(() => resetIdleTransport());
+
+    const bootedPeer = yield* buildInstrumentedStandbyService(standbyPeerId, {
+      sqliteLayer: Layer.succeed(SqlClient.SqlClient, seedSql),
+    });
+    const bootedSql = Context.get(bootedPeer, SqlClient.SqlClient);
+    yield* TestClock.adjust(0);
+
+    const recovered = yield* readHandBackHistory(homeSql, bot);
+    assert.deepEqual(
+      recovered.map(({ messageId, status }) => ({ messageId, status })),
+      [{ messageId: MessageId.make("pre-crash-msg"), status: "interrupted" }],
+    );
+    assert.lengthOf(yield* bootedSql`SELECT * FROM nuko_standby_chat`, 0);
+    assert.equal(probes, 1);
+
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(probes, 1);
+  }),
+);
+
+it.effect(
+  "recovers a pending journal after a dropped wake event within the 2-minute safety net without restarting",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* makeStandbyPair;
+      const bot = ThreadId.make("dropped-wake-bot");
+      yield* insertTurn(env.homeSql, bot, 1, "dropped-wake-r1", "hello home");
+      yield* TestClock.adjust(0);
+
+      const enrolled = yield* env.owner.set({
+        botThreadId: bot,
+        standbyEnvironmentId: standbyPeerId,
+        serviceInstalled: true,
+      });
+      const enrollmentId = enrolled.enrollmentId!;
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bot,
+        enrollmentId,
+        approved: true,
+      });
+      yield* TestClock.adjust(0);
+      yield* TestClock.adjust("1 minute");
+
+      yield* addExchange(env.peerSql, enrollmentId, "hb-dropped-1", 1, "stand-in", {
+        messageId: MessageId.make("dropped-wake-approved"),
+        text: "Written while wake was dropped",
+        receivedAt: "2026-01-01T01:01:00.000Z",
+        reply: "Answered before dropped wake",
+        status: "answered",
+        memoryUnavailable: false,
+      });
+
+      yield* TestClock.adjust("30 seconds");
+      assert.lengthOf(yield* readHandBackHistory(env.homeSql, bot), 0);
+
+      yield* TestClock.adjust("30 seconds");
+      const deliveredApproved = yield* readHandBackHistory(env.homeSql, bot);
+      assert.include(
+        deliveredApproved.map((entry) => entry.messageId),
+        MessageId.make("dropped-wake-approved"),
+      );
+      assert.lengthOf(yield* env.peerSql`SELECT * FROM nuko_standby_chat`, 0);
+
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bot,
+        enrollmentId,
+        approved: false,
+      });
+      yield* TestClock.adjust(0);
+      yield* TestClock.adjust("1 minute");
+
+      const probesBeforeEmptySafetyNet = env.counts.probeHome;
+      yield* TestClock.adjust("4 minutes");
+      assert.equal(env.counts.probeHome, probesBeforeEmptySafetyNet);
+
+      env.setHomeOnline(false);
+      yield* addExchange(env.peerSql, enrollmentId, "hb-dropped-2", 1, "stand-in", {
+        messageId: MessageId.make("dropped-wake-parked"),
+        text: "Written while parked with no approved copies",
+        receivedAt: "2026-01-01T01:07:00.000Z",
+        reply: "Answered while parked",
+        status: "answered",
+        memoryUnavailable: false,
+      });
+
+      yield* TestClock.adjust("2 minutes");
+      assert.notInclude(
+        (yield* readHandBackHistory(env.homeSql, bot)).map((entry) => entry.messageId),
+        MessageId.make("dropped-wake-parked"),
+      );
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      const deliveredParked = yield* readHandBackHistory(env.homeSql, bot);
+      assert.include(
+        deliveredParked.map((entry) => entry.messageId),
+        MessageId.make("dropped-wake-parked"),
+      );
+      assert.lengthOf(yield* env.peerSql`SELECT * FROM nuko_standby_chat`, 0);
+    }),
+);
+
+it.effect(
+  "measures Scenario 1 idle home death detection and Scenario 2 0 s phone takeover after 2 minutes without split-brain",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* makeStandbyPair;
+      const bots = Array.from({ length: 10 }, (_, i) => ThreadId.make(`scenario-bot-${i + 1}`));
+      for (const bot of bots) {
+        yield* insertTurn(env.homeSql, bot, 1, `${bot}-r1`, `initial-${bot}`);
+      }
+      yield* TestClock.adjust(0);
+      for (const bot of bots) {
+        const enrolled = yield* env.owner.set({
+          botThreadId: bot,
+          standbyEnvironmentId: standbyPeerId,
+          serviceInstalled: true,
+        });
+        yield* env.standby.chat.decideEnrollment({
+          homeEnvironmentId,
+          botThreadId: bot,
+          enrollmentId: enrolled.enrollmentId!,
+          approved: true,
+        });
+      }
+      yield* TestClock.adjust(0);
+
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      env.setHomeOnline(false);
+      const probesAtIdleDeath = env.counts.probeHome;
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(env.counts.probeHome, probesAtIdleDeath + 1);
+      yield* TestClock.adjust("30 seconds");
+      const idleReadyAt35s = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[7]!,
+      });
+      assert.equal(idleReadyAt35s.state, "ready");
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      env.setHomeOnline(false);
+      yield* TestClock.adjust("20 seconds");
+      const notReadyBefore30s = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[8]!,
+      });
+      assert.equal(notReadyBefore30s.state, "waiting");
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      const targetBot = bots[6]!;
+      env.setHomeOnline(false);
+      const probesAtDeath = env.counts.probeHome;
+      let detectedAtSec: number | null = null;
+      for (let sec = 5; sec <= 120; sec += 5) {
+        yield* TestClock.adjust("5 seconds");
+        if (detectedAtSec === null && env.counts.probeHome > probesAtDeath) {
+          detectedAtSec = sec;
+        }
+      }
+      assert.equal(detectedAtSec, 5);
+
+      const viewAtTwoMin = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: targetBot,
+      });
+      assert.equal(viewAtTwoMin.state, "ready");
+
+      const sentAtTwoMin = yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: targetBot,
+        messageId: MessageId.make("phone-msg-at-2m"),
+        text: "Owner writing from phone after 2 min outage",
+      });
+      assert.equal(sentAtTwoMin.status, "pending");
+      yield* TestClock.adjust(0);
+
+      const answeredView = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: targetBot,
+      });
+      assert.equal(answeredView.state, "serving");
+      assert.equal(answeredView.exchanges[0]?.status, "answered");
+      assert.equal(answeredView.exchanges[0]?.reply, "Standby reply");
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      assert.lengthOf(yield* readHandBackHistory(env.homeSql, targetBot), 1);
+
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 5; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+
+      env.setHomeOnline(false);
+      yield* TestClock.adjust("60 seconds");
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      const blipRefused = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: targetBot,
+          messageId: MessageId.make("transient-blip-refused"),
+          text: "Must never admit after a transient blip",
+        })
+        .pipe(Effect.flip);
+      assert.include(blipRefused.message, "waiting");
+
+      yield* TestClock.adjust("45 seconds");
+      for (let minute = 0; minute < 2; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+      const baseProbe = transport.probe!;
+      env.setHomeOnline(false);
+      transport.probe = (pair) => Effect.sleep("14 seconds").pipe(Effect.andThen(baseProbe(pair)));
+      for (let sec = 0; sec < 120; sec += 5) {
+        yield* TestClock.adjust("5 seconds");
+      }
+      transport.probe = baseProbe;
+      const delayedOutageSend = yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: targetBot,
+        messageId: MessageId.make("delayed-failure-send-at-2m"),
+        text: "Direct send at 120 s after 14 s delayed probes",
+      });
+      assert.equal(delayedOutageSend.status, "pending");
+      yield* TestClock.adjust(0);
+
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      assert.lengthOf(yield* readHandBackHistory(env.homeSql, targetBot), 2);
+      yield* TestClock.adjust("1 minute");
+
+      const rejectedBot = bots[1]!;
+      const releaseDirectReject = yield* Deferred.make<void>();
+      transport.probe = (pair) =>
+        pair.bot === rejectedBot
+          ? Deferred.await(releaseDirectReject).pipe(
+              Effect.as({ state: "rejected" as const, reason: "Link expired for this bot" }),
+            )
+          : baseProbe(pair);
+      const concurrentRejectSend = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: rejectedBot,
+          messageId: MessageId.make("rejected-bot-send"),
+          text: "Trigger overlapping rejection",
+        })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.succeed(releaseDirectReject, undefined);
+      const rejectError = yield* Fiber.join(concurrentRejectSend);
+      assert.equal(rejectError.message, "Link expired for this bot");
+      yield* TestClock.adjust("46 seconds");
+      transport.probe = baseProbe;
+      yield* TestClock.adjust("10 seconds");
+      const stillRejected = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: rejectedBot,
+      });
+      assert.equal(stillRejected.state, "unavailable");
+      assert.equal(stillRejected.reason, "Link expired for this bot");
+
+      env.setHomeOnline(false);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[0]! });
+      yield* TestClock.adjust("30 seconds");
+      yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: bots[0]!,
+        messageId: MessageId.make("revoked-journal-msg"),
+        text: "Pending journal before revoke",
+      });
+      yield* TestClock.adjust(0);
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bots[0]!,
+        enrollmentId: (yield* env.owner.get({ botThreadId: bots[0]! })).enrollmentId!,
+        approved: false,
+      });
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      yield* TestClock.adjust("45 seconds");
+      env.setHomeOnline(false);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[3]! });
+      yield* TestClock.adjust("30 seconds");
+      yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: bots[3]!,
+        messageId: MessageId.make("revoked-journal-msg-2"),
+        text: "Pending journal staying offline",
+      });
+      yield* TestClock.adjust(0);
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId,
+        botThreadId: bots[3]!,
+        enrollmentId: (yield* env.owner.get({ botThreadId: bots[3]! })).enrollmentId!,
+        approved: false,
+      });
+      let approvedSiblingProbed = false;
+      transport.probe = (pair) => {
+        if (pair.bot !== bots[0]! && pair.bot !== bots[3]!) approvedSiblingProbed = true;
+        return baseProbe(pair);
+      };
+      yield* TestClock.adjust("2 minutes");
+      transport.probe = baseProbe;
+      assert.isTrue(approvedSiblingProbed);
+      const approvedBotView = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[2]!,
+      });
+      assert.equal(approvedBotView.state, "ready");
+
+      const releaseTimingOutSend = yield* Deferred.make<void>();
+      transport.probe = (pair) =>
+        pair.bot === bots[2]!
+          ? Deferred.await(releaseTimingOutSend).pipe(Effect.as({ state: "unreachable" as const }))
+          : baseProbe(pair);
+      const racingSend = yield* env.standby.chat
+        .send({
+          homeEnvironmentId,
+          botThreadId: bots[2]!,
+          messageId: MessageId.make("racing-recovery-send"),
+          text: "Must refuse if sibling observes recovery while probe times out",
+        })
+        .pipe(Effect.flip, Effect.forkChild);
+      env.setHomeOnline(true);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[4]! });
+      yield* TestClock.adjust("10 seconds");
+      yield* Deferred.succeed(releaseTimingOutSend, undefined);
+      const racingError = yield* Fiber.join(racingSend);
+      assert.include(racingError.message, "waiting");
+      transport.probe = baseProbe;
+      yield* TestClock.adjust("5 seconds");
+
+      const otherHome = EnvironmentId.make("other-home");
+      const otherBot = ThreadId.make("other-home-bot");
+      const otherEnrollment = "other-home-enrollment-000001";
+      yield* env.peerSql`
+        INSERT INTO nuko_standby_copy (enrollment_id, home, bot, session_id, revision, snapshot_json)
+        VALUES (${otherEnrollment}, ${otherHome}, ${otherBot}, 'other-session', 1, '{}')
+      `;
+      yield* saveChatSupport(env.peerSql, otherEnrollment, true);
+      yield* env.standby.chat.decideEnrollment({
+        homeEnvironmentId: otherHome,
+        botThreadId: otherBot,
+        enrollmentId: otherEnrollment,
+        approved: true,
+      });
+      yield* TestClock.adjust(0);
+      const releaseOtherHome = yield* Deferred.make<void>();
+      transport.probe = (pair) =>
+        pair.home === otherHome
+          ? Deferred.await(releaseOtherHome).pipe(Effect.as({ state: "unreachable" as const }))
+          : baseProbe(pair);
+      env.setHomeOnline(false);
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: targetBot });
+      yield* TestClock.adjust("30 seconds");
+      yield* env.standby.chat.send({
+        homeEnvironmentId,
+        botThreadId: targetBot,
+        messageId: MessageId.make("unblocked-handback-msg"),
+        text: "Must hand back within 5 s even while otherHome probe hangs",
+      });
+      yield* TestClock.adjust(0);
+      yield* TestClock.adjust("30 seconds");
+      env.setHomeOnline(true);
+      yield* TestClock.adjust("5 seconds");
+      assert.include(
+        (yield* readHandBackHistory(env.homeSql, targetBot)).map((e) => e.messageId),
+        MessageId.make("unblocked-handback-msg"),
+      );
+      transport.probe = baseProbe;
+      yield* Deferred.succeed(releaseOtherHome, undefined);
+
+      yield* TestClock.adjust("1 minute");
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[4]! });
+      yield* env.standby.chat.get({ homeEnvironmentId, botThreadId: bots[5]! });
+      yield* TestClock.adjust(0);
+      const repRejectStarted = yield* Deferred.make<void>();
+      const siblingReached = yield* Deferred.make<void>();
+      const releaseRepReject = yield* Deferred.make<void>();
+      let repRejectHeld = false;
+      transport.probe = (pair) => {
+        if (pair.bot === bots[4]!) {
+          const rejected = {
+            state: "rejected" as const,
+            reason: "Group representative revoked on home.",
+          };
+          if (!repRejectHeld) {
+            repRejectHeld = true;
+            return Deferred.succeed(repRejectStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseRepReject)),
+              Effect.as(rejected),
+            );
+          }
+          return Effect.succeed(rejected);
+        }
+        if (pair.bot === bots[5]!) {
+          return Deferred.succeed(siblingReached, undefined).pipe(Effect.andThen(baseProbe(pair)));
+        }
+        return baseProbe(pair);
+      };
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.await(repRejectStarted);
+      yield* Deferred.await(siblingReached);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(releaseRepReject, undefined);
+      yield* TestClock.adjust(0);
+      transport.probe = baseProbe;
+      const repRejectedView = yield* env.standby.chat.get({
+        homeEnvironmentId,
+        botThreadId: bots[4]!,
+      });
+      assert.equal(repRejectedView.state, "unavailable");
+      assert.equal(repRejectedView.reason, "Group representative revoked on home.");
+    }),
 );

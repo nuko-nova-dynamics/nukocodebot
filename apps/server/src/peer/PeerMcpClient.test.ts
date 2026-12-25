@@ -1,4 +1,5 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +20,8 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { managedBoxes } from "../nuko/boxes/registry.ts";
+import { nukoWakeBox } from "../nuko/boxes/wake.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -415,4 +418,476 @@ it.effect(
       );
       expect(invalidParamErr.code).toBe("invalid_request");
     }),
+);
+
+const isWakeProbe = (url: string) => url.endsWith("/.well-known/t3/environment");
+
+const rpcMethodOf = (request: { readonly body: unknown }): string | undefined => {
+  const body = request.body as { readonly body?: Uint8Array } | undefined;
+  if (!(body?.body instanceof Uint8Array)) return undefined;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body.body)) as { readonly method?: string };
+    return parsed.method;
+  } catch {
+    return undefined;
+  }
+};
+
+it.effect("skips redundant wake probes across a 100-call burst to a managed box", () =>
+  Effect.gen(function* () {
+    const box = descriptorOf("environment-box", "Box");
+    managedBoxes.set(box.environmentId, "https://peer.example");
+    let wakeProbes = 0;
+    let toolCalls = 0;
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        if (isWakeProbe(request.url)) {
+          wakeProbes += 1;
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response('{"environmentId":"environment-box"}', { status: 200 }),
+          );
+        }
+        const method = rpcMethodOf(request);
+        if (method === "tools/call") toolCalls += 1;
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(method === "tools/call" ? probeResult : "", {
+            status: method === "notifications/initialized" ? 202 : 200,
+            headers: { "mcp-session-id": "session" },
+          }),
+        );
+      }),
+    );
+
+    const probe = yield* probeThrough(http);
+    for (let i = 0; i < 100; i++) {
+      // Advance 10 s every 25 calls (30 s total): each successful call refreshes the 30 s awake TTL.
+      if (i > 0 && i % 25 === 0) yield* TestClock.adjust("10 seconds");
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+    }
+    expect(toolCalls).toBe(100);
+    // 1 initial probe across 100 calls = 99% probe reduction (>95%).
+    expect(wakeProbes).toBe(1);
+  }).pipe(Effect.ensuring(Effect.sync(() => managedBoxes.clear()))),
+);
+
+it.effect(
+  "wakes a managed box that pauses inside the 30 s cache window and delivers the tool call exactly once",
+  () =>
+    Effect.gen(function* () {
+      const box = descriptorOf("environment-box", "Box");
+      managedBoxes.set(box.environmentId, "https://peer.example");
+
+      // Case 1: box pauses mid-TTL and links.resolve fails with PeerLinkError { reason: "unreachable" }.
+      let paused = false;
+      let wakeProbes = 0;
+      let wakeAttemptsWhilePaused = 0;
+      let toolCalls = 0;
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (isWakeProbe(request.url)) {
+            wakeProbes += 1;
+            if (paused) {
+              wakeAttemptsWhilePaused += 1;
+              if (wakeAttemptsWhilePaused === 1) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response("resuming", { status: 503, headers: { "retry-after": "2" } }),
+                );
+              }
+              paused = false;
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response('{"environmentId":"environment-box"}', { status: 200 }),
+            );
+          }
+          const method = rpcMethodOf(request);
+          if (method === "tools/call") toolCalls += 1;
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(method === "tools/call" ? probeResult : "", {
+              status: method === "notifications/initialized" ? 202 : 200,
+              headers: { "mcp-session-id": "session" },
+            }),
+          );
+        }),
+      );
+
+      const probe = yield* probeThrough(http, {
+        resolve: () =>
+          paused
+            ? Effect.fail(
+                new PeerLinkError({
+                  reason: "unreachable",
+                  message: "Box did not answer at https://peer.example.",
+                }),
+              )
+            : Effect.succeed({
+                link: {
+                  environmentId: box.environmentId,
+                  label: box.label,
+                  urls: ["https://peer.example"],
+                  access: "auto",
+                  linkedAt: DateTime.makeUnsafe(0),
+                  expiresAt: DateTime.makeUnsafe(1),
+                  lastReachedAt: null,
+                  lastError: null,
+                },
+                url: "https://peer.example",
+                token: "fixture",
+                capabilities: box.capabilities,
+              }),
+      });
+
+      // Warm the 30 s awake cache.
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+      expect(wakeProbes).toBe(1);
+      expect(toolCalls).toBe(1);
+
+      // Pause the box 10 s later (inside the 30 s window) and send a second call.
+      yield* TestClock.adjust("10 seconds");
+      paused = true;
+      toolCalls = 0;
+      const callDuringPause = yield* probe.pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(callDuringPause)).toEqual({ modes: "approval-required/plan" });
+      // Woken via 503 -> 200 and delivered exactly once.
+      expect(toolCalls).toBe(1);
+      expect(wakeProbes).toBe(3);
+
+      // Case 2: box pauses mid-TTL and openSession fails with HTTP 503 (toolRequestSent: false).
+      managedBoxes.delete(box.environmentId);
+      managedBoxes.set(box.environmentId, "https://peer.example");
+      let sessionPaused = false;
+      let sessionWakeProbes = 0;
+      let sessionWakeWhilePaused = 0;
+      let sessionToolCalls = 0;
+      const sessionHttp = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (isWakeProbe(request.url)) {
+            sessionWakeProbes += 1;
+            if (sessionPaused) {
+              sessionWakeWhilePaused += 1;
+              if (sessionWakeWhilePaused === 1) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response("resuming", { status: 503, headers: { "retry-after": "2" } }),
+                );
+              }
+              sessionPaused = false;
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response('{"environmentId":"environment-box"}', { status: 200 }),
+            );
+          }
+          const method = rpcMethodOf(request);
+          if (sessionPaused && method === "initialize") {
+            return HttpClientResponse.fromWeb(request, new Response("resuming", { status: 503 }));
+          }
+          if (method === "tools/call") sessionToolCalls += 1;
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(method === "tools/call" ? probeResult : "", {
+              status: method === "notifications/initialized" ? 202 : 200,
+              headers: { "mcp-session-id": "session-2" },
+            }),
+          );
+        }),
+      );
+      // Warm awake cache before building a fresh client with no cached MCP session.
+      expect(yield* nukoWakeBox(sessionHttp, box.environmentId)).toBe("awake");
+      expect(sessionWakeProbes).toBe(1);
+      yield* TestClock.adjust("10 seconds");
+      sessionPaused = true;
+      const freshProbe = yield* probeThrough(sessionHttp);
+      const handshakeCall = yield* freshProbe.pipe(Effect.forkChild);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* Fiber.join(handshakeCall)).toEqual({ modes: "approval-required/plan" });
+      expect(sessionToolCalls).toBe(1);
+      expect(sessionWakeProbes).toBe(3);
+    }).pipe(Effect.ensuring(Effect.sync(() => managedBoxes.clear()))),
+);
+
+it.effect(
+  "invalidates awake cache without retrying when 503 or transport drop occurs after tools/call is sent",
+  () =>
+    Effect.gen(function* () {
+      const box = descriptorOf("environment-box", "Box");
+      managedBoxes.set(box.environmentId, "https://peer.example");
+      let wakeProbes = 0;
+      let toolCalls = 0;
+      let nextToolBehavior: "ok" | "503" | "drop" = "ok";
+
+      const http = HttpClient.make((request) => {
+        if (isWakeProbe(request.url)) {
+          wakeProbes += 1;
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response('{"environmentId":"environment-box"}', { status: 200 }),
+            ),
+          );
+        }
+        const method = rpcMethodOf(request);
+        if (method === "tools/call") {
+          toolCalls += 1;
+          const behavior = nextToolBehavior;
+          nextToolBehavior = "ok";
+          if (behavior === "503") {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("resuming", { status: 503 })),
+            );
+          }
+          if (behavior === "drop") {
+            return Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({ request, cause: "ECONNRESET" }),
+              }),
+            );
+          }
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(method === "tools/call" ? probeResult : "", {
+              status: method === "notifications/initialized" ? 202 : 200,
+              headers: { "mcp-session-id": "session" },
+            }),
+          ),
+        );
+      });
+
+      const probe = yield* probeThrough(http);
+
+      // Call 1 warms the 30 s awake cache and caches the MCP session.
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+      expect(wakeProbes).toBe(1);
+      expect(toolCalls).toBe(1);
+
+      // Call 2: 503 AFTER tools/call was sent (toolRequestSent: true) -> never retried, cache invalidated.
+      yield* TestClock.adjust("5 seconds");
+      toolCalls = 0;
+      nextToolBehavior = "503";
+      const gatewayFail = yield* Effect.flip(probe);
+      expect(gatewayFail.code).toBe("orchestration_error");
+      expect(gatewayFail.message).toMatch(/answered HTTP 503/);
+      expect(gatewayFail.message).toMatch(/may still have run there/);
+      expect(toolCalls).toBe(1);
+      expect(wakeProbes).toBe(1);
+
+      // Call 3 (still inside the original 30 s window) must re-probe because Call 2 invalidated the cache.
+      toolCalls = 0;
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+      expect(toolCalls).toBe(1);
+      expect(wakeProbes).toBe(2);
+
+      // Call 4: transport drop AFTER tools/call was sent -> never retried, cache invalidated.
+      yield* TestClock.adjust("5 seconds");
+      toolCalls = 0;
+      nextToolBehavior = "drop";
+      const dropFail = yield* Effect.flip(probe);
+      expect(dropFail.code).toBe("orchestration_error");
+      expect(dropFail.message).toMatch(/dropped before its reply arrived/);
+      expect(toolCalls).toBe(1);
+      expect(wakeProbes).toBe(2);
+
+      // Call 5 (still inside the 30 s window) re-probes before calling.
+      toolCalls = 0;
+      expect(yield* probe).toEqual({ modes: "approval-required/plan" });
+      expect(toolCalls).toBe(1);
+      expect(wakeProbes).toBe(3);
+
+      // Call 6: tools/call returns 404 and session renewal fails with 503 -> never replays tools/call, invalidates cache.
+      yield* TestClock.adjust("5 seconds");
+      let renewBehavior: "ok" | "503" = "503";
+      let renewToolCalls = 0;
+      let renewWakeProbes = 0;
+      let renewAttempt = 0;
+      managedBoxes.delete(box.environmentId);
+      managedBoxes.set(box.environmentId, "https://peer.example");
+      const renewHttp = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (isWakeProbe(request.url)) {
+            renewWakeProbes += 1;
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response('{"environmentId":"environment-box"}', { status: 200 }),
+            );
+          }
+          const method = rpcMethodOf(request);
+          if (method === "initialize") {
+            renewAttempt += 1;
+            if (renewAttempt === 2 && renewBehavior === "503") {
+              return HttpClientResponse.fromWeb(request, new Response("resuming", { status: 503 }));
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("", { status: 200, headers: { "mcp-session-id": `s-${renewAttempt}` } }),
+            );
+          }
+          if (method === "tools/call") {
+            renewToolCalls += 1;
+            if (renewToolCalls === 2) {
+              return HttpClientResponse.fromWeb(request, new Response("", { status: 404 }));
+            }
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(method === "tools/call" ? probeResult : "", {
+              status: method === "notifications/initialized" ? 202 : 200,
+              headers: { "mcp-session-id": `s-${renewAttempt}` },
+            }),
+          );
+        }),
+      );
+      const renewProbe = yield* probeThrough(renewHttp);
+      expect(yield* renewProbe).toEqual({ modes: "approval-required/plan" });
+      expect(renewWakeProbes).toBe(1);
+      expect(renewToolCalls).toBe(1);
+
+      const renewFail = yield* Effect.flip(renewProbe);
+      expect(renewFail.code).toBe("orchestration_error");
+      expect(renewFail.message).toMatch(/answered HTTP 503/);
+      // Sent tools/call once (got 404), renewal failed with 503 -> no replay, cache invalidated.
+      expect(renewToolCalls).toBe(2);
+      expect(renewWakeProbes).toBe(1);
+
+      renewBehavior = "ok";
+      expect(yield* renewProbe).toEqual({ modes: "approval-required/plan" });
+      expect(renewWakeProbes).toBe(2);
+    }).pipe(Effect.ensuring(Effect.sync(() => managedBoxes.clear()))),
+);
+
+it.effect(
+  "does not mark a replacement box URL awake when an in-flight call to the old URL finishes",
+  () =>
+    Effect.gen(function* () {
+      const box = descriptorOf("environment-box", "Box");
+      managedBoxes.set(box.environmentId, "https://old.example");
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const probedUrls: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (isWakeProbe(request.url)) {
+            probedUrls.push(request.url);
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response('{"environmentId":"environment-box"}', { status: 200 }),
+            );
+          }
+          const method = rpcMethodOf(request);
+          if (method === "tools/call") {
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(method === "tools/call" ? probeResult : "", {
+              status: method === "notifications/initialized" ? 202 : 200,
+              headers: { "mcp-session-id": "session" },
+            }),
+          );
+        }),
+      );
+
+      const probe = yield* probeThrough(http);
+      const inflight = yield* probe.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      expect(probedUrls).toEqual(["https://old.example/.well-known/t3/environment"]);
+
+      managedBoxes.set(box.environmentId, "https://new.example");
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(inflight)).toEqual({ modes: "approval-required/plan" });
+
+      expect(yield* nukoWakeBox(http, box.environmentId)).toBe("awake");
+      expect(probedUrls).toEqual([
+        "https://old.example/.well-known/t3/environment",
+        "https://new.example/.well-known/t3/environment",
+      ]);
+
+      // Replacing the box while a cached attempt fails pre-send must not force-wake or retry on the replacement.
+      const replacementUrls: Array<string> = [];
+      let resolveCalls = 0;
+      const replaceHttp = HttpClient.make((request) =>
+        Effect.sync(() => {
+          replacementUrls.push(request.url);
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response('{"environmentId":"environment-box"}', { status: 200 }),
+          );
+        }),
+      );
+      const failingProbe = yield* probeThrough(replaceHttp, {
+        resolve: () =>
+          Effect.suspend(() => {
+            resolveCalls += 1;
+            managedBoxes.set(box.environmentId, "https://replacement.example");
+            return Effect.fail(
+              new PeerLinkError({
+                reason: "unreachable",
+                message: "Old box did not answer.",
+              }),
+            );
+          }),
+      });
+      const replaceFail = yield* Effect.flip(failingProbe);
+      expect(replaceFail.code).toBe("orchestration_error");
+      expect(resolveCalls).toBe(1);
+      expect(replacementUrls).toEqual([]);
+
+      // Two cached calls fail pre-send, forced-wake leader is interrupted, and box is replaced before follower resumes.
+      managedBoxes.set(box.environmentId, "https://pre-handoff.example");
+      const handoffWakeEntered = yield* Deferred.make<void>();
+      const handoffWakeHold = yield* Deferred.make<void>();
+      const bothInResolve = yield* Deferred.make<void>();
+      const releaseResolve = yield* Deferred.make<void>();
+      const handoffProbeUrls: Array<string> = [];
+      let handoffWarmed = false;
+      let inResolveCount = 0;
+      const handoffHttp = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          handoffProbeUrls.push(request.url);
+          if (handoffWarmed) {
+            yield* Deferred.succeed(handoffWakeEntered, undefined);
+            yield* Deferred.await(handoffWakeHold);
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response('{"environmentId":"environment-box"}', { status: 200 }),
+          );
+        }),
+      );
+      expect(yield* nukoWakeBox(handoffHttp, box.environmentId)).toBe("awake");
+      handoffWarmed = true;
+      const handoffProbe = yield* probeThrough(handoffHttp, {
+        resolve: () =>
+          Effect.gen(function* () {
+            inResolveCount += 1;
+            if (inResolveCount === 2) yield* Deferred.succeed(bothInResolve, undefined);
+            yield* Deferred.await(releaseResolve);
+            return yield* new PeerLinkError({
+              reason: "unreachable",
+              message: "Paused box did not answer.",
+            });
+          }),
+      });
+      const leaderCall = yield* handoffProbe.pipe(Effect.flip, Effect.forkChild);
+      const followerCall = yield* handoffProbe.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(bothInResolve);
+      yield* Deferred.succeed(releaseResolve, undefined);
+      yield* Deferred.await(handoffWakeEntered);
+      yield* Effect.yieldNow;
+      managedBoxes.set(box.environmentId, "https://post-handoff.example");
+      yield* Fiber.interrupt(leaderCall);
+      const followerErr = yield* Fiber.join(followerCall);
+      expect(followerErr.code).toBe("orchestration_error");
+      expect(handoffProbeUrls).toEqual([
+        "https://pre-handoff.example/.well-known/t3/environment",
+        "https://pre-handoff.example/.well-known/t3/environment",
+      ]);
+    }).pipe(Effect.ensuring(Effect.sync(() => managedBoxes.clear()))),
 );

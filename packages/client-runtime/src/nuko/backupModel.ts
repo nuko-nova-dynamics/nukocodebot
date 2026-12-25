@@ -61,8 +61,10 @@ export function deriveNukoBackupNotice(input: {
   readonly lastUsed?: (instanceId: string) => ModelSelection | null | undefined;
 }): NukoBackupNotice | null {
   const { thread, settings } = input;
+  // An empty list is one still loading; it says nothing about the provider.
+  if (!nukoIsBot(thread) || input.providers.length === 0) return null;
   const providers =
-    settings == null || thread == null
+    settings == null
       ? input.providers
       : input.providers.map((provider) =>
           provider.enabled &&
@@ -70,8 +72,6 @@ export function deriveNukoBackupNotice(input: {
             ? { ...provider, enabled: false }
             : provider,
         );
-  // An empty list is one still loading; it says nothing about the provider.
-  if (!nukoIsBot(thread) || providers.length === 0) return null;
   const run = latestExecutedRun(input.runs);
   const failure = latestRootProviderFailure(run, input.turnItems);
   if (run !== null && failure !== null && failure.class !== "usage_limit") {

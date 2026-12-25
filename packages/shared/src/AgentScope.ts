@@ -111,6 +111,8 @@ export interface AgentScopeShape {
    * it, even when the next session runs without one (Cursor, OpenCode).
    */
   readonly clear: (threadId: string) => Effect.Effect<void>;
+  /** nuko: the thread now runs in the shared scope of a session these threads already use. */
+  readonly join?: (threadId: string, sessionThreadIds: Iterable<string>) => Effect.Effect<void>;
 }
 
 export function trackAgentProcess(
