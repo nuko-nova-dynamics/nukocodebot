@@ -2649,6 +2649,7 @@ it.effect(
           "t3_bot_open_work_task_claim_update", // nuko: ordered open-work tasks
           "t3_bot_open_work_task_create", // nuko: ordered open-work tasks
           "t3_bot_open_work_task_manage", // nuko: ordered open-work tasks
+          "t3_bot_order_name",
           "t3_bot_preferences_append",
           "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
           "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
@@ -2683,6 +2684,7 @@ it.effect(
           "t3_bot_note_write",
           "t3_bot_open_work_close",
           "t3_bot_open_work_reported",
+          "t3_bot_order_name",
           "t3_bot_question_close",
           "t3_bot_skill",
         ];

@@ -267,6 +267,7 @@ const make = Effect.gen(function* () {
           };
     // nuko: this server read it into the sender's turn; the other server reads only that.
     delete args.includeOwnerMessage;
+    delete args.ownWork;
     return yield* peers.call({
       environmentId,
       tool: toolName,

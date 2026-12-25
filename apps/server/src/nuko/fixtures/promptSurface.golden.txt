@@ -2784,6 +2784,42 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_order_name ===
+{
+  "name": "t3_bot_order_name",
+  "title": "Name an order",
+  "description": "Name the order of Alex you are handling, once, for his status card: what he asked for, in his words, at most 45 characters, nothing technical.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "named": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "named"
+    ]
+  },
+  "annotations": {
+    "title": "Name an order",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
+
 === tool t3_bot_open_work_reported ===
 {
   "name": "t3_bot_open_work_reported",

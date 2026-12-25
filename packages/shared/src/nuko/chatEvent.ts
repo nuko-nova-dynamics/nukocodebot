@@ -51,6 +51,7 @@ const NUKO_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_forget",
   "t3_bot_open_work_reported",
   "t3_bot_open_work_close",
+  "t3_bot_order_name",
 ]);
 
 /** Whether a tool call only records something, so the text before it can be the whole answer. */

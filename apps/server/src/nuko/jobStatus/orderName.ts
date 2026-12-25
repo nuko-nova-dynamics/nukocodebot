@@ -1,0 +1,27 @@
+import type { ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+export const ensureOrderNames = (sql: SqlClient) => sql`
+  CREATE TABLE IF NOT EXISTS nuko_order_names (
+    bot_thread_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (bot_thread_id, order_id)
+  )
+`;
+
+export const nameOrder = (
+  sql: SqlClient,
+  botThreadId: ThreadId,
+  order: string,
+  name: string,
+) => sql`
+  INSERT OR IGNORE INTO nuko_order_names (bot_thread_id, order_id, name)
+  VALUES (${botThreadId}, ${order}, ${name})
+`;
+
+export const namedOrder = (sql: SqlClient, botThreadId: ThreadId, order: string) =>
+  sql<{ readonly name: string }>`
+    SELECT name FROM nuko_order_names WHERE bot_thread_id = ${botThreadId} AND order_id = ${order}
+  `.pipe(Effect.map(([row]) => row?.name));

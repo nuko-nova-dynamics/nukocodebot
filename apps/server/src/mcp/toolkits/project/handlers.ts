@@ -2,6 +2,7 @@ import { deliverLaunchNotice, launchNoticeClaimed } from "../../../nuko/autoSett
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../../../nuko/botTools/handTools.ts"; // nuko:
+import { nukoCardAfterLaunch, nukoCardOnAnswer } from "../../../nuko/jobStatus/launchCard.ts"; // nuko:
 import { nukoPropagateRuleBundleAroundLaunch } from "../../../nuko/constitution/propagate.ts"; // nuko:
 import { formatLaunchedAs, nukoGuardThreadLaunch } from "../../../nuko/constitution/preAction.ts"; // nuko:
 import { nukoGuardAlreadyHandledLaunch } from "../../../nuko/alreadyHandled/hooks.ts"; // nuko:
@@ -328,7 +329,7 @@ const launchesThread = McpToolAccess.startsThreads(
         const callerId = scope.thread?.threadId;
         const services =
           yield* Effect.context<Effect.Services<ReturnType<typeof notifyWhenLaunchEnds>>>();
-        return yield* nukoBoxLaunch(
+        const pending = yield* nukoBoxLaunch(
           { ...input, box: nukoBox },
           linkOrigin,
           callerId === undefined
@@ -338,6 +339,7 @@ const launchesThread = McpToolAccess.startsThreads(
                   Effect.provideContext(services),
                 ),
         );
+        return { ...pending, ...(yield* nukoCardAfterLaunch(input, null)) };
       }
       const context = yield* readCaller();
       const { caller } = context;
@@ -846,6 +848,7 @@ const launchesThread = McpToolAccess.startsThreads(
           status = (result.resultRun ?? result.run)?.status ?? status;
       }
       return {
+        ...(yield* nukoCardAfterLaunch(input, { environmentId: "", threadId: thread.id })), // nuko:
         threadId: thread.id,
         link,
         projectId: thread.projectId,
@@ -911,7 +914,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           `${environmentId}:${launched.threadId}`,
         );
         return launched;
-      }).pipe(Effect.orElseSucceed(() => launched)),
+      }).pipe(
+        Effect.orElseSucceed(() => launched),
+        nukoCardOnAnswer(input, environmentId), // nuko:
+      ),
   ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,

@@ -26,7 +26,8 @@ import {
   SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
-  NukoBotWorkerToolNames, // nuko:
+  NukoBotWorkerToolNames,
+  NukoOwnWork, // nuko:
   NukoBoxOption, // nuko:
   nukoBoxLaunchSuccess, // nuko:
   nukoWithBoxDescription, // nuko:
@@ -214,6 +215,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     // nuko: a Bot's worker gets only the Bot's own tools it is handed here by name.
     botTools: Schema.optional(NukoBotWorkerToolNames),
+    ownWork: Schema.optional(NukoOwnWork), // nuko:
     box: Schema.optional(NukoBoxOption), // nuko: a new instabox box for this thread (nuko/boxes)
     // nuko: Bots pass true to bypass the already-handled advisory guard when distinct or requested.
     overrideAlreadyHandled: Schema.optional(
@@ -245,6 +247,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       modelSelection: ModelSelection,
       executedModel: Schema.optional(Schema.NullOr(Schema.String)),
       launchedAs: Schema.optional(Schema.String),
+      orderUnnamed: Schema.optional(Schema.String), // nuko:
       runId: Schema.NullOr(RunId),
       status: Schema.NullOr(OrchestrationV2RunStatus),
     }),

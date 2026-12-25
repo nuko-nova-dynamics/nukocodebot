@@ -772,7 +772,7 @@ const waitingHolds = Effect.fn("Nuko.waitingHolds")(function* (
   );
 });
 
-const trustedContinuationSourceRunId = (
+export const trustedContinuationSourceRunId = (
   run: Pick<
     OrchestrationV2Run,
     | "restartContinuationOfRunId"

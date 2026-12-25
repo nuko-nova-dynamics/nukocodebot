@@ -19,6 +19,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { nameOrderOfTurn } from "../jobStatus/launchCard.ts";
 import { enabledForThreadOrLinked } from "../mcpHelpers.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import {
@@ -93,6 +94,40 @@ export const nukoBotOpenWorkCloseHandler = McpToolAccess.actsAsCaller(
         });
       return { closed };
     }),
+);
+
+export const NukoBotOrderName = Tool.make("t3_bot_order_name", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+  description:
+    "Name the order of {{owner}} you are handling, once, for {{their}} status card: what {{they}} asked for, in {{their}} words, at most 45 characters, nothing technical.",
+  parameters: Schema.Struct({ name: TrimmedNonEmptyString.check(Schema.isMaxLength(60)) }),
+  success: Schema.Struct({ named: Schema.Boolean }),
+})
+  .annotate(Tool.Title, "Name an order")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const nukoBotOrderNameHandler = McpToolAccess.actsAsCaller(
+  ({ name }: { readonly name: string }) =>
+    nameOrderOfTurn(name).pipe(
+      Effect.map((named) => ({ named })),
+      Effect.tapError((cause) => Effect.logWarning("Could not name an order.", { cause })),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "The name could not be saved.",
+          }),
+      ),
+    ),
 );
 
 const ReportedParameters = Schema.Struct({
