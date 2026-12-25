@@ -18,7 +18,7 @@ export const MemoryGuardThreadsRef = Context.Reference<{ current: MemoryGuardThr
 );
 
 export const mostProtected = (ranks: ReadonlyArray<MemoryGuardRank>): number =>
-  Math.max(...ranks.map((rank) => RANKS.indexOf(rank)));
+  ranks.length === 0 ? RANKS.length - 1 : Math.max(...ranks.map((rank) => RANKS.indexOf(rank)));
 
 const INTERPRETERS = new Set(["node", "python", "python3"]);
 const words = (text: string) => new Set(text.split(" "));
@@ -77,12 +77,18 @@ export const withoutNukoInstall = Effect.fn("memoryGuard.withoutNukoInstall")(fu
 >(scopes: ReadonlyArray<Scope>) {
   const fileSystem = yield* FileSystem.FileSystem;
   const read = (file: string) =>
-    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => undefined));
   return yield* Effect.filter(
     scopes,
     Effect.fnUntraced(function* (scope) {
-      for (const pid of pidsIn(yield* read(`/sys/fs/cgroup${scope.path}/cgroup.procs`))) {
-        if (isNukoInstall((yield* read(`/proc/${pid}/cmdline`)).split("\0"))) return false;
+      const procs = yield* read(`/sys/fs/cgroup${scope.path}/cgroup.procs`);
+      if (procs === undefined) return false;
+      for (const pid of pidsIn(procs)) {
+        const argv = yield* read(`/proc/${pid}/cmdline`);
+        const unread =
+          argv === undefined &&
+          (yield* fileSystem.exists(`/proc/${pid}`).pipe(Effect.orElseSucceed(() => true)));
+        if (unread || isNukoInstall(argv?.split("\0") ?? [])) return false;
       }
       return true;
     }),

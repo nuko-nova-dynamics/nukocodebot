@@ -56,10 +56,13 @@ const stalledMicrosOf = (pressure: string) =>
 
 const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
-const remember = <K, V>(map: Map<K, V>, key: K, value: V) => {
+const remember = <K, V>(map: Map<K, V>, key: K, value: V): V | undefined => {
   map.delete(key);
   map.set(key, value);
-  if (map.size > MAX_REMEMBERED) map.delete(map.keys().next().value!);
+  if (map.size <= MAX_REMEMBERED) return undefined;
+  const [oldest, forgotten] = map.entries().next().value!;
+  map.delete(oldest);
+  return forgotten;
 };
 
 function lastSetting(config: string, key: string): string | undefined {
@@ -180,6 +183,11 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
   const hostControlGroup = `/user.slice/user-${userId}.slice/user@${userId}.service`;
   const threadsOf = (unit: string) =>
     [...unitByThread].flatMap(([threadId, own]) => (own === unit ? [threadId] : []));
+  const rememberThread = (threadId: string, unit: string) => {
+    const forgotten = remember(unitByThread, threadId, unit);
+    if (forgotten === undefined) return;
+    for (const sharing of threadsOf(forgotten)) unitByThread.delete(sharing);
+  };
   const isKnown = (scope: Sampled) => threadsOf(scope.unit).length > 0;
   let lastSample: { readonly at: number; readonly scopes: ReadonlyArray<Sampled> } | undefined;
 
@@ -201,7 +209,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     const ranked = yield* Effect.forEach(
       scopes,
       (scope) =>
-        Effect.forEach(threadsOf(scope.unit), threads.rank).pipe(
+        Effect.forEach(threadsOf(scope.unit), threads.rank, { concurrency: "unbounded" }).pipe(
           Effect.map((ranks) => ({ scope, rank: mostProtected(ranks) })),
         ),
       { concurrency: "unbounded" },
@@ -417,7 +425,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     launched: (threadId, unit) => {
       const previous = unitByThread.get(threadId);
       if (previous !== undefined) pendingUnits.delete(previous);
-      remember(unitByThread, threadId, unit);
+      rememberThread(threadId, unit);
       remember(pendingUnits, unit, clock.currentTimeMillisUnsafe() + LAUNCH_GRACE_MS);
       active = true;
       signal();
@@ -425,7 +433,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
     joined: (threadId, sessionThreadIds) => {
       for (const other of sessionThreadIds) {
         const unit = unitByThread.get(other);
-        if (unit !== undefined) return remember(unitByThread, threadId, unit);
+        if (unit !== undefined) return rememberThread(threadId, unit);
       }
     },
     cleared: (threadId) => {

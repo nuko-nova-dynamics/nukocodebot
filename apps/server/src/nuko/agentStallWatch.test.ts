@@ -579,6 +579,59 @@ describe("agent stall watch", () => {
     ),
   );
 
+  it.effect(
+    "still stops the largest agent, one at a time, when nothing about any can be read",
+    () =>
+      withWatch(
+        UBUNTU_UNIT,
+        ({ watch, scope, host }) =>
+          Effect.gen(function* () {
+            const small = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 1e9);
+            const large = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 3e9);
+            watch.launched("small", "t3code-claude-00000001.scope");
+            watch.launched("large", "t3code-claude-00000002.scope");
+            host(57);
+            yield* TestClock.adjust("8 seconds");
+            expect([small, large].map(killed)).toEqual([false, true]);
+          }),
+        { small: "owner", large: "owner" },
+      ),
+  );
+
+  it.effect("leaves a shared agent alone once it no longer knows all of its threads", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const shared = scope(`${OWNED}/t3code-codex-00000001.scope`, 10, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          watch.launched("owner", "t3code-codex-00000001.scope");
+          watch.joined("sharing", ["owner"]);
+          for (let index = 0; index < 498; index += 1) {
+            watch.launched(`ended ${index}`, `t3code-claude-ended-${index}.scope`);
+          }
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("30 seconds");
+          expect([shared, worker].map(killed)).toEqual([false, true]);
+        }),
+      { owner: "owner", sharing: "worker", worker: "worker" },
+    ),
+  );
+
+  it.effect("leaves an agent alone when it cannot tell whether it installs Nuko", () =>
+    withWatch(UBUNTU_UNIT, ({ watch, scope, host }) =>
+      Effect.gen(function* () {
+        const unread = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 3e9);
+        NodeFS.rmSync(NodePath.join(unread, "cgroup.procs"));
+        watch.launched("unread", "t3code-claude-00000001.scope");
+        host(57);
+        yield* TestClock.adjust("30 seconds");
+        expect(killed(unread)).toBe(false);
+      }),
+    ),
+  );
+
   it.effect("stops a build before the agent that runs it, and tells its thread", () =>
     withWatch(UBUNTU_UNIT, ({ watch, scope, host, told }) =>
       Effect.gen(function* () {
