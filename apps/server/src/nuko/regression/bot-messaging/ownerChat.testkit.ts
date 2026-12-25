@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import {
   botChatRunIds,
+  CommandId,
   EnvironmentId,
   type NukoBotChainUpdate,
   ProviderDriverKind,
@@ -259,6 +260,28 @@ const postToGroup = Effect.fn("OwnerChat.postToGroup")(
   },
   (effect, bot) => effect.pipe(asBot(bot), Effect.provide(layerMcpService)),
 );
+
+export const stopsBot = (
+  by: ThreadId,
+  bot: ThreadId,
+  how: "the turn" | "the thread" = "the turn",
+): Steps =>
+  Story.perform(
+    `another Bot stops ${how}`,
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const shell = yield* threads.getThreadShell(bot);
+      const stop = {
+        threadId: bot,
+        commandId: CommandId.make("command:other-bot-stops"),
+        reason: "Stopped by an agent",
+        stoppedBy: { threadId: by },
+      };
+      if (how === "the turn")
+        yield* threads.interruptThread({ ...stop, projectId: shell!.projectId });
+      else yield* threads.dispatch({ ...stop, type: "thread.stop" });
+    }),
+  );
 
 export const postsToGroup = (
   bot: ThreadId,

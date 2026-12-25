@@ -56,9 +56,15 @@ const answerOf = (
     .join("; ");
 };
 
-export const nukoEarlierAnswerText = (card: {
+export const nukoEarlierCardText = (card: {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly answer?: NukoBotQuestionAnswer | null | undefined;
-}) =>
-  ` That card asked ${JSON.stringify(nukoClip(card.question, 300))} and the answer was ${JSON.stringify(nukoClip(answerOf(card.options, card.answer), 300))}. If yours is a different question, call t3_bot_ask again with overrideAlreadyHandled: true.`;
+}) => {
+  const question = JSON.stringify(card.question);
+  const said =
+    card.answer == null
+      ? `That card asks ${question}.`
+      : `That card asked ${question} and the answer was ${JSON.stringify(nukoClip(answerOf(card.options, card.answer), 300))}.`;
+  return ` ${said} If yours is a different question, call t3_bot_ask again with the same words and overrideAlreadyHandled: true.`;
+};

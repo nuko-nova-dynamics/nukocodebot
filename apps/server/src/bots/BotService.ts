@@ -287,13 +287,8 @@ export class BotService extends Context.Service<
   }
 >()("t3/bots/BotService") {}
 
-const escapeId = (threadId: ThreadId) =>
-  threadId.replace(
-    /[^A-Za-z0-9_-]/gu,
-    (char) => `~${char.codePointAt(0)!.toString(16).padStart(2, "0")}`,
-  );
-
-export const memoryFolderName = (threadId: ThreadId) => `thread-${escapeId(threadId)}`; // nuko:
+import { memoryFolderName } from "../nuko/memoryFolder.ts"; // nuko:
+export { memoryFolderName };
 const NOTE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
 const WatchesFile = Schema.fromJsonString(
@@ -1112,25 +1107,28 @@ const make = Effect.gen(function* () {
   });
 
   // nuko: a batch-watched worker's successful end waits for the rest of its batch. Its last end,
-  // a failure, a stop or a question lets what the batch held go out at once.
-  const holdFor = Effect.fn("BotService.holdFor")(function* (input: BotWake, now: number) {
+  // a failure, a stop or a question lets what the batch held go out at once. A worker that ends
+  // again takes its own held ends along.
+  const holdFor = Effect.fn("BotService.holdFor")(function* (input: BotWake) {
     const completed = input.notification.outcome === "completed";
     const ended = input.worker?.phase === "end" ? input.worker : undefined;
     if (ended !== undefined) {
       const group = yield* wakeBatch.groupOf(input.botThreadId, ended);
       if (group !== undefined) {
-        const remaining = yield* wakeBatch.markDone(group.groupId, group.members, ended, now);
+        const remaining = yield* wakeBatch.markDone(group.groupId, group.members, ended);
         if (remaining > 0 && completed && input.urgent !== true)
           return { hold: group.groupId, urgent: false };
         return { hold: undefined, urgent: (yield* wakeBatch.release(group.groupId)) > 0 };
       }
     }
+    const urgent =
+      ended !== undefined && (yield* wakeBatch.releaseWorker(input.botThreadId, ended)) > 0;
     const subject = input.subject ?? ended;
     if (subject === undefined || completed || input.notification.outcome === "updated")
-      return { hold: undefined, urgent: false };
+      return { hold: undefined, urgent };
     const groupId = yield* wakeBatch.groupWith(input.botThreadId, subject);
-    if (groupId === undefined) return { hold: undefined, urgent: false };
-    return { hold: undefined, urgent: (yield* wakeBatch.release(groupId)) > 0 };
+    if (groupId === undefined) return { hold: undefined, urgent };
+    return { hold: undefined, urgent: (yield* wakeBatch.release(groupId)) > 0 || urgent };
   });
 
   const deliverLinkedWake = Effect.fn("BotService.deliverLinkedWake")(function* (input: BotWake) {
@@ -1150,7 +1148,7 @@ const make = Effect.gen(function* () {
       const queued = yield* sql.withTransaction(
         Effect.gen(function* () {
           if (yield* wakeBatch.hasAny(keys)) return undefined;
-          const { hold, urgent } = yield* holdFor(input, now);
+          const { hold, urgent } = yield* holdFor(input);
           yield* wakeBatch.queue(
             input.botThreadId,
             {
@@ -1333,10 +1331,7 @@ const make = Effect.gen(function* () {
     }
     const batch = yield* sql
       .withTransaction(
-        Effect.andThen(
-          wakeBatch.told(input.botThreadId, input.key, now, worker),
-          holdFor(input, now),
-        ),
+        Effect.andThen(wakeBatch.told(input.botThreadId, input.key, now, worker), holdFor(input)),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
     if (batch.urgent)
@@ -2209,17 +2204,11 @@ const make = Effect.gen(function* () {
             .pipe(Effect.orElseSucceed(() => null));
           const leaderId = thread?.groupedUnderThreadId ?? thread?.lineage.parentThreadId ?? null;
           if (leaderId === null) return;
-          const now = yield* Clock.currentTimeMillis;
           const released = yield* sql.withTransaction(
             Effect.gen(function* () {
               const group = yield* wakeBatch.groupOf(leaderId, member);
               if (group === undefined) return false;
-              const remaining = yield* wakeBatch.markDone(
-                group.groupId,
-                group.members,
-                member,
-                now,
-              );
+              const remaining = yield* wakeBatch.markDone(group.groupId, group.members, member);
               if (remaining > 0) return false;
               return (yield* wakeBatch.release(group.groupId)) > 0;
             }),

@@ -28,6 +28,7 @@ export interface CardSource {
 
 interface CardCopy extends CardSource {
   readonly draft_json: string | null;
+  readonly closed_reason: string | null;
 }
 
 const optionTexts = (card: CardSource) =>
@@ -69,8 +70,10 @@ const textsIn = (value: unknown): ReadonlyArray<string> =>
       ? Object.values(value).flatMap(textsIn)
       : [];
 
-const writtenOn = (card: CardCopy) =>
-  [card.draft_json, card.answer_json].flatMap((json) => textsIn(JSON.parse(json ?? "null")));
+const writtenOn = (card: CardCopy) => [
+  ...[card.draft_json, card.answer_json].flatMap((json) => textsIn(JSON.parse(json ?? "null"))),
+  ...textsIn(card.closed_reason),
+];
 
 type Rules = Effect.Success<ReturnType<typeof loadActiveControlRulesReadOnly>>;
 
@@ -116,7 +119,7 @@ const withCopies = (sql: SqlClient.SqlClient, questionId: string) => sql<CardCop
       WHERE question_id = ${questionId}), ${questionId}) AS id
   )
   SELECT question_id, bot_thread_id, question, options_json, answer_json, asked_run_id,
-    delivery_attempt, draft_json
+    delivery_attempt, draft_json, closed_reason
   FROM nuko_bot_questions, original
   WHERE bot_thread_id <> '' AND (question_id IN (${questionId}, original.id)
     OR (shared_json IS NOT NULL AND json_extract(shared_json, '$.questionId') = original.id))

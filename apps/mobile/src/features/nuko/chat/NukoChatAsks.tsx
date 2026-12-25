@@ -1,10 +1,11 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { tapRequest } from "@t3tools/client-runtime/nuko/answer-guard";
-import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
+import { deskDecisionKey, type DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { HomeFailure } from "@t3tools/client-runtime/nuko/home-brief";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
@@ -15,7 +16,9 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { usePreparedConnection } from "../../../state/session";
 import { BotAvatar } from "../../bots/BotAvatar";
+import { useOpenLinkedThreadRead } from "../../threads/useOpenLinkedThread";
 import { NukoDecisionBody } from "../home/NukoDecision";
 import { heldRequest } from "../home/heldDecision";
 import { EASE_OUT, SETTLE } from "../home/settle";
@@ -27,7 +30,7 @@ import { NukoOwnBubble } from "./NukoOwnBubble";
 import { NukoSaidLine } from "./NukoSaidLine";
 import { RoutineApprovalCard } from "../botChat/NukoBotActionRow";
 import { nukoShowRoutine } from "../routines/routineFocus";
-import { askLater, askTurns } from "./askTurns";
+import { askLater, askStartingWith, askTurns } from "./askTurns";
 import { askRequest, askWay } from "./askWay";
 import { heldRoutineAsk, type RoutineAsk, routineAsk } from "./routineAsk";
 import { useDeskOnScreen } from "./useAskPlace";
@@ -115,8 +118,15 @@ function AskCard(props: {
   const statement = useDecisionStatement(item);
   const composer = useNukoComposerQuoteTarget(scopedThreadKey(item.bot.environmentId, item.bot.id));
   const about = item.worker?.title ?? item.work?.title;
-  const way = askWay(item);
   const place = heldRequest(item)?.thread;
+  const asked = askWay(item);
+  const away = asked.kind === "thread" ? asked.thread : place;
+  const reached = Option.isSome(
+    usePreparedConnection(away?.environmentId ?? item.bot.environmentId),
+  );
+  const readLinked = useOpenLinkedThreadRead();
+  const unreached = !reached && away !== undefined && away.environmentId !== item.bot.environmentId;
+  const way = unreached ? { kind: "thread" as const, thread: away } : asked;
   if (way.kind !== "answer")
     return (
       <BotCard>
@@ -138,7 +148,16 @@ function AskCard(props: {
                   })`Show the step`
           }
           onPress={() => {
-            if (way.kind === "thread") props.onOpen(way.thread);
+            if (unreached)
+              readLinked(
+                away,
+                {
+                  viaEnvironmentId: item.bot.environmentId,
+                  label: item.machine ?? item.bot.title,
+                },
+                about ?? null,
+              );
+            else if (way.kind === "thread") props.onOpen(way.thread);
             else if (way.kind === "page") nukoShowRoutine(threadOf(item.bot), null);
             else props.onStep();
           }}
@@ -303,7 +322,9 @@ function NextBot(props: {
 export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const { bot, ready, asks, ownControls, onTheWay, failures, next } = useBotDesk(props.botRef);
+  const desk = useBotDesk(props.botRef);
+  const { bot, ready, asks, onRow, ownControls, onTheWay, failures, next } = desk;
+  const [start, setStart] = useState<string | null>(null);
   const [said, setSaid] = useState<ReadonlyArray<Said>>([]);
   const [held, setHeld] = useState<Item | null>(null);
   const [asked, setAsked] = useState(false);
@@ -313,7 +334,8 @@ export function NukoChatAsks(props: { readonly botRef: ScopedThreadRef }) {
   useDeskOnScreen(props.botRef, bot !== null && ready);
   if (bot === null || !ready) return null;
   const answered = new Set(said.map((entry) => entry.key));
-  const waiting = asks.filter(
+  if (start === null && onRow !== null) setStart(onRow);
+  const waiting = askStartingWith(asks, start, deskDecisionKey).filter(
     (item) => !answered.has(askKey(item)) || item.card?.delivery === "failed",
   );
   const { fresh, order } = askTurns(waiting, skipped, askKey);

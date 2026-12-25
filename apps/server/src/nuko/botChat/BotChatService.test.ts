@@ -18,17 +18,30 @@ import * as NodeHttp from "node:http";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import {
+  activeConstitutionStore,
+  attachConstitutionStore,
+  resetConstitutionStoreForTest,
+} from "../constitution/store.ts";
+import { BankDenied } from "../memory/banks.ts";
 import * as BotMemory from "../memory/BotMemory.ts";
 import { readMemoryConfig, type MemorySettings } from "../memory/config.ts";
+import {
+  attachContentHashStore,
+  resetMemoryContentHashesForTest,
+} from "../memory/contentHashes.ts";
 import { graphitiFixture } from "../memory/graphiti.testkit.ts";
+import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
-import { decideProposalRow, insertProposal } from "./store.ts";
+import { decideProposalRow, ensureBotChatTables, insertProposal } from "./store.ts";
 import { nukoClip } from "./clip.ts";
 import { recordKnowledge } from "../rsi/knowledge.ts";
 import { ensureRsiTables } from "../rsi/store.ts";
 import { nukoTestBotRun } from "../testing/botRun.ts";
+import { attachOutboxStore, makeOutboxStore } from "../memory/outbox.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { NUKO_DEFAULT_VOICE, nukoLegacyVoice } from "../voice/store.ts";
 
@@ -511,6 +524,226 @@ describe("a rule for every Bot", () => {
     }).pipe(withChatAndMemory(spy.layer)),
   );
 });
+
+const earlierVersion = Effect.gen(function* () {
+  const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
+  const graphiti = yield* graphitiFixture;
+  graphiti.facts.set("nuko-shared", []);
+  const settings: MemorySettings = { hindsight: hindsight.config, graphiti: graphiti.config };
+  const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+    background: (write) => write,
+  });
+  const sql = yield* SqlClient.SqlClient;
+  yield* attachOutboxStore(yield* makeOutboxStore());
+  yield* attachContentHashStore(sql);
+  yield* ensureBotChatTables(sql);
+  yield* attachConstitutionStore(sql);
+
+  const instructions = (added: ReadonlyArray<string>) => `${before}${added.join("\n")}\n`;
+  const commit = (base: ReadonlyArray<string>, proposed: ReadonlyArray<string>) =>
+    activeConstitutionStore().commitInstructionCardApproval({
+      botThreadId: botId,
+      baseText: instructions(base),
+      proposedText: instructions(proposed),
+      forAllBots: true,
+    });
+  const approved = Effect.fnUntraced(function* (id: string, added: ReadonlyArray<string>) {
+    yield* insertProposal(sql, {
+      proposal_id: id,
+      bot_thread_id: botId,
+      created_at: "2026-12-01T00:00:00.000Z",
+      reason: "",
+      base_text: instructions([]),
+      proposed_text: instructions(added),
+      forAllBots: true,
+      removed: [],
+      added,
+    });
+    yield* decideProposalRow(sql, id, "applied", "2026-12-01T00:01:00.000Z");
+    yield* memory.share(botId, added.join(" "));
+    yield* commit([], added);
+  });
+  const updated = <A, E, R>(
+    use: Effect.Effect<A, E, R>,
+    memoryLayer = Layer.succeed(BotMemory.BotMemory, memory),
+  ) =>
+    attachConstitutionStore(sql).pipe(
+      Effect.andThen(use),
+      Effect.provide(
+        Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make(settings)).pipe(
+          Layer.provide(memoryLayer),
+        ),
+      ),
+    );
+  const savedInGraphiti = () => graphiti.episodes.map(({ body }) => body.split(": ").at(-1)!);
+  const untilSaved = (rule: string) =>
+    Effect.promise(async () => {
+      while (!savedInGraphiti().includes(rule)) await graphiti.nextEpisode();
+    });
+  return {
+    hindsight,
+    memory,
+    settings,
+    sql,
+    commit,
+    approved,
+    updated,
+    savedInGraphiti,
+    untilSaved,
+  };
+});
+
+const withEarlierVersion = <A, E, R>(test: Effect.Effect<A, E, R>) =>
+  test.pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        resetMemoryContentHashesForTest();
+        resetConstitutionStoreForTest();
+      }),
+    ),
+    Effect.provide(
+      SqlitePersistence.layerMemory.pipe(
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-chat-test-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  );
+
+it.live("a rule an earlier version shared loses its copy once Alex takes it back", () =>
+  Effect.gen(function* () {
+    const { hindsight, memory, commit, approved, updated, savedInGraphiti, untilSaved } =
+      yield* earlierVersion;
+    const deploys = ["Never deploy on Fridays.", "Always run the tests first."];
+    const mails = ["## Mail", "Never mail on Sundays.", "Always sign the mails."];
+    const ownSave = "Never deploy on Fridays without Marta.";
+    yield* approved("deploys", deploys);
+    yield* approved("mails", mails);
+    yield* commit(mails, []);
+    yield* memory.share(botId, ownSave, "bots-own-save");
+    const [deploysCopy] = hindsight.retained;
+
+    const found = yield* updated(
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        yield* chat.forgetRetiredRules;
+        assert.deepStrictEqual(hindsight.deleted, []);
+        yield* commit(deploys, deploys.slice(1));
+        yield* chat.forgetRetiredRules;
+        yield* chat.forgetRetiredRules;
+        assert.deepStrictEqual(hindsight.deleted, [
+          `/v1/default/banks/team/documents/${deploysCopy?.documentId}`,
+        ]);
+        yield* untilSaved(deploys[1]!);
+        const { matches } = yield* memory.recall(botId, "What are the rules?");
+        return matches.map(({ text }) => text).join("\n");
+      }),
+    );
+    assert.strictEqual(hindsight.retained.length, 4);
+    assert.deepStrictEqual(
+      savedInGraphiti().toSorted(),
+      [deploys[1]!, ownSave, mails.join(" ")].toSorted(),
+    );
+    assert.include(found, ownSave);
+    assert.notInclude(found, mails[1]!);
+  }).pipe(withEarlierVersion),
+);
+
+it.live("a Bot's own earlier save in the words of a rule stays when Alex takes the rule back", () =>
+  Effect.gen(function* () {
+    const { memory, sql, commit, approved, updated, savedInGraphiti } = yield* earlierVersion;
+    const rule = "Never deploy on Fridays.";
+    yield* memory.share(botId, rule, "bots-own-save");
+    yield* sql`
+      INSERT INTO nuko_memory_saves (save_id, bot_thread_id, created_at, memory, text)
+      VALUES ('bots-own-save', ${botId}, '2026-12-01T00:00:00.000Z', 'shared', ${rule})
+    `;
+    yield* approved("first-card", [rule]);
+    yield* approved("second-card", [rule]);
+    yield* updated(
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        yield* commit([rule], []);
+        yield* chat.forgetRetiredRules;
+      }),
+    );
+    assert.deepStrictEqual(savedInGraphiti(), [rule]);
+  }).pipe(withEarlierVersion),
+);
+
+it.live.each([
+  { state: "archived", archivedAt: DateTime.makeUnsafe(0), deletedAt: null },
+  { state: "deleted", archivedAt: null, deletedAt: DateTime.makeUnsafe(0) },
+])(
+  "a rule in force keeps a shared copy when the Bot that shared it is $state",
+  ({ archivedAt, deletedAt }) =>
+    Effect.gen(function* () {
+      const { hindsight, settings, commit, approved, updated, savedInGraphiti, untilSaved } =
+        yield* earlierVersion;
+      const [retired, inForce] = ["Never deploy on Fridays.", "Always run the tests first."];
+      yield* approved("deploys", [retired!, inForce!]);
+      const chief = ThreadId.make("bot-chief");
+      const projection = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        listBots: () => Effect.succeed([{ threadId: chief, title: "Chief" }]),
+        findThread: (id) =>
+          Effect.succeed({
+            ...McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(id))
+              .thread,
+            ...(id === chief
+              ? { botConfig: { ...bot, chief: true } }
+              : { botConfig: bot, archivedAt, deletedAt }),
+          }),
+      });
+      yield* updated(
+        Effect.gen(function* () {
+          const chat = yield* NukoBotChat.NukoBotChat;
+          yield* commit([retired!, inForce!], [inForce!]);
+          yield* chat.forgetRetiredRules;
+          assert.strictEqual(hindsight.retained.length, 2);
+          assert.strictEqual(hindsight.deleted.length, 1);
+          yield* untilSaved(inForce!);
+          assert.deepStrictEqual(savedInGraphiti(), [inForce]);
+
+          yield* commit([inForce!], []);
+          yield* chat.forgetRetiredRules;
+          assert.deepStrictEqual(savedInGraphiti(), []);
+          assert.strictEqual(hindsight.deleted.length, 2);
+        }),
+        BotMemory.layer(settings).pipe(Layer.provide(projection)),
+      );
+    }).pipe(withEarlierVersion),
+);
+
+it.live("an earlier copy stays until its rules in force could be saved again", () =>
+  Effect.gen(function* () {
+    const { hindsight, memory, commit, approved, updated, savedInGraphiti, untilSaved } =
+      yield* earlierVersion;
+    const [retired, inForce] = ["Never deploy on Fridays.", "Always run the tests first."];
+    yield* approved("deploys", [retired!, inForce!]);
+    let refuses = true;
+    yield* updated(
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        yield* commit([retired!, inForce!], [inForce!]);
+        yield* chat.forgetRetiredRules;
+        assert.deepStrictEqual(savedInGraphiti(), [`${retired} ${inForce}`]);
+        assert.deepStrictEqual(hindsight.deleted, []);
+
+        refuses = false;
+        yield* chat.forgetRetiredRules;
+        yield* untilSaved(inForce!);
+        assert.deepStrictEqual(savedInGraphiti(), [inForce]);
+        assert.strictEqual(hindsight.deleted.length, 1);
+      }),
+      Layer.succeed(BotMemory.BotMemory, {
+        ...memory,
+        share: (...save) =>
+          refuses
+            ? Effect.fail(new BankDenied({ message: "No shared memory bank is configured." }))
+            : memory.share(...save),
+      }),
+    );
+  }).pipe(withEarlierVersion),
+);
 
 describe("a change to Alex's voice", () => {
   const voiceFile = Effect.gen(function* () {

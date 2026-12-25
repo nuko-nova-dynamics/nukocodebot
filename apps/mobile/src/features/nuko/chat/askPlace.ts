@@ -1,14 +1,13 @@
 import type { NukoBotQuestion } from "@t3tools/contracts";
 
 export interface AskPlace {
-  readonly conversations: boolean;
   readonly deskShows: boolean;
 }
 
 export const feedGivesWay = (
   place: AskPlace,
   ask: { readonly waits: boolean; readonly told?: boolean },
-): boolean => place.conversations && (ask.told === true || (ask.waits && place.deskShows));
+): boolean => ask.told === true || (ask.waits && place.deskShows);
 
 export const deskTakes = (
   question: Pick<NukoBotQuestion, "closed" | "answeredBy" | "delivery"> | undefined,

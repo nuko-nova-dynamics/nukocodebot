@@ -200,10 +200,9 @@ describe("Bots-first layout", () => {
     const { router, screen } = await openApp("/");
     await using _screen = screen;
 
-    // Classic keeps its own Needs you section, and nothing counts what needs the user.
-    await expect
-      .element(page.getByRole("region", { name: "Needs you" }).getByText("Asks you something"))
-      .toBeVisible();
+    // In Classic too, a Bot that waits says so on its own row, and no count or section does.
+    await expect.element(page.getByRole("button", { name: /Needs you/ })).toBeVisible();
+    expect(page.getByRole("region", { name: "Needs you" }).query()).toBeNull();
     expect(document.querySelector("[data-nuko-count]")).toBeNull();
     expect(modeSwitch()).toBeNull();
     expect(document.documentElement.dataset.nukoLayout).toBeUndefined();

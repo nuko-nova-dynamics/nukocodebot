@@ -20,6 +20,7 @@ import { useLostMachines } from "~/nuko/botUi/lostMachines";
 import { useAskLine } from "~/nuko/botUi/useAskLine";
 import { botChatEnvironment } from "~/nuko/botUi/state";
 import { useBotList } from "~/nuko/botUi/useBotList";
+import { useNukoConversations } from "~/nuko/layout/nukoLayout";
 import { botKeyOf, useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { useQuietThreadShells } from "~/state/entities";
 import { environmentThreadStateAtom } from "~/state/threads";
@@ -31,9 +32,11 @@ const NOTHING_LEFT: ReadonlyArray<string> = [];
 const STEADY_MS = 500;
 
 export function NukoNextBot(props: { readonly chat: ScopedThreadRef | null }) {
+  const conversations = useNukoConversations();
   const items = useSharedNeedsYou()?.items ?? [];
   const routed = useParams({ strict: false, select: (params) => params.threadId });
-  if (props.chat === null || routed !== props.chat.threadId || items.length === 0) return null;
+  if (!conversations || props.chat === null || routed !== props.chat.threadId) return null;
+  if (items.length === 0) return null;
   return (
     <NextBot
       key={scopedThreadKey(props.chat)}
