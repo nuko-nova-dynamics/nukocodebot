@@ -3,10 +3,11 @@ import { EnvironmentId, type RunId, type ThreadId } from "@t3tools/contracts/bas
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as McpHttpServer from "../../../mcp/McpHttpServer.ts";
