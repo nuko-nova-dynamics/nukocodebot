@@ -1,6 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 to notice when an answered message changes.
-import * as NodeCrypto from "node:crypto";
-
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -8,9 +5,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { ownerMessageWithholdsMerge } from "../constitution/lineage.ts";
-import type { OwnerAnswer, OwnerMessage, RememberedAnswer } from "./ownerAnswers.ts";
-
-const hashOf = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+import type { OwnerAnswer, OwnerMessage } from "./ownerAnswers.ts";
 
 const KEPT_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -29,7 +24,6 @@ export const ensureMergeAnswersTable = (sql: SqlClient.SqlClient) => sql`
     means TEXT NOT NULL,
     job TEXT,
     seems_about TEXT,
-    said_hash TEXT NOT NULL,
     answered_at_ms INTEGER NOT NULL,
     PRIMARY KEY (bot_thread_id, pull_request, message_id)
   )
@@ -38,7 +32,7 @@ export const ensureMergeAnswersTable = (sql: SqlClient.SqlClient) => sql`
 export const saveMergeAnswers = Effect.fn("Nuko.saveMergeAnswers")(function* (
   sql: SqlClient.SqlClient,
   { botThreadId, pullRequest, jobKey }: AnsweredFor,
-  answers: ReadonlyArray<RememberedAnswer>,
+  answers: ReadonlyArray<OwnerAnswer>,
   replacesAll = false,
 ) {
   const now = yield* Clock.currentTimeMillis;
@@ -58,7 +52,6 @@ export const saveMergeAnswers = Effect.fn("Nuko.saveMergeAnswers")(function* (
     means: answer.means,
     job: answer.job ?? null,
     seems_about: answer.seemsAbout ?? null,
-    said_hash: answer.saidHash,
     answered_at_ms: now,
   }));
   if (Arr.isReadonlyArrayNonEmpty(rows))
@@ -75,16 +68,14 @@ export const readMergeAnswers = Effect.fn("Nuko.readMergeAnswers")(function* (
     readonly means: OwnerAnswer["means"];
     readonly job: string | null;
     readonly seems_about: string | null;
-    readonly said_hash: string;
   }>`
-    SELECT message_id, means, job, seems_about, said_hash FROM nuko_merge_answers
+    SELECT message_id, means, job, seems_about FROM nuko_merge_answers
     WHERE bot_thread_id = ${botThreadId} AND pull_request = ${pullRequest} AND job_key = ${jobKey}
       AND answered_at_ms >= ${now - KEPT_MS}
   `;
-  return rows.map((row): RememberedAnswer => ({
+  return rows.map((row): OwnerAnswer => ({
     messageId: row.message_id,
     means: row.means,
-    saidHash: row.said_hash,
     ...(row.job === null ? {} : { job: row.job }),
     ...(row.seems_about === null ? {} : { seemsAbout: row.seems_about }),
   }));
@@ -93,27 +84,24 @@ export const readMergeAnswers = Effect.fn("Nuko.readMergeAnswers")(function* (
 export const joinAnswers = (
   messages: ReadonlyArray<OwnerMessage>,
   given: ReadonlyArray<OwnerAnswer>,
-  remembered: ReadonlyArray<RememberedAnswer>,
+  remembered: ReadonlyArray<OwnerAnswer>,
 ) => {
-  const listed = new Map<string, OwnerMessage>(messages.map((message) => [message.id, message]));
+  const listed = new Map<string, OwnerMessage>(
+    messages.map((message) => [message.answerId, message]),
+  );
   const now = given.filter(({ messageId }) => listed.has(messageId));
   const answeredNow = new Set(now.map(({ messageId }) => messageId));
-  const kept = remembered.flatMap(({ saidHash, ...answer }): ReadonlyArray<OwnerAnswer> => {
-    const message = listed.get(answer.messageId);
-    return message !== undefined &&
-      saidHash === hashOf(message.text) &&
-      !answeredNow.has(answer.messageId) &&
-      answer.means !== "unclear" &&
+  const kept = remembered.filter(({ messageId, means }) => {
+    const message = listed.get(messageId);
+    return (
+      message !== undefined &&
+      !answeredNow.has(messageId) &&
+      means !== "unclear" &&
       !ownerMessageWithholdsMerge(message.text)
-      ? [answer]
-      : [];
+    );
   });
   return {
     now,
-    toKeep: now.map((answer): RememberedAnswer => ({
-      ...answer,
-      saidHash: hashOf(listed.get(answer.messageId)!.text),
-    })),
     kept,
     all: [...now, ...kept],
     notListed: given.map(({ messageId }) => messageId).filter((id) => !listed.has(id)),

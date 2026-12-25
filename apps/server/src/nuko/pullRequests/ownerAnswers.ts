@@ -36,12 +36,9 @@ export interface OwnerAnswer {
   readonly seemsAbout?: string | undefined;
 }
 
-export interface RememberedAnswer extends OwnerAnswer {
-  readonly saidHash: string;
-}
-
 export interface OwnerMessage {
   readonly id: MessageId;
+  readonly answerId: string;
   readonly threadId: ThreadId;
   readonly turnRunIds: ReadonlyArray<string>;
   readonly sentAtMs: number;
@@ -55,13 +52,20 @@ export interface OwnerMessage {
   readonly after?: string | undefined;
 }
 
+const EDITED_AT = /~\d+$/u;
+
+export const answerIdOf = (id: string, sentAtMs: number, changedAtMs: number) =>
+  changedAtMs === sentAtMs ? id : `${id}~${changedAtMs}`;
+
+export const messageIdOf = (answerId: string) => answerId.replace(EDITED_AT, "");
+
 export interface OwnerMessagesOfJob {
   readonly messages: ReadonlyArray<OwnerMessage>;
   readonly isOtherJob: (job: string) => boolean;
   readonly isJobKnown: boolean;
   readonly isEveryChatRead: boolean;
   readonly jobKey: string;
-  readonly remembered: ReadonlyArray<RememberedAnswer>;
+  readonly remembered: ReadonlyArray<OwnerAnswer>;
   readonly orderedIn: ReadonlyArray<OwnerMessage>;
 }
 
@@ -93,7 +97,7 @@ export const decideByOwnerAnswers = (
   pullRequestUrls: ReadonlyArray<string>,
 ): OwnerDecision => {
   const answerTo = new Map(answers.map((answer) => [answer.messageId, answer]));
-  const unanswered = messages.filter(({ id }) => !answerTo.has(id));
+  const unanswered = messages.filter(({ answerId }) => !answerTo.has(answerId));
   if (unanswered.length > 0)
     return {
       unanswered,
@@ -106,7 +110,7 @@ export const decideByOwnerAnswers = (
 
   const readings = messages
     .map((message) => {
-      const { means, job } = answerTo.get(message.id)!;
+      const { means, job } = answerTo.get(message.answerId)!;
       const { sentAtMs, tappedAtMs, text } = message;
       const refuses = message.isOnlyAsked !== true && ownerMessageWithholdsMerge(text);
       const isNamed = pullRequestUrls.some((url) => refusalNames(message, url));
@@ -174,7 +178,7 @@ export const decideByOwnerAnswers = (
   );
   const unclear = new Map(
     holds.flatMap((message) => {
-      const { means, seemsAbout = "unknown" } = answerTo.get(message.id)!;
+      const { means, seemsAbout = "unknown" } = answerTo.get(message.answerId)!;
       return means === "unclear" ? [[message, seemsAbout] as const] : [];
     }),
   );
@@ -223,7 +227,7 @@ const showAfter = (text: string) => {
 };
 
 const forBot = ({
-  id,
+  answerId,
   sentAtMs,
   tappedAtMs = sentAtMs,
   chat,
@@ -231,7 +235,7 @@ const forBot = ({
   text,
   after,
 }: OwnerMessage): ListedOwnerMessage => ({
-  messageId: id,
+  messageId: answerId,
   at: DateTime.formatIso(DateTime.makeUnsafe(tappedAtMs)),
   ...(chat === undefined ? {} : { chat }),
   ...(isPrivate
@@ -255,7 +259,7 @@ export const listAnswers = (
   answers: ReadonlyArray<OwnerAnswer>,
 ): ReadonlyArray<ListedOwnerMessage & OwnerAnswer> =>
   messages.flatMap((message) => {
-    const answer = answers.find(({ messageId }) => messageId === message.id);
+    const answer = answers.find(({ messageId }) => messageId === message.answerId);
     const { text } = message;
     const short = text.length > ANSWERED_CHARS ? `${text.slice(0, ANSWERED_CHARS)}…` : text;
     return answer === undefined ? [] : [{ ...forBot({ ...message, text: short }), ...answer }];

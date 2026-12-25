@@ -698,7 +698,9 @@ const unreadChat = () =>
 
 const answerFirst = (missing: ReadonlyArray<OwnerMessage>, hasAnswers: boolean) =>
   `Read every message in ownerSaid and pass ownerMeant for all of them.${
-    hasAnswers ? ` Still without an answer: ${missing.map(({ id }) => id).join(", ")}.` : ""
+    hasAnswers
+      ? ` Still without an answer: ${missing.map(({ answerId }) => answerId).join(", ")}.`
+      : ""
   }`;
 
 const notOnTheList = (ids: ReadonlyArray<string>) =>
@@ -810,7 +812,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ? true
       : yield* openWork.keepAnswers(
           { botThreadId: callerId, pullRequest: urls.at(-1)!, jobKey: ofJob.jobKey },
-          meant.toKeep,
+          meant.now,
         );
   if (!isKept)
     return yield* new OrchestratorMcpFailure({
@@ -837,10 +839,10 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     !isByWords || !ofJob.isEveryChatRead
       ? []
       : ofJob.messages.filter(
-          ({ id, sentAtMs, isOnlyAsked }) =>
+          ({ answerId, sentAtMs, isOnlyAsked }) =>
             isOnlyAsked !== true &&
             (openedAtMs === undefined || sentAtMs < openedAtMs) &&
-            meant.all.some(({ messageId, means }) => messageId === id && means === "orders"),
+            meant.all.some(({ messageId, means }) => messageId === answerId && means === "orders"),
         );
   const isChiefsCall = isByWords && named.length === 0 && callerIsChief && ofJob.isEveryChatRead;
   if (isChiefsCall) taskGrant = { kind: "chief" };
@@ -906,7 +908,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
   const jobOf = (message: OwnerMessage) => {
-    const answer = meant.all.find(({ messageId }) => messageId === message.id);
+    const answer = meant.all.find(({ messageId }) => messageId === message.answerId);
     return answer?.means === "otherJob" ? answer.job : undefined;
   };
   const ofOtherJobs = refusedElsewhere.filter((message) => jobOf(message) !== undefined);
@@ -922,7 +924,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : [`You set this aside, because its card is about something else: ${quoted(ofOtherCards)}`]),
   ];
   const setAside = refusedElsewhere.map((message) => ({
-    messageId: message.id,
+    messageId: message.answerId,
     quote: holdReason(showOwnerMessage(message)),
     job: jobOf(message) ?? "",
   }));

@@ -92,10 +92,11 @@ import type { MergeTaskGrant } from "../pullRequests/mergeGate.ts";
 import { ensureCardOrders, orderOfTurn, recordCardOrder } from "../jobStatus/cardOrders.ts";
 import { ensureOrderNames } from "../jobStatus/orderName.ts";
 import { isNoToSomethingElse } from "../pullRequests/namedPullRequests.ts";
-import type {
-  OwnerAnswer,
-  OwnerMessagesOfJob,
-  RememberedAnswer,
+import {
+  answerIdOf,
+  messageIdOf,
+  type OwnerAnswer,
+  type OwnerMessagesOfJob,
 } from "../pullRequests/ownerAnswers.ts";
 import {
   type AnsweredFor,
@@ -261,7 +262,7 @@ export class OpenWork extends Context.Service<
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
     readonly keepAnswers?: (
       of: AnsweredFor,
-      answers: ReadonlyArray<RememberedAnswer>,
+      answers: ReadonlyArray<OwnerAnswer>,
     ) => Effect.Effect<boolean>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,
@@ -2154,10 +2155,12 @@ const make = Effect.gen(function* () {
       const givenIds = new Set(given.map(({ messageId }) => messageId));
       const answers = [...given, ...remembered.filter(({ messageId }) => !givenIds.has(messageId))];
       const answered = (...meanings: ReadonlyArray<OwnerAnswer["means"]>) =>
-        answers.flatMap(({ messageId, means }) => (meanings.includes(means) ? [messageId] : []));
+        answers.flatMap(({ messageId, means }) =>
+          meanings.includes(means) ? [messageIdOf(messageId)] : [],
+        );
       const holdsByItself = input.restsOnPassedWords === true;
       const heldIds = new Set(answered("holds", "unclear"));
-      const answeredIds = new Set(answers.map(({ messageId }) => messageId));
+      const answeredIds = new Set(answers.map(({ messageId }) => messageIdOf(messageId)));
       const carried = new Set(yield* messagesGivenTo(sql, ownThreadIds));
       const orders = answered("orders");
       const others = orders.filter((id) => !carried.has(id) && !listed.has(id));
@@ -2226,6 +2229,11 @@ const make = Effect.gen(function* () {
               const isCardAnswer = nukoIsQuestionAnswerMessage(message.id);
               return {
                 id: message.id,
+                answerId: answerIdOf(
+                  message.id,
+                  sentAtMs,
+                  DateTime.toEpochMillis(message.updatedAt),
+                ),
                 threadId,
                 turnRunIds,
                 sentAtMs,

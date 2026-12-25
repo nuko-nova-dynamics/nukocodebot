@@ -69,6 +69,7 @@ interface Said {
   readonly role: "user";
   readonly text: string;
   readonly createdAt: DateTime.Utc;
+  readonly updatedAt: DateTime.Utc;
   readonly createdBy: "user" | "agent";
   readonly creationSource: "web" | "server" | "mcp";
   readonly senderThreadId?: ThreadId;
@@ -166,6 +167,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       role: "user",
       text,
       createdAt: DateTime.makeUnsafe(atMs),
+      updatedAt: DateTime.makeUnsafe(atMs),
       createdBy: by === "owner" ? "user" : "agent",
       creationSource: by === "owner" ? "web" : by === "bot" ? "mcp" : "server",
       ...(by === "bot" ? { senderThreadId: harbor } : {}),
@@ -187,7 +189,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   const edits = Effect.fn("HoldWorld.edits")(function* (from: string, to: string) {
     const index = said.findIndex(({ text }) => text === from);
-    said[index] = { ...said[index]!, text: to };
+    said[index] = { ...said[index]!, text: to, updatedAt: yield* DateTime.now };
     const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
     if (sql !== undefined)
       yield* sql`
