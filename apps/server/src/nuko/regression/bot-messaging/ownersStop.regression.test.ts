@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -13,7 +13,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
 import { makeNukoUserDeliveryProcessor } from "../../notifications/userDeliveryOutbox.ts";
-import { NUKO_AGENT_FORCE_STOP_REASON, NUKO_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
+import { NUKO_AGENT_FORCE_STOP_REASON } from "../../ownerRunsNext.ts";
 import {
   answers,
   createsBots,
@@ -90,17 +90,14 @@ const sendsToOwner = (bot: ThreadId, text: string) =>
       output: { sentMessage: text, message: "Accepted" },
     }),
   );
-const stoppedWith = (bot: ThreadId, reason: string): Steps =>
+const forceStops = (bot: ThreadId, nukoReason?: string): Steps =>
   Story.perform(
-    `the turn is stopped: ${reason}`,
+    `${nukoReason ?? "the owner"} force stops ${bot}`,
     Effect.gen(function* () {
       const threads = yield* ThreadManagementService.ThreadManagementService;
-      const shell = yield* threads.getThreadShell(bot);
-      yield* threads.interruptThread({
+      yield* threads.forceStopThread({
         threadId: bot,
-        projectId: shell!.projectId,
-        commandId: CommandId.make(`command:stops:${reason}`),
-        reason,
+        ...(nukoReason === undefined ? {} : { nukoReason }),
       });
     }),
   );
@@ -116,13 +113,13 @@ describe("#483 the owner's own Stop", () => {
     { by: "the owner", stop: [ownerStops, interrupted], alert: undefined },
     {
       by: "the owner's force stop",
-      stop: [stoppedWith(guide, NUKO_FORCE_STOP_REASON), interrupted],
+      stop: [forceStops(guide)],
       alert: undefined,
     },
     { by: "another Bot", stop: [stopsBot(studio, guide), interrupted], alert: ANSWER },
     {
       by: "an agent's force stop",
-      stop: [stoppedWith(guide, NUKO_AGENT_FORCE_STOP_REASON), interrupted],
+      stop: [forceStops(guide, NUKO_AGENT_FORCE_STOP_REASON)],
       alert: ANSWER,
     },
     {

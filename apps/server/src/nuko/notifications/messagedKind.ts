@@ -25,7 +25,7 @@ import { nukoByOrdinal, nukoDecideTexts, nukoIsOwnersInput } from "../shownTexts
 import { NUKO_INPUTS, nukoOpeningOf, nukoRunItems, nukoTurnEnd } from "../shownTextsStamp.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
+import { NUKO_FORCE_STOP_REASON, nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
@@ -350,14 +350,16 @@ const loadRunReplies = Effect.fnUntraced(function* (
     (run?.status === "interrupted" || run?.status === "cancelled") &&
     items.some(
       (item) =>
-        item.type === "run_interrupt_request" &&
-        item.status !== "cancelled" &&
-        nukoIsOwnersOwnStop(item),
+        (item.type === "run_interrupt_request" &&
+          item.status !== "cancelled" &&
+          nukoIsOwnersOwnStop(item)) ||
+        (item.type === "run_interrupt_result" && item.message === NUKO_FORCE_STOP_REASON),
     );
   if (end !== "running") {
     const written = yield* nukoRunItems(projectionStore, threadId, runId, undefined, [
       "assistant_message",
       "run_interrupt_request",
+      "run_interrupt_result",
       ...NUKO_INPUTS,
     ]);
     const newest = nukoByOrdinal(written).findLast((item) => item.type === "assistant_message");
