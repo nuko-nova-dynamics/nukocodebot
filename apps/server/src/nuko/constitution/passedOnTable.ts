@@ -81,6 +81,18 @@ export const carriersOf = (sql: SqlClient.SqlClient, messageIds: ReadonlyArray<s
         )}
       `.pipe(Effect.map((rows) => rows.map(({ worker }) => worker)));
 
+export const messagesGivenTo = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
+  workerThreadIds.length === 0
+    ? Effect.succeed([])
+    : sql<{ readonly id: string }>`
+        SELECT DISTINCT message_id AS id FROM nuko_passed_on_words
+        WHERE ${sql.in("worker_thread_id", workerThreadIds)} AND message_id <> ${SENT_SOMETHING}
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map(({ id }) => (id.startsWith(CARRIED) ? id.slice(CARRIED.length) : id)),
+        ),
+      );
+
 export const textsPassedTo = (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,

@@ -212,7 +212,7 @@ it.effect(
   () =>
     inStore((world) =>
       Effect.gen(function* () {
-        yield* world.says("owner", harbor, "turn-0", "Don't merge the old job.", pm(2));
+        yield* world.says("owner", harbor, "turn-0", "The old job went well.", pm(2));
         yield* world.says("owner", harbor, "turn-1", ORDER, pm(3));
         yield* world.says("owner", harbor, "turn-queued", "Don't merge it yet.", pm(3, 1));
         yield* world.whileStillRunning(

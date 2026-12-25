@@ -14,6 +14,53 @@ export const ensureOwnerMessagesIndex = (sql: SqlClient.SqlClient) => sql`
   WHERE ${sql.literal(FROM_THE_OWNER)}
 `;
 
+export const readBotWordsBefore = Effect.fn("NukoOwnerTexts.readBotWordsBefore")(function* (
+  sql: SqlClient.SqlClient,
+  messageIds: ReadonlyArray<MessageId>,
+  isPrivate: (message: { readonly id: MessageId; readonly text: string }) => boolean,
+) {
+  if (messageIds.length === 0) return new Map<MessageId, string>();
+  const found = yield* sql<{
+    readonly before: MessageId;
+    readonly id: MessageId;
+    readonly run: string | null;
+    readonly text: string;
+    readonly continues: string | null;
+  }>`
+    SELECT owner.message_id AS before, bot.message_id AS id, bot.run_id AS run,
+      json_extract(bot.payload_json, '$.text') AS text,
+      (SELECT coalesce(json_extract(run.payload_json, '$.restartContinuationOfRunId'),
+          json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'),
+          json_extract(run.payload_json, '$.manualContinuationOfRunId'))
+        FROM orchestration_v2_projection_runs AS run WHERE run.run_id = bot.run_id) AS continues
+    FROM orchestration_v2_projection_messages AS owner
+    JOIN orchestration_v2_projection_messages AS bot ON bot.message_id = (
+      SELECT message_id FROM orchestration_v2_projection_messages AS earlier
+      WHERE earlier.thread_id = owner.thread_id AND earlier.role = 'assistant'
+        AND earlier.created_at < owner.created_at
+      ORDER BY earlier.created_at DESC, earlier.message_id DESC LIMIT 1
+    )
+    WHERE ${sql.in("owner.message_id", messageIds)}
+  `;
+  const runs = [...new Set(found.flatMap(({ run }) => run ?? []))];
+  const asked =
+    runs.length === 0
+      ? []
+      : yield* sql<{ readonly id: MessageId; readonly run: string; readonly text: string }>`
+          SELECT message_id AS id, run_id AS run, json_extract(payload_json, '$.text') AS text
+          FROM orchestration_v2_projection_messages
+          WHERE ${sql.in("run_id", runs)} AND role = 'user'
+        `;
+  const privateRuns = new Set(asked.filter(isPrivate).map(({ run }) => run));
+  return new Map(
+    found.flatMap((one) =>
+      isPrivate(one) || one.continues !== null || (one.run !== null && privateRuns.has(one.run))
+        ? []
+        : [[one.before, one.text] as const],
+    ),
+  );
+});
+
 export const readOwnerTexts = (sql: SqlClient.SqlClient, botThreadId: ThreadId, before: number) =>
   sql<{ readonly id: MessageId; readonly text: string; readonly created_at: string }>`
     SELECT message_id AS id, json_extract(payload_json, '$.text') AS text, created_at
