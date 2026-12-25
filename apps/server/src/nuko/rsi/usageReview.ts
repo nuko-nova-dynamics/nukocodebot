@@ -405,8 +405,8 @@ export const readFleetUsageReview = Effect.fn("NukoRsi.readFleetUsageReview")(fu
       WHERE created_at >= ${windowSince}
         AND id NOT LIKE 'rec-%'
         AND id NOT LIKE 'stall-%'
-      GROUP BY bot_thread_id
-      ORDER BY usd_cost DESC, (input_tokens + output_tokens) DESC
+      GROUP BY +bot_thread_id
+      ORDER BY usd_cost DESC, (input_tokens + output_tokens) DESC, bot_thread_id ASC
     `,
     sql<{
       readonly tokens: number;
