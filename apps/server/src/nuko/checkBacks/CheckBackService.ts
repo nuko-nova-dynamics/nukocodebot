@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -16,7 +17,15 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
+import { SafeHttpError, type SafeHttpResponse } from "../httpSafety.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
+import {
+  createLruCache,
+  createPollBackoff,
+  createSweepDedupe,
+  normalizePrUrl,
+} from "../pollDedupe.ts";
+import { NukoGhError } from "../pullRequests/github.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { nukoCheckBackCanWait, nukoWantsMoreAfterMerge } from "./ended.ts";
 import { noticeFate, noticeForLater } from "../wakeNews.ts";
@@ -51,8 +60,24 @@ import {
 } from "./until.ts";
 
 const CHECK_BACK_POLL_INTERVAL = "30 seconds";
-const CHECK_BACK_CONDITION_TIMEOUT = "20 seconds";
+const CHECK_BACK_CONDITION_TIMEOUT_MS = 20_000;
+const CHECK_BACK_CONDITION_TIMEOUT = `${CHECK_BACK_CONDITION_TIMEOUT_MS} millis` as const;
 const CHECK_BACK_CONDITION_CONCURRENCY = 8;
+const CHECK_BACK_BACKOFF_BASE_MS = 30_000;
+const CHECK_BACK_BACKOFF_MAX_MS = 5 * 60_000;
+const CHECK_BACK_DEADLINE_SWEEP_SLACK_MS = 5_000;
+const CHECK_BACK_CACHE_MAX_ENTRIES = 256;
+
+interface CachedHttpResponse {
+  readonly etag: string;
+  readonly lastModified: string | null;
+  readonly response: SafeHttpResponse;
+}
+
+type ConditionalHttpGet = (
+  url: string,
+  options?: { readonly etag?: string | null; readonly lastModified?: string | null },
+) => Effect.Effect<SafeHttpResponse, SafeHttpError>;
 const STRICT_ISO_TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|([+-])(\d{2}):(\d{2}))$/u;
 const DURATION_WHOLE = /^(?:\s*\d+\s*[smhd])+$/iu;
@@ -254,6 +279,12 @@ const make = Effect.gen(function* () {
   const probes = yield* CheckBackProbes;
   yield* ensureCheckBacksTable(sql);
   const lock = yield* Semaphore.make(1);
+  const httpEtagCache = createLruCache<string, CachedHttpResponse>(CHECK_BACK_CACHE_MAX_ENTRIES);
+  const backoff = createPollBackoff({
+    baseDelayMs: CHECK_BACK_BACKOFF_BASE_MS,
+    maxDelayMs: CHECK_BACK_BACKOFF_MAX_MS,
+    maxEntries: CHECK_BACK_CACHE_MAX_ENTRIES,
+  });
 
   const deliverOne = Effect.fn("CheckBackService.deliverOne")(function* (
     row: CheckBackRecord,
@@ -315,20 +346,13 @@ const make = Effect.gen(function* () {
 
   const checkCondition = Effect.fn("CheckBackService.checkCondition")(function* (
     row: CheckBackRecord,
+    sweepProbes: CheckBackProbes["Service"],
   ) {
     if (row.until === null) return;
-    const read = yield* Effect.cached(
-      "pr" in row.until ? probes.pullRequest(row.until.pr) : Effect.never,
-    );
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const observed = (yield* endedMeanwhile(row, () => read))
+    const observed = (yield* endedMeanwhile(row, sweepProbes.pullRequest))
       ? "The pull request was merged or closed first."
-      : yield* evaluateUntil(
-          row.until,
-          row.createdAt,
-          { ...probes, pullRequest: () => read },
-          nowMs,
-        );
+      : yield* evaluateUntil(row.until, row.createdAt, sweepProbes, nowMs);
     if (observed !== null)
       // Claim with the clock read now, so a result seen before the deadline counts
       // and one first seen after it never does.
@@ -338,30 +362,189 @@ const make = Effect.gen(function* () {
 
   /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
   const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
-    const waiting = yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now));
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const nowMs = DateTime.toEpochMillis(now);
+    const waiting = yield* listWaitingCheckBacks(sql, nowIso);
     const queued = yield* listCheckBacksWaitingInQueue(sql);
-    // Checks run side by side and each is bounded, so one slow host cannot hold up the others.
-    yield* Effect.forEach(
-      waiting,
-      (row) =>
-        checkCondition(row).pipe(
-          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
-          Effect.catchCause((cause) => {
-            const error = Cause.squash(cause);
-            const message = nukoClip(error instanceof Error ? error.message : String(error), 300);
-            return recordUntilCheck(sql, row, message);
-          }),
-        ),
-      { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
-    );
-    yield* Effect.forEach(
-      queued,
-      (row) =>
-        endedMeanwhile(row, probes.pullRequest).pipe(
-          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
-          Effect.ignoreCause({ log: true }),
-        ),
-      { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
+    if (waiting.length === 0 && queued.length === 0) return;
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const sweep = createSweepDedupe();
+        const scope = yield* Effect.scope;
+        const conditionalHttpGet: ConditionalHttpGet = probes.httpGet;
+        const earliestDeadlineByKey = new Map<string, number>();
+        const skipConditionalHttpKeys = new Set<string>();
+        for (const row of waiting) {
+          if (row.until === null) continue;
+          const key =
+            "pr" in row.until
+              ? `pr:${normalizePrUrl(row.until.pr)}`
+              : row.until.type === "url"
+                ? `http:${row.until.url.trim()}`
+                : null;
+          if (key === null) continue;
+          if (row.until.type === "url" && row.until.status === 304) {
+            skipConditionalHttpKeys.add(key);
+          }
+          const runAtMs = Date.parse(row.runAt);
+          if (Number.isNaN(runAtMs)) continue;
+          const prev = earliestDeadlineByKey.get(key);
+          if (prev === undefined || runAtMs < prev) earliestDeadlineByKey.set(key, runAtMs);
+        }
+
+        const maxSweepMs =
+          (Math.ceil(waiting.length / CHECK_BACK_CONDITION_CONCURRENCY) +
+            Math.ceil(queued.length / CHECK_BACK_CONDITION_CONCURRENCY)) *
+          CHECK_BACK_CONDITION_TIMEOUT_MS;
+        const deadlineProbeWindowMs =
+          CHECK_BACK_BACKOFF_BASE_MS + maxSweepMs + CHECK_BACK_DEADLINE_SWEEP_SLACK_MS;
+
+        const activeBackoff = (key: string) => {
+          const active = backoff.active(key, nowMs);
+          if (active === undefined) return undefined;
+          const earliestDeadline = earliestDeadlineByKey.get(key);
+          if (
+            earliestDeadline !== undefined &&
+            earliestDeadline - nowMs <= deadlineProbeWindowMs &&
+            nowMs - active.lastFailedAtMs >= CHECK_BACK_BACKOFF_BASE_MS
+          ) {
+            return undefined;
+          }
+          return active;
+        };
+
+        const recordFailure = Effect.fn("CheckBackService.recordFailure")(function* (
+          key: string,
+          cause: Cause.Cause<unknown>,
+        ) {
+          if (Cause.hasInterrupts(cause)) return;
+          const error = Cause.squash(cause);
+          const message = nukoClip(error instanceof Error ? error.message : String(error), 300);
+          backoff.recordFailure(key, DateTime.toEpochMillis(yield* DateTime.now), message);
+        });
+
+        const sharedPullRequest: CheckBackProbes["Service"]["pullRequest"] = (url) => {
+          const key = `pr:${normalizePrUrl(url)}`;
+          return sweep
+            .run(
+              key,
+              Effect.gen(function* () {
+                const active = activeBackoff(key);
+                if (active !== undefined) {
+                  return yield* new NukoGhError({ message: active.lastError });
+                }
+                return yield* probes.pullRequest(url).pipe(
+                  Effect.timeoutOrElse({
+                    duration: CHECK_BACK_CONDITION_TIMEOUT,
+                    orElse: () =>
+                      Effect.fail(new NukoGhError({ message: "Timed out checking pull request." })),
+                  }),
+                  Effect.tap(() => Effect.sync(() => backoff.clear(key))),
+                  Effect.tapCause((cause) => recordFailure(key, cause)),
+                );
+              }),
+            )
+            .pipe(Effect.provideService(Scope.Scope, scope));
+        };
+
+        const sharedHttpGet: CheckBackProbes["Service"]["httpGet"] = (url) => {
+          const key = `http:${url.trim()}`;
+          return sweep
+            .run(
+              key,
+              Effect.gen(function* () {
+                const active = activeBackoff(key);
+                if (active !== undefined) {
+                  return yield* new SafeHttpError({ message: active.lastError });
+                }
+                const skipConditional = skipConditionalHttpKeys.has(key);
+                const cached = skipConditional ? undefined : httpEtagCache.get(key);
+                return yield* conditionalHttpGet(
+                  url,
+                  cached === undefined
+                    ? undefined
+                    : { etag: cached.etag, lastModified: cached.lastModified },
+                ).pipe(
+                  Effect.timeoutOrElse({
+                    duration: CHECK_BACK_CONDITION_TIMEOUT,
+                    orElse: () =>
+                      Effect.fail(new SafeHttpError({ message: "Timed out checking URL." })),
+                  }),
+                  Effect.map((response) => {
+                    if (response.status === 304) {
+                      if (cached !== undefined) {
+                        httpEtagCache.set(key, {
+                          etag: response.etag ?? cached.etag,
+                          lastModified: response.lastModified ?? cached.lastModified,
+                          response: cached.response,
+                        });
+                        return cached.response;
+                      }
+                      return response;
+                    }
+                    if (response.etag !== null && response.etag !== "") {
+                      httpEtagCache.set(key, {
+                        etag: response.etag,
+                        lastModified: response.lastModified,
+                        response,
+                      });
+                    } else {
+                      httpEtagCache.delete(key);
+                    }
+                    return response;
+                  }),
+                  Effect.tap(() => Effect.sync(() => backoff.clear(key))),
+                  Effect.tapCause((cause) => recordFailure(key, cause)),
+                );
+              }),
+            )
+            .pipe(Effect.provideService(Scope.Scope, scope));
+        };
+
+        const sweepProbes: CheckBackProbes["Service"] = {
+          ...probes,
+          pullRequest: sharedPullRequest,
+          httpGet: sharedHttpGet,
+        };
+
+        // Checks run side by side and each is bounded, so one slow host cannot hold up the others.
+        yield* Effect.forEach(
+          waiting,
+          (row) =>
+            checkCondition(row, sweepProbes).pipe(
+              Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+              Effect.catchCause((cause) => {
+                const error = Cause.squash(cause);
+                const message = nukoClip(
+                  error instanceof Error ? error.message : String(error),
+                  300,
+                );
+                return row.untilError === message
+                  ? Effect.void
+                  : recordUntilCheck(sql, row, message);
+              }),
+            ),
+          { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
+        );
+        yield* Effect.forEach(
+          queued,
+          (row) => {
+            if (
+              row.until?.type === "pr_checks_done" &&
+              backoff.active(`pr:${normalizePrUrl(row.until.pr)}`, nowMs) !== undefined
+            ) {
+              return Effect.void;
+            }
+            return endedMeanwhile(row, sharedPullRequest).pipe(
+              Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+              Effect.ignoreCause({ log: true }),
+            );
+          },
+          { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
+        );
+      }),
     );
   });
 

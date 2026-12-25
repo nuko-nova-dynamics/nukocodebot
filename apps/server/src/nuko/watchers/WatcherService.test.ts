@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { type ScheduledTaskId } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -743,6 +744,562 @@ it.effect(
           Layer.provideMerge(world.layer),
         ),
       ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+const pollAndLaunchCount = (world: ReturnType<typeof makeRoutineWorld>, count: number) =>
+  Effect.gen(function* () {
+    const done = Deferred.makeUnsafe<void>();
+    const target = world.launched.length + count;
+    const watch = () => {
+      if (world.launched.length >= target) {
+        Deferred.doneUnsafe(done, Effect.void);
+      } else {
+        world.onLaunch.push(watch);
+      }
+    };
+    world.onLaunch.push(watch);
+    yield* (yield* WatcherService.WatcherService).pollDue();
+    if (world.launched.length < target) yield* Deferred.await(done);
+  });
+
+it.effect(
+  "dedupes same-sweep GitHub watchers across shared repos with staggered since cursors losslessly",
+  () => {
+    const { world, commands, state, run } = setup();
+    return run(
+      Effect.gen(function* () {
+        const { routines, watchers } = yield* services;
+        const rIssues = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "Issues only",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        const rPrs = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "PRs only",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        const rAll = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "All events",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+
+        yield* watchers.save({
+          taskId: rIssues.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+          filters: [{ path: "body.type", op: "equals", value: "issue" }],
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* watchers.save({
+          taskId: rPrs.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+          filters: [{ path: "body.type", op: "equals", value: "pull_request" }],
+        });
+        yield* TestClock.adjust("2 seconds");
+        yield* watchers.save({
+          taskId: rAll.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+        });
+
+        const payload = [
+          {
+            number: 10,
+            updated_at: "1970-01-01T00:00:30Z",
+            title: "Bug report",
+            state: "open",
+            user: { login: "octo" },
+            labels: [],
+            comments: 0,
+            html_url: "https://github.com/acme/app/issues/10",
+          },
+          {
+            number: 11,
+            updated_at: "1970-01-01T00:00:31Z",
+            title: "Fix PR",
+            state: "open",
+            user: { login: "octo" },
+            labels: [],
+            comments: 0,
+            html_url: "https://github.com/acme/app/pull/11",
+            pull_request: {},
+          },
+        ];
+        state.answer = () =>
+          Effect.succeed(`HTTP/2.0 200 OK\r\nEtag: W/"shared-1"\r\n\r\n${JSON.stringify(payload)}`);
+
+        yield* TestClock.adjust("1 minute");
+        yield* pollAndLaunchCount(world, 3);
+        assert.strictEqual(commands.length, 1);
+        assert.include(commands[0]!.args, "--include");
+        assert.include(commands[0]!.args, "since=1970-01-01T00:00:00Z");
+        assert.lengthOf(world.launched, 3);
+        const texts = world.launched.map((entry) => entry.initialMessage!.text);
+        assert.isTrue(
+          texts.some(
+            (t) => t.includes("github:acme/app#10@") && !t.includes("github:acme/app#11@"),
+          ),
+        );
+        assert.isTrue(
+          texts.some(
+            (t) => t.includes("github:acme/app#11@") && !t.includes("github:acme/app#10@"),
+          ),
+        );
+        assert.isTrue(
+          texts.some((t) => t.includes("github:acme/app#10@") && t.includes("github:acme/app#11@")),
+        );
+      }),
+    );
+  },
+);
+
+it.effect(
+  "falls back to exact since when an earlier staggered GitHub page is full (50 items)",
+  () => {
+    const { world, commands, state, run } = setup();
+    const fullPage = Array.from({ length: 50 }, (_, index) => ({
+      number: index + 1,
+      updated_at: `1970-01-01T00:00:${String(index + 1).padStart(2, "0")}Z`,
+      title: `Old issue ${index + 1}`,
+      state: "open",
+      user: { login: "octo" },
+      labels: [],
+      comments: 0,
+      html_url: `https://github.com/acme/app/issues/${index + 1}`,
+    }));
+    const newerPage = [
+      {
+        number: 51,
+        updated_at: "1970-01-01T00:01:05Z",
+        title: "Newer issue beyond page 1",
+        state: "open",
+        user: { login: "octo" },
+        labels: [],
+        comments: 0,
+        html_url: "https://github.com/acme/app/issues/51",
+      },
+    ];
+    return run(
+      Effect.gen(function* () {
+        const { routines, watchers } = yield* services;
+        const rOld = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "Old cursor",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        const rNew = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "New cursor",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        yield* watchers.save({
+          taskId: rOld.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.save({
+          taskId: rNew.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+        });
+
+        state.answer = (command) =>
+          command.args.includes("since=1970-01-01T00:01:00Z")
+            ? Effect.succeed(JSON.stringify(newerPage))
+            : Effect.succeed(JSON.stringify(fullPage));
+
+        yield* TestClock.adjust("1 minute");
+        yield* pollAndLaunchCount(world, 2);
+        assert.strictEqual(commands.length, 2);
+        assert.isTrue(
+          world.launched.some((entry) =>
+            entry.initialMessage!.text.includes("github:acme/app#51@"),
+          ),
+        );
+      }),
+    );
+  },
+);
+
+it.effect(
+  "sends If-None-Match on GitHub watcher polls and reuses exact cached payload on 304",
+  () => {
+    const { world, commands, state, run } = setup();
+    return run(
+      Effect.gen(function* () {
+        const { routines, watchers } = yield* services;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Repo", prompt: "{{body}}", schedule: { type: "webhook" } },
+          { kind: "user" },
+        );
+        yield* watchers.save({
+          taskId: routine.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/app"] },
+        });
+
+        state.answer = () => Effect.succeed('HTTP/2.0 200 OK\r\nEtag: W/"gh-v1"\r\n\r\n[]');
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual(commands.length, 1);
+        assert.notInclude(commands[0]!.args, "-H");
+        assert.isNull((yield* watcherOf(routine.task.id)).lastError);
+
+        state.answer = () =>
+          Effect.succeed('HTTP/2.0 304 Not Modified\r\nEtag: "gh-v1-strong"\r\n\r\n');
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual(commands.length, 2);
+        assert.include(commands[1]!.args, 'If-None-Match: W/"gh-v1"');
+        assert.isNull((yield* watcherOf(routine.task.id)).lastError);
+        assert.lengthOf(world.launched, 0);
+
+        state.answer = () =>
+          Effect.succeed(
+            `HTTP/2.0 200 OK\r\nEtag: W/"gh-v2"\r\n\r\n${JSON.stringify([
+              {
+                number: 42,
+                updated_at: "1970-01-01T00:02:30Z",
+                title: "New issue after 304",
+                state: "open",
+                user: { login: "octo" },
+                labels: [],
+                comments: 0,
+                html_url: "https://github.com/acme/app/issues/42",
+              },
+            ])}`,
+          );
+        yield* TestClock.adjust("1 minute");
+        yield* pollAndLaunch(world);
+        assert.strictEqual(commands.length, 3);
+        assert.include(commands[2]!.args, 'If-None-Match: "gh-v1-strong"');
+        assert.include(world.launched[0]!.initialMessage!.text, "github:acme/app#42@");
+      }),
+    );
+  },
+);
+
+it.effect(
+  "dedupes same-sweep HTTP watchers and resolves 304 to cached full body for lagging cursors",
+  () => {
+    const world = makeRoutineWorld();
+    let getCalls = 0;
+    let currentResponse = {
+      status: 200,
+      etag: '"v1"',
+      lastModified: null as string | null,
+      body: "payload v1",
+      truncated: false,
+    };
+    const seenEtags: Array<string | null | undefined> = [];
+    const runner = Layer.succeed(WatcherService.WatchRunner)({
+      run: () => Effect.succeed("[]"),
+      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
+      httpGet: (_url, opts) =>
+        Effect.sync(() => {
+          getCalls += 1;
+          seenEtags.push(opts?.etag);
+          return currentResponse;
+        }),
+    });
+
+    return Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const r1 = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Status 1",
+          prompt: "{{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "user" },
+      );
+      const r2 = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Status 2",
+          prompt: "{{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "user" },
+      );
+
+      yield* watchers.save({
+        taskId: r1.task.id,
+        botThreadId: botId,
+        source: { type: "http", url: "https://status.example.com/shared" },
+      });
+      currentResponse = {
+        status: 200,
+        etag: '"v2"',
+        lastModified: null,
+        body: "payload v2",
+        truncated: false,
+      };
+      yield* watchers.save({
+        taskId: r2.task.id,
+        botThreadId: botId,
+        source: { type: "http", url: "https://status.example.com/shared" },
+      });
+      assert.strictEqual(getCalls, 2);
+
+      currentResponse = {
+        status: 304,
+        etag: '"v2"',
+        lastModified: null,
+        body: "",
+        truncated: false,
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.strictEqual(getCalls, 3);
+      assert.strictEqual(seenEtags.at(-1), '"v2"');
+      assert.lengthOf(world.launched, 1);
+      assert.include(world.launched[0]!.initialMessage!.text, "payload v2");
+    }).pipe(
+      Effect.provide(
+        WatcherService.layer.pipe(
+          Layer.provide(runner),
+          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
+          Layer.provideMerge(world.layer),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "backs off failing GitHub repos per resource while healthy repos keep polling and recovers cleanly",
+  () => {
+    const { world, commands, state, run } = setup();
+    return run(
+      Effect.gen(function* () {
+        const { routines, watchers } = yield* services;
+        const r1 = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "Watch 1",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        const r2 = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "Watch 2",
+            prompt: "{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "user" },
+        );
+        yield* watchers.save({
+          taskId: r1.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/ok", "acme/flaky"] },
+        });
+        yield* watchers.save({
+          taskId: r2.task.id,
+          botThreadId: botId,
+          source: { type: "github", repos: ["acme/flaky"] },
+        });
+
+        let flakyDown = true;
+        let flakyCalls = 0;
+        let okCalls = 0;
+        state.answer = (command) => {
+          if (command.args.includes("repos/acme/flaky/issues")) {
+            flakyCalls += 1;
+            if (flakyDown) {
+              return Effect.fail(
+                new WatcherService.WatchRunError({ message: "gh failed: HTTP 502" }),
+              );
+            }
+            return Effect.succeed(
+              JSON.stringify([
+                {
+                  number: 5,
+                  updated_at: "1970-01-01T00:03:30Z",
+                  title: "Recovered issue",
+                  state: "open",
+                  user: { login: "octo" },
+                  labels: [],
+                  comments: 0,
+                  html_url: "https://github.com/acme/flaky/issues/5",
+                },
+              ]),
+            );
+          }
+          okCalls += 1;
+          return Effect.succeed("[]");
+        };
+
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual(flakyCalls, 1);
+        assert.strictEqual(okCalls, 1);
+        assert.include((yield* watcherOf(r1.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
+        assert.include((yield* watcherOf(r2.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
+
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual(flakyCalls, 2);
+        assert.strictEqual(okCalls, 2);
+
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual(flakyCalls, 2);
+        assert.strictEqual(okCalls, 3);
+        assert.include((yield* watcherOf(r1.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
+        assert.include((yield* watcherOf(r2.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
+
+        flakyDown = false;
+        yield* TestClock.adjust("1 minute");
+        yield* pollAndLaunchCount(world, 2);
+        assert.strictEqual(flakyCalls, 3);
+        assert.strictEqual(okCalls, 4);
+        assert.isNull((yield* watcherOf(r1.task.id)).lastError);
+        assert.isNull((yield* watcherOf(r2.task.id)).lastError);
+        assert.lengthOf(world.launched, 2);
+        for (const launched of world.launched) {
+          assert.include(launched.initialMessage!.text, "github:acme/flaky#5@");
+        }
+        void commands;
+      }),
+    );
+  },
+);
+
+it.effect(
+  "dedupes two persisted HTTP watchers on the same URL after restart when in-memory cache is empty",
+  () => {
+    const world = makeRoutineWorld();
+    let getCalls = 0;
+    let currentResponse = {
+      status: 200,
+      etag: '"v1"',
+      lastModified: null as string | null,
+      body: "payload v1",
+      truncated: false,
+    };
+    const seenEtags: Array<string | null | undefined> = [];
+    const runner = Layer.succeed(WatcherService.WatchRunner)({
+      run: () => Effect.succeed("[]"),
+      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
+      httpGet: (_url, opts) =>
+        Effect.sync(() => {
+          getCalls += 1;
+          seenEtags.push(opts?.etag);
+          if (opts?.etag === currentResponse.etag) {
+            return {
+              status: 304,
+              etag: currentResponse.etag,
+              lastModified: null,
+              body: "",
+              truncated: false,
+            };
+          }
+          return currentResponse;
+        }),
+    });
+
+    const provideFreshWatcher = <A, E>(
+      effect: Effect.Effect<
+        A,
+        E,
+        WatcherService.WatcherService | RoutineService.RoutineService | SqlClient.SqlClient
+      >,
+    ) =>
+      effect.pipe(
+        Effect.provide(
+          WatcherService.layer.pipe(
+            Layer.provide(runner),
+            Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
+          ),
+        ),
+      );
+
+    return Effect.gen(function* () {
+      yield* provideFreshWatcher(
+        Effect.gen(function* () {
+          const { routines, watchers } = yield* services;
+          const r1 = yield* routines.save(
+            {
+              botThreadId: botId,
+              title: "Restart 1",
+              prompt: "{{body}}",
+              schedule: { type: "webhook" },
+            },
+            { kind: "user" },
+          );
+          const r2 = yield* routines.save(
+            {
+              botThreadId: botId,
+              title: "Restart 2",
+              prompt: "{{body}}",
+              schedule: { type: "webhook" },
+            },
+            { kind: "user" },
+          );
+          yield* watchers.save({
+            taskId: r1.task.id,
+            botThreadId: botId,
+            source: { type: "http", url: "https://status.example.com/restart" },
+          });
+          currentResponse = {
+            status: 200,
+            etag: '"v2"',
+            lastModified: null,
+            body: "payload v2",
+            truncated: false,
+          };
+          yield* watchers.save({
+            taskId: r2.task.id,
+            botThreadId: botId,
+            source: { type: "http", url: "https://status.example.com/restart" },
+          });
+        }),
+      );
+      assert.strictEqual(getCalls, 2);
+
+      yield* TestClock.adjust("1 minute");
+      yield* provideFreshWatcher(pollAndLaunchCount(world, 1));
+      assert.strictEqual(getCalls, 3);
+      assert.isNull(seenEtags.at(-1));
+      assert.lengthOf(world.launched, 1);
+      assert.include(world.launched[0]!.initialMessage!.text, "payload v2");
+    }).pipe(
+      Effect.provide(world.layer),
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     );

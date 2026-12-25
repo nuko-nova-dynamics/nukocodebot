@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -30,6 +31,13 @@ import { checkSafeFilePath, type FileProbeResult, probeSafeFile } from "../fileP
 import { resolveServerProtectedFolders } from "../fileRead/serverProtectedFolders.ts";
 import { fetchPublicHttp, type SafeHttpResponse, validatePublicHttpUrl } from "../httpSafety.ts";
 import { nukoLoginPath } from "../loginPath.ts";
+import {
+  createLruCache,
+  createPollBackoff,
+  createSweepDedupe,
+  parseIncludedHttpStdout,
+  type SweepDedupe,
+} from "../pollDedupe.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import {
   activeOccurrences,
@@ -83,6 +91,41 @@ const WATCH_PROMPT_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 4_000;
 const WATCH_PENDING_MS = 10 * 60_000;
 const WATCH_DEFAULT_DAILY_CAP = 12;
 export const WATCH_MAX_DAILY_CAP = 48;
+const WATCH_BACKOFF_BASE_MS = 60_000;
+const WATCH_BACKOFF_MAX_MS = 10 * 60_000;
+const WATCH_CACHE_MAX_ENTRIES = 256;
+const GITHUB_WATCH_PAGE_SIZE = 50;
+const decodeGithubItems = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.Unknown)),
+);
+
+interface CachedWatcherHttp {
+  readonly etag: string;
+  readonly lastModified: string | null;
+  readonly response: SafeHttpResponse;
+}
+
+interface CachedGithubPage {
+  readonly etag: string;
+  readonly body: string;
+}
+
+interface HttpSweepEntry {
+  readonly raw: SafeHttpResponse;
+  readonly resolved: SafeHttpResponse;
+  readonly sentEtag: string | null;
+  readonly sentLastModified: string | null;
+}
+
+interface WatcherSweepContext {
+  readonly sweep: SweepDedupe;
+  readonly scope: Scope.Scope;
+  readonly nowMs: number;
+  readonly minSinceByRepo: ReadonlyMap<string, string>;
+  readonly unconditionalHttpUrls: ReadonlySet<string>;
+  readonly fullHttpByUrl: Map<string, HttpSweepEntry>;
+  readonly completeGithubByRepo: Map<string, { readonly sinceMs: number; readonly body: string }>;
+}
 
 export class WatcherError extends Schema.TaggedError<WatcherError>()("NukoWatcherError", {
   message: Schema.String,
@@ -119,6 +162,13 @@ const execute = (command: WatchCommand, path: string) =>
       { timeout: RUN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: path } },
       (error, stdout, stderr) => {
         if (error === null) return resume(Effect.succeed(stdout));
+        if (
+          command.command === "gh" &&
+          command.args.includes("--include") &&
+          /^HTTP\/[\d.]+\s+304\b/u.test(stdout)
+        ) {
+          return resume(Effect.succeed(stdout));
+        }
         const detail = String(stderr).trim().split("\n").at(-1) ?? "";
         resume(
           Effect.fail(
@@ -330,6 +380,13 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   // Retains observed snapshot batches (`http`/`files`) across transient SQLite write failures.
   const retainedSnapshots = new Map<ScheduledTaskId, WatchPending>();
+  const httpEtagCache = createLruCache<string, CachedWatcherHttp>(WATCH_CACHE_MAX_ENTRIES);
+  const githubEtagCache = createLruCache<string, CachedGithubPage>(WATCH_CACHE_MAX_ENTRIES);
+  const backoff = createPollBackoff({
+    baseDelayMs: WATCH_BACKOFF_BASE_MS,
+    maxDelayMs: WATCH_BACKOFF_MAX_MS,
+    maxEntries: WATCH_CACHE_MAX_ENTRIES,
+  });
 
   const fail = (message: string) => new WatcherError({ message });
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
@@ -342,12 +399,24 @@ const make = Effect.gen(function* () {
     if (typeof checked === "string") {
       return yield* new WatchRunError({ message: checked });
     }
-    if (runner.httpGet !== undefined) {
-      return yield* runner.httpGet(url, options);
+    const response =
+      runner.httpGet !== undefined
+        ? yield* runner.httpGet(url, options)
+        : yield* fetchPublicHttp(url, options).pipe(
+            Effect.mapError((error) => new WatchRunError({ message: error.message })),
+          );
+    if (response.status !== 304) {
+      if (response.etag !== null && response.etag !== "") {
+        httpEtagCache.set(url, {
+          etag: response.etag,
+          lastModified: response.lastModified,
+          response,
+        });
+      } else {
+        httpEtagCache.delete(url);
+      }
     }
-    return yield* fetchPublicHttp(url, options).pipe(
-      Effect.mapError((error) => new WatchRunError({ message: error.message })),
-    );
+    return response;
   });
 
   const runProbeFile = Effect.fn("WatcherService.runProbeFile")(function* (rawPath: string) {
@@ -476,6 +545,7 @@ const make = Effect.gen(function* () {
       if (typeof checked === "string") return yield* new WatchRunError({ message: checked });
       if (previous?.type === "http" && previous.url === source.url) return previous;
       const initial = yield* runHttpGet(source.url);
+      backoff.clear(`http:${source.url}`);
       return httpStartCursor(source.url, initial);
     }
     if (source.type === "files") {
@@ -511,6 +581,167 @@ const make = Effect.gen(function* () {
     } satisfies WatchCursor;
   });
 
+  const fetchGithubPage = (repo: string, since: string, ctx: WatcherSweepContext) => {
+    const backoffKey = `github:${repo}`;
+    const sweepKey = `github:${repo}\0${since}`;
+    return ctx.sweep
+      .run(
+        sweepKey,
+        Effect.gen(function* () {
+          const active = backoff.active(backoffKey, ctx.nowMs);
+          if (active !== undefined) {
+            return yield* new WatchRunError({ message: active.lastError });
+          }
+          const etagKey = `${repo}\0${since}`;
+          const cached = githubEtagCache.get(etagKey);
+          const base = githubCommand(repo, since);
+          const command: WatchCommand = {
+            command: base.command,
+            args: [
+              ...base.args,
+              "--include",
+              ...(cached === undefined ? [] : ["-H", `If-None-Match: ${cached.etag}`]),
+            ],
+          };
+          const stdout = yield* runner.run(command).pipe(
+            Effect.catchIf(
+              (error) => cached !== undefined && /\bHTTP 304\b/u.test(error.message),
+              () => Effect.succeed(`HTTP/2.0 304 Not Modified\r\n\r\n`),
+            ),
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                backoff.recordFailure(backoffKey, ctx.nowMs, error.message);
+              }),
+            ),
+          );
+          const parsed = parseIncludedHttpStdout(stdout);
+          let body: string;
+          if (parsed.included && parsed.status === 304) {
+            if (cached === undefined) {
+              const err = new WatchRunError({ message: "gh failed: HTTP 304 without cached body" });
+              backoff.recordFailure(backoffKey, ctx.nowMs, err.message);
+              return yield* err;
+            }
+            if (parsed.etag !== null) {
+              githubEtagCache.set(etagKey, { etag: parsed.etag, body: cached.body });
+            }
+            body = cached.body;
+          } else if (parsed.included && (parsed.status < 200 || parsed.status >= 300)) {
+            const err = new WatchRunError({ message: `gh failed: HTTP ${parsed.status}` });
+            backoff.recordFailure(backoffKey, ctx.nowMs, err.message);
+            return yield* err;
+          } else {
+            body = parsed.body;
+            if (parsed.included) {
+              if (parsed.etag !== null) {
+                githubEtagCache.set(etagKey, { etag: parsed.etag, body });
+              } else {
+                githubEtagCache.delete(etagKey);
+              }
+            }
+          }
+          backoff.clear(backoffKey);
+          const decodedItems = decodeGithubItems(body);
+          const complete =
+            Option.isSome(decodedItems) && decodedItems.value.length < GITHUB_WATCH_PAGE_SIZE;
+          if (complete) {
+            const sinceMs = Date.parse(since);
+            const existing = ctx.completeGithubByRepo.get(repo);
+            if (existing === undefined || sinceMs < existing.sinceMs) {
+              ctx.completeGithubByRepo.set(repo, { sinceMs, body });
+            }
+          }
+          return { body, complete };
+        }),
+      )
+      .pipe(Effect.provideService(Scope.Scope, ctx.scope));
+  };
+
+  const selectHttpSweepResponse = (
+    entry: HttpSweepEntry,
+    callerValidator: { readonly etag: string | null; readonly lastModified: string | null },
+  ): SafeHttpResponse => {
+    if (
+      entry.raw.status === 304 &&
+      callerValidator.etag === entry.sentEtag &&
+      callerValidator.lastModified === entry.sentLastModified
+    ) {
+      return entry.raw;
+    }
+    return entry.resolved;
+  };
+
+  const fetchHttpWithDedupe = Effect.fn("WatcherService.fetchHttpWithDedupe")(function* (
+    url: string,
+    callerValidator: { readonly etag: string | null; readonly lastModified: string | null },
+    ctx: WatcherSweepContext,
+  ) {
+    const fullInSweep = ctx.fullHttpByUrl.get(url);
+    if (fullInSweep !== undefined) {
+      return selectHttpSweepResponse(fullInSweep, callerValidator);
+    }
+    const backoffKey = `http:${url}`;
+    const cached = httpEtagCache.get(url);
+    const forceUnconditional = cached === undefined && ctx.unconditionalHttpUrls.has(url);
+    const sweepKey =
+      cached !== undefined || forceUnconditional
+        ? `http:${url}`
+        : `http:${url}\0${callerValidator.etag ?? ""}\0${callerValidator.lastModified ?? ""}`;
+    const entry = yield* ctx.sweep
+      .run(
+        sweepKey,
+        Effect.gen(function* () {
+          const active = backoff.active(backoffKey, ctx.nowMs);
+          if (active !== undefined) {
+            return yield* new WatchRunError({ message: active.lastError });
+          }
+          const latestCached = httpEtagCache.get(url);
+          const sentEtag = forceUnconditional ? null : (latestCached?.etag ?? callerValidator.etag);
+          const sentLastModified = forceUnconditional
+            ? null
+            : (latestCached?.lastModified ?? callerValidator.lastModified);
+          const raw = yield* runHttpGet(url, {
+            etag: sentEtag,
+            lastModified: sentLastModified,
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                backoff.recordFailure(backoffKey, ctx.nowMs, error.message);
+              }),
+            ),
+          );
+          backoff.clear(backoffKey);
+          if (raw.status === 304 && latestCached !== undefined) {
+            httpEtagCache.set(url, {
+              etag: raw.etag ?? latestCached.etag,
+              lastModified: raw.lastModified ?? latestCached.lastModified,
+              response: latestCached.response,
+            });
+            const resolvedEntry: HttpSweepEntry = {
+              raw,
+              resolved: latestCached.response,
+              sentEtag,
+              sentLastModified,
+            };
+            ctx.fullHttpByUrl.set(url, resolvedEntry);
+            return resolvedEntry;
+          }
+          const resolvedEntry: HttpSweepEntry = {
+            raw,
+            resolved: raw,
+            sentEtag,
+            sentLastModified,
+          };
+          if (raw.status !== 304) {
+            ctx.fullHttpByUrl.set(url, resolvedEntry);
+          }
+          return resolvedEntry;
+        }),
+      )
+      .pipe(Effect.provideService(Scope.Scope, ctx.scope));
+    return selectHttpSweepResponse(entry, callerValidator);
+  });
+
   /**
    * Reads the source from its cursor. `start` is where reading began; `cursor` is past every
    * event read. A GitHub repository or file path that fails keeps its place and is named in `errors`.
@@ -518,6 +749,7 @@ const make = Effect.gen(function* () {
   const read = Effect.fn("WatcherService.read")(function* (
     source: WatchSource,
     cursor: WatchCursor | null,
+    ctx: WatcherSweepContext,
   ) {
     // Isolate per-path validation/probe failures for `files` polls so one newly refused path
     // cannot abort healthy paths in the same watcher.
@@ -547,10 +779,11 @@ const make = Effect.gen(function* () {
       if (cursor?.type !== "http" || cursor.url !== source.url) {
         return { events: [], start, cursor: start, errors: [] };
       }
-      const res = yield* runHttpGet(source.url, {
-        etag: start.etag,
-        lastModified: start.lastModified,
-      });
+      const res = yield* fetchHttpWithDedupe(
+        source.url,
+        { etag: start.etag, lastModified: start.lastModified },
+        ctx,
+      );
       const answer = readHttpChange(start, source.url, res, yield* nowIso);
       return { ...answer, start, errors: [] };
     }
@@ -564,8 +797,23 @@ const make = Effect.gen(function* () {
     const events: Array<WatchRead["events"][number]> = [];
     const errors: Array<string> = [];
     for (const repo of source.repos) {
-      const answer = yield* runner.run(githubCommand(repo, current.repos[repo]!.since)).pipe(
-        Effect.map((stdout) => readGithub(current, repo, stdout)),
+      const since = current.repos[repo]!.since;
+      const sinceMs = Date.parse(since);
+      const answer = yield* Effect.gen(function* () {
+        const covered = ctx.completeGithubByRepo.get(repo);
+        if (covered !== undefined && covered.sinceMs <= sinceMs) {
+          return readGithub(current, repo, covered.body);
+        }
+        const minSince = ctx.minSinceByRepo.get(repo);
+        if (minSince !== undefined && Date.parse(minSince) < sinceMs) {
+          const shared = yield* fetchGithubPage(repo, minSince, ctx);
+          if (shared.complete) {
+            return readGithub(current, repo, shared.body);
+          }
+        }
+        const page = yield* fetchGithubPage(repo, since, ctx);
+        return readGithub(current, repo, page.body);
+      }).pipe(
         Effect.catchCause((cause) => {
           const error = Cause.squash(cause);
           errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`);
@@ -714,6 +962,7 @@ const make = Effect.gen(function* () {
     watcher: WatcherRecord,
     task: ScheduledTask,
     now: string,
+    ctx: WatcherSweepContext,
   ) {
     const today = utcDay(now);
     const runsToday = watcher.capDay === today ? watcher.capCount : 0;
@@ -732,7 +981,7 @@ const make = Effect.gen(function* () {
     }
     const record = recordFor(watcher.taskId, now);
 
-    const answer = yield* read(watcher.source, watcher.cursor).pipe(
+    const answer = yield* read(watcher.source, watcher.cursor, ctx).pipe(
       Effect.catchCause((cause) => {
         const error = Cause.squash(cause);
         return record({
@@ -878,6 +1127,7 @@ const make = Effect.gen(function* () {
       const watchers = yield* listWatchers(sql);
       if (watchers.length === 0) return;
       const { tasks } = yield* scheduledTasks.list();
+      const due: Array<{ readonly watcher: WatcherRecord; readonly task: ScheduledTask }> = [];
       for (const rawWatcher of watchers) {
         const retained = retainedSnapshots.get(rawWatcher.taskId);
         const watcher = retained === undefined ? rawWatcher : { ...rawWatcher, pending: retained };
@@ -918,12 +1168,65 @@ const make = Effect.gen(function* () {
           const last = yield* lastStartedAt(sql, watcher.taskId);
           if (last !== null && nowMs - Date.parse(last) < everyMs) continue;
         }
-        yield* pollOne(watcher, task, now).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Nuko watcher could not poll", { taskId: watcher.taskId, cause }),
-          ),
-        );
+        due.push({ watcher, task });
       }
+      if (due.length === 0) return;
+
+      const today = utcDay(now);
+      const minSinceByRepo = new Map<string, string>();
+      const httpValidatorsByUrl = new Map<string, Set<string>>();
+      for (const { watcher } of due) {
+        const runsToday = watcher.capDay === today ? watcher.capCount : 0;
+        if (runsToday >= watcher.dailyCap) continue;
+        if (watcher.pending?.dispatched === false && watcher.pending.events !== undefined) continue;
+        if (
+          watcher.source.type === "http" &&
+          watcher.cursor?.type === "http" &&
+          watcher.cursor.url === watcher.source.url
+        ) {
+          const validators = httpValidatorsByUrl.get(watcher.source.url) ?? new Set<string>();
+          validators.add(`${watcher.cursor.etag ?? ""}\0${watcher.cursor.lastModified ?? ""}`);
+          httpValidatorsByUrl.set(watcher.source.url, validators);
+          continue;
+        }
+        if (watcher.source.type !== "github" || watcher.cursor?.type !== "github") continue;
+        for (const repo of watcher.source.repos) {
+          const since = watcher.cursor.repos[repo]?.since;
+          if (since === undefined) continue;
+          const prev = minSinceByRepo.get(repo);
+          if (prev === undefined || Date.parse(since) < Date.parse(prev)) {
+            minSinceByRepo.set(repo, since);
+          }
+        }
+      }
+      const unconditionalHttpUrls = new Set<string>();
+      for (const [url, validators] of httpValidatorsByUrl) {
+        if (validators.size > 1 && httpEtagCache.get(url) === undefined) {
+          unconditionalHttpUrls.add(url);
+        }
+      }
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const ctx: WatcherSweepContext = {
+            sweep: createSweepDedupe(),
+            scope: yield* Effect.scope,
+            nowMs,
+            minSinceByRepo,
+            unconditionalHttpUrls,
+            fullHttpByUrl: new Map(),
+            completeGithubByRepo: new Map(),
+          };
+          for (const { watcher, task } of due) {
+            if (yield* restartPaused) break;
+            yield* pollOne(watcher, task, now, ctx).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Nuko watcher could not poll", { taskId: watcher.taskId, cause }),
+              ),
+            );
+          }
+        }),
+      );
     },
     (effect) =>
       lock
