@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests standalone maintenance tooling that runs with Node built-ins only.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,13 +11,18 @@ import {
   baseSetupScript,
   checkoutSetupScript,
   Boxes,
+  credentialCheck,
   extractVitePlusPin,
   forkBoxes,
   formatBasePins,
   formatCheckoutPins,
   hasUnhandledError,
+  makeCredentialCheck,
+  makeSnapshotCleanupScript,
   mergeReports,
   planShards,
+  prepareSeedForSnapshot,
+  snapshotCleanupScript,
   snapshotKey,
   timedOutFiles,
   withRetry,
@@ -579,5 +585,109 @@ if (args[0] === "fork") {
       expect(logged(dir, "snapshots.log")).toEqual([]);
       expect(logged(dir, "creates.log")).toEqual([]);
     });
+  });
+
+  it("deletes .config/instabox before credentialCheck while keeping credentialCheck strict", () => {
+    expect(credentialCheck).toContain(".config/instabox");
+    expect(credentialCheck).toContain("ibk_");
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-cred-"));
+    const home = NodePath.join(dir, "home");
+    const repo = NodePath.join(home, "nuko");
+    const tmp = NodePath.join(dir, "tmp");
+    const instaboxDir = NodePath.join(home, ".config", "instabox");
+    const credFile = NodePath.join(instaboxDir, "credentials.json");
+    try {
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(tmp, { recursive: true });
+      NodeFS.mkdirSync(instaboxDir, { recursive: true });
+      const isolatedGitEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      const gitInit = NodeChildProcess.spawnSync("git", ["init", "-q", repo], {
+        encoding: "utf8",
+        env: isolatedGitEnv,
+      });
+      expect(gitInit.status).toBe(0);
+      NodeFS.writeFileSync(credFile, '{"apiKey":"ibk_1234567890abcdef"}\n', { mode: 0o400 });
+      NodeFS.chmodSync(instaboxDir, 0o500);
+
+      const checkScript = makeCredentialCheck(home, repo, tmp);
+      const cleanupScript = makeSnapshotCleanupScript(home);
+      const runBash = (script: string) =>
+        NodeChildProcess.spawnSync("bash", ["-s"], {
+          input: script,
+          encoding: "utf8",
+          env: isolatedGitEnv,
+        });
+
+      const before = runBash(checkScript);
+      expect(before.status).toBe(1);
+      expect(before.stdout).toContain("credentials on disk:");
+      expect(before.stdout).toContain(".config/instabox");
+
+      const cleaned = runBash(cleanupScript);
+      expect(cleaned.status).toBe(0);
+      expect(NodeFS.existsSync(instaboxDir)).toBe(false);
+
+      const after = runBash(checkScript);
+      expect(after.status).toBe(0);
+
+      NodeFS.writeFileSync(NodePath.join(home, ".netrc"), "machine example.com\n");
+      NodeFS.writeFileSync(NodePath.join(home, "leaked.txt"), "ibk_abcdef1234567890\n");
+      expect(runBash(cleanupScript).status).toBe(0);
+      const stillStrict = runBash(checkScript);
+      expect(stillStrict.status).toBe(1);
+      expect(stillStrict.stdout).toContain(".netrc");
+      expect(stillStrict.stdout).toContain("leaked.txt");
+    } finally {
+      if (NodeFS.existsSync(instaboxDir)) NodeFS.chmodSync(instaboxDir, 0o700);
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prepareSeedForSnapshot runs cleanup before credentialCheck and aborts when cleanup fails", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-seed-prep-"));
+    const fake = NodePath.join(dir, "instabox");
+    NodeFS.writeFileSync(
+      fake,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = ${JSON.stringify(dir)};
+const script = fs.readFileSync(0, "utf8");
+const count = fs.readdirSync(dir).filter((f) => f.startsWith("script-")).length + 1;
+fs.writeFileSync(path.join(dir, "script-" + count + ".sh"), script);
+if (count === 1 && fs.existsSync(path.join(dir, "fail-cleanup"))) {
+  process.stderr.write("rm: permission denied\\n");
+  process.exit(1);
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${dir}${NodePath.delimiter}${prevPath ?? ""}`;
+    try {
+      const ok = await prepareSeedForSnapshot({ id: "seed-1", name: "seed-1" }, 10_000);
+      expect(ok.code).toBe(0);
+      expect(NodeFS.readFileSync(NodePath.join(dir, "script-1.sh"), "utf8")).toBe(
+        snapshotCleanupScript,
+      );
+      expect(NodeFS.readFileSync(NodePath.join(dir, "script-2.sh"), "utf8")).toBe(credentialCheck);
+
+      for (const name of NodeFS.readdirSync(dir).filter((f) => f.startsWith("script-")))
+        NodeFS.rmSync(NodePath.join(dir, name));
+      NodeFS.writeFileSync(NodePath.join(dir, "fail-cleanup"), "");
+      const failed = await prepareSeedForSnapshot({ id: "seed-1", name: "seed-1" }, 10_000);
+      expect(failed.code).toBe(1);
+      expect(NodeFS.readdirSync(dir).filter((f) => f.startsWith("script-"))).toEqual([
+        "script-1.sh",
+      ]);
+    } finally {
+      process.env.PATH = prevPath;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

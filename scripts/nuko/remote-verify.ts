@@ -17,10 +17,8 @@ import { isRegressionTest } from "./regression-check.ts";
 import {
   assertNodeVersion,
   boxRepo,
-  boxScript,
   Boxes,
   cleanupLater,
-  credentialCheck,
   describeResults,
   findSnapshot,
   forkBoxes,
@@ -32,6 +30,7 @@ import {
   passedEnv,
   planShards,
   prepareBox,
+  prepareSeedForSnapshot,
   readDurations,
   repoPath,
   runShard,
@@ -539,7 +538,7 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     const refresh = (async () => {
       if (snapshots.exact) return;
       const seed = await seedReady;
-      const check = await boxScript(seed, credentialCheck, 300_000);
+      const check = await prepareSeedForSnapshot(seed, 300_000);
       if (check.code !== 0) return log(`not saving a snapshot: ${lastLine(check)}`);
       const saved = await instabox(
         ["snapshot", "save", seed.id, "--name", key.name, "--json"],
