@@ -897,6 +897,21 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_scope_project_idx
     ON nuko_rsi_knowledge (scope, project_id, status)
   `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_private_idx
+    ON nuko_rsi_knowledge (bot_thread_id, scope, status, expires_at)
+    WHERE scope = 'private' AND status = 'active'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_shared_idx
+    ON nuko_rsi_knowledge (scope, status, expires_at)
+    WHERE scope = 'shared' AND status = 'active'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_project_idx
+    ON nuko_rsi_knowledge (scope, project_id, status, expires_at)
+    WHERE scope = 'project' AND status = 'active'
+  `;
   yield* ensureTableColumn(
     sql,
     "nuko_rsi_knowledge",

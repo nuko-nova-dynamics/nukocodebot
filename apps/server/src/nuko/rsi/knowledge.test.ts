@@ -1383,4 +1383,95 @@ describe("RSI Continuous Knowledge Engine", () => {
         }),
       ),
   );
+
+  it.effect(
+    "retries hydration when Undo withdraws matching evidence or a winner expires between scoring and hydration",
+    () =>
+      runWithSql((sql) =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-06-01T12:00:00.000Z"));
+
+          const undoTarget = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "billing schedule",
+            claim: "Invoices reconcile weekly.",
+            evidence: ["keep-other", "unique_undo_marker"],
+            sourceType: "owner",
+            confidence: 0.9,
+          });
+          let withdrewOnce = false;
+          const undoDuringHydrationSql = new Proxy(
+            sql as unknown as Record<string | symbol, unknown>,
+            {
+              apply(_target, thisArg, argArray) {
+                const eff = (
+                  sql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+                ).apply(thisArg === undoDuringHydrationSql ? sql : thisArg, argArray);
+                if (!withdrewOnce) {
+                  withdrewOnce = true;
+                  return withdrawKnowledgeEvidence(sql, {
+                    evidenceRef: "unique_undo_marker",
+                    knowledgeId: undoTarget.entry.id,
+                    reason: "undone mid-search",
+                  }).pipe(Effect.andThen(eff));
+                }
+                return eff;
+              },
+              get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === "function" ? value.bind(sql) : value;
+              },
+            },
+          ) as unknown as SqlClient.SqlClient;
+
+          const afterUndo = yield* searchKnowledgeScored(undoDuringHydrationSql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "unique_undo_marker",
+            activeOnly: true,
+          });
+          expect(afterUndo).toEqual([]);
+
+          const expiringTarget = yield* recordKnowledge(sql, {
+            botThreadId: botA,
+            scope: "private",
+            topic: "flash freeze",
+            claim: "Flash freeze active for one second.",
+            evidence: ["ops"],
+            sourceType: "owner",
+            confidence: 0.9,
+            expiresAt: "2026-06-01T12:00:01.000Z",
+          });
+          let expiredOnce = false;
+          const expireDuringHydrationSql = new Proxy(
+            sql as unknown as Record<string | symbol, unknown>,
+            {
+              apply(_target, thisArg, argArray) {
+                const eff = (
+                  sql as unknown as (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown>
+                ).apply(thisArg === expireDuringHydrationSql ? sql : thisArg, argArray);
+                if (!expiredOnce) {
+                  expiredOnce = true;
+                  return TestClock.adjust(Duration.seconds(2)).pipe(Effect.andThen(eff));
+                }
+                return eff;
+              },
+              get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                return typeof value === "function" ? value.bind(sql) : value;
+              },
+            },
+          ) as unknown as SqlClient.SqlClient;
+
+          const afterExpiry = yield* searchKnowledgeScored(expireDuringHydrationSql, {
+            botThreadId: botA,
+            allowedProjectIds: [],
+            query: "flash freeze",
+            activeOnly: true,
+          });
+          expect(afterExpiry.map((hit) => hit.entry.id)).not.toContain(expiringTarget.entry.id);
+        }),
+      ),
+  );
 });
