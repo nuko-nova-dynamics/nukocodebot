@@ -53,6 +53,15 @@ const busyBot = (name: string, ...steps: ReadonlyArray<Nested>) => busy(false, n
 const later = Story.advance("1 minute");
 const starts = (text: RegExp) => Story.turnStarts(bot, text);
 const finishes = answers(bot, "Checked.");
+const handsOverUnread = (text: RegExp) => [
+  Story.call(Provider.steerTurn, { threadId: bot, text }),
+  Story.succeed(Provider.steerTurn),
+];
+const joinEachByItself = (...texts: ReadonlyArray<RegExp>) =>
+  texts.map((text) => [
+    handsOverUnread(text),
+    Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+  ]);
 const from = (sender: ThreadId, text: string, nukoBotTurn?: NukoBotTurn) => [
   Story.when(
     Thread.queue(bot, text, {
@@ -211,7 +220,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
     busyBot(
       "command-between",
       from(worker, "ALPHA"),
-      Story.when(Thread.queue(bot, "/compact")),
+      from(worker, "/compact"),
       from(worker, "BRAVO"),
       finishes,
       starts(without("BRAVO", "ALPHA")),
@@ -226,10 +235,12 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       from(second, "Off the record: BRAVO"),
       from(worker, "CHARLIE"),
       finishes,
-      starts(without("BRAVO", "ALPHA.*CHARLIE")),
+      starts(without("BRAVO|CHARLIE", "ALPHA")),
       answers(bot, "Read."),
       starts(without("ALPHA|CHARLIE", "BRAVO")),
-      assertTurnsStarted(3),
+      answers(bot, "Read."),
+      starts(without("ALPHA|BRAVO", "CHARLIE")),
+      assertTurnsStarted(4),
     ),
   );
 
@@ -253,7 +264,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       from(second, "BRAVO"),
       from(worker, "CHARLIE"),
       finishes,
-      starts(without("BRAVO", "ALPHA.*CHARLIE")),
+      starts(without("BRAVO|CHARLIE", "ALPHA")),
       assertOrderBehindTheTurn("job-one"),
       answers(bot, "Read."),
       starts(without("ALPHA|CHARLIE", "BRAVO")),
@@ -278,7 +289,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       from(worker, "BRAVO"),
       from(other, "CHARLIE", forTheOwner("run-a")),
       finishes,
-      starts(without("BRAVO", "ALPHA.*CHARLIE")),
+      starts(without("BRAVO|CHARLIE", "ALPHA")),
       assertSender(other),
       answers(bot, "Read."),
       starts(without("ALPHA|CHARLIE", "BRAVO")),
@@ -293,11 +304,11 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       finishes,
       Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
       Story.fail(Provider.startTurn, Provider.startError("The agent did not start")),
-      later,
+      Story.advance("5 seconds"),
       assertTurns({
-        "The change is open": "failed",
-        "Its browser check failed, I run it again": "queued:held",
-        "The change is green": "queued:held",
+        "The change is open": "queued",
+        "Its browser check failed, I run it again": "queued",
+        "The change is green": "queued",
       }),
       Story.projection(bot, ({ messages }) => {
         const [first, , third] = messages.filter(({ text }) =>
@@ -308,10 +319,14 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
           120_000,
         );
       }),
-      Story.when(Thread.resumeQueue(bot)),
-      starts(
-        /^(?!.*(?:is open.*is open|check failed.*check failed|is green.*is green)).*is open.*2 messages from one thread.*check failed.*is green/su,
-      ),
+      later,
+      starts(without("check failed|is green", "is open")),
+      joinEachByItself(/check failed/, /is green/),
+      assertTurns({
+        "The change is open": "running",
+        "Its browser check failed, I run it again": "running",
+        "The change is green": "running",
+      }),
     ),
   );
 
@@ -372,7 +387,7 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
     ),
   );
 
-  it.effect("1a8901abe arrives together again when a restart cut the start", () =>
+  it.effect("1a8901abe arrives in one turn, each by itself, when a restart cut the start", () =>
     busyBot(
       "restart-before",
       threeUpdates,
@@ -380,7 +395,8 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
       Story.reconcile("startup", { abortInFlightCalls: true }),
       Story.advance("5 seconds"),
-      starts(allThree),
+      starts(without("check failed|is green", "is open")),
+      joinEachByItself(/check failed/, /is green/),
       answers(bot, "Good, merge it."),
       later,
       assertHears(worker, "Good, merge it.", 1),
@@ -415,9 +431,9 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.when(Thread.restart(bot, "Do the header first")),
       later,
       starts(without("check failed|is green", "Do the header first")),
+      joinEachByItself(/is open/, /check failed/, /is green/),
       answers(bot, "Header done."),
-      starts(/check failed.*is green/su),
-      assertTurns({ "Do the header first": "completed", "The change is green": "running" }),
+      assertTurns({ "Do the header first": "completed", "The change is green": "completed" }),
     ),
   );
 
@@ -504,9 +520,10 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
         answers(bot, "Header done."),
         Story.advance("1 hour"),
         assertTurns({
-          "The change is open": "completed",
-          "Its browser check failed, I run it again": "completed",
-          "The change is green": "completed",
+          "The change is open": "interrupted",
+          "Its browser check failed, I run it again": "interrupted",
+          "The change is green": "interrupted",
+          "Do the header first": "completed",
         }),
       ),
   );
@@ -519,9 +536,10 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       finishes,
       Story.call(Provider.startTurn, { threadId: bot, text: allThree }),
       Story.fail(Provider.startTurn, Provider.startError("The agent did not start")),
-      later,
+      Story.advance("5 seconds"),
       Story.when(Thread.send(bot, "Look at the header")),
-      starts(without("check failed|is green", "Look at the header")),
+      starts(without("is open|check failed|is green", "Look at the header")),
+      [/is open/, /check failed/, /is green/].map(handsOverUnread),
       Story.when(
         Thread.restart(bot, "Do the header first", {
           modelSelection: {
@@ -534,14 +552,13 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
       Story.call(Provider.unloadThread, { threadId: bot }),
       Story.succeed(Provider.unloadThread),
       starts(without("check failed|is green", "Look at the header.*Do the header first")),
+      joinEachByItself(/is open/, /check failed/, /is green/),
       answers(bot, "Header done."),
       later,
-      Story.when(Thread.resumeQueue(bot)),
-      starts(/^(?!.*(?:check failed.*check failed|is green.*is green)).*check failed.*is green/su),
       assertTurns({
         "Do the header first": "completed",
-        "Its browser check failed, I run it again": "running",
-        "The change is green": "running",
+        "Its browser check failed, I run it again": "completed",
+        "The change is green": "completed",
       }),
     ),
   );

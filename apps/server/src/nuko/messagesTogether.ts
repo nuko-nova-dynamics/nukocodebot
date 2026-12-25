@@ -148,6 +148,43 @@ export const nukoMessagesAlong = Effect.fn("Nuko.messagesAlong")(function* (
   return along;
 });
 
+export const nukoTurnGroups = Effect.fn("Nuko.turnGroups")(function* (
+  sql: SqlClient,
+  threadId: ThreadId,
+  line: ReadonlyArray<NukoAlong>,
+  modelOf: (run: Run) => ModelSelection,
+) {
+  const numbers = new Map<string, number>();
+  const groups: Array<{
+    readonly authority: string;
+    readonly model: ModelSelection;
+    characters: number;
+    attachments: number;
+  }> = [];
+  for (const { run, message } of line) {
+    if (nothingPasses(message) || !mayShareATurn(threadId, run, message)) continue;
+    const authority = yield* authorityOf(sql, threadId, message);
+    const model = modelOf(run);
+    const characters = message.text.length + ROOM_FOR_NOTES_PER_MESSAGE;
+    const attachments = message.attachments.length;
+    let at = groups.findLastIndex(
+      (group) => group.authority === authority && modelSelectionsEqual(group.model, model),
+    );
+    const last = groups[at];
+    if (
+      last === undefined ||
+      last.characters + characters > PROVIDER_SEND_TURN_MAX_INPUT_CHARS ||
+      last.attachments + attachments > PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+    )
+      at = groups.push({ authority, model, characters: 0, attachments: 0 }) - 1;
+    const group = groups[at]!;
+    group.characters += characters;
+    group.attachments += attachments;
+    numbers.set(message.id, at + 1);
+  }
+  return numbers;
+});
+
 const cameFromSeveral = (
   messages: ReadonlyArray<Pick<Message, "senderThreadId" | "linkedSender">>,
 ) => new Set(messages.map(senderOf)).size > 1;

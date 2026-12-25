@@ -90,7 +90,7 @@ export const done = [Story.emit(Provider.assistantMessage(bot, "Done.")), ends];
 export const fails = Story.emit(
   Provider.turnFailed(bot, { message: "Timed out", class: "transport_error" }),
 );
-const receipt = (text: RegExp, status: "pending" | "completed") =>
+export const receipt = (text: RegExp, status: "pending" | "completed" | "cancelled") =>
   Story.emit({
     _tag: "ProviderEventBuilder",
     label: `${String(text)} ${status}`,

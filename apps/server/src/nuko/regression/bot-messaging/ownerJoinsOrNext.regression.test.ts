@@ -459,7 +459,7 @@ describe("what the owner sends to a busy Bot", () => {
   );
 
   // Regression for #404
-  it.effect("#404 runs next, and what the owner types later stays behind it", () =>
+  it.effect("#404 runs next, and what the owner types later comes after it", () =>
     Story.make({ name: "card-not-confirmed", openEnded: true })(
       ...flat([
         createsBots(bot, other),
@@ -471,11 +471,11 @@ describe("what the owner sends to a busy Bot", () => {
         ownerSends("And the poster?"),
         answers(bot, "One done."),
         starts(answered),
-        answers(bot, "Merged."),
-        starts(/And the poster/),
-        answers(bot, "Poster done."),
+        Story.call(Provider.steerTurn, { threadId: bot, text: /And the poster/ }),
+        Story.succeed(Provider.steerTurn),
+        answers(bot, "Merged, and the poster is done."),
         starts(/TWO/),
-        assertDone("completed", "completed", "completed", "running"),
+        assertDone("completed", "completed", "running"),
       ]),
     ),
   );

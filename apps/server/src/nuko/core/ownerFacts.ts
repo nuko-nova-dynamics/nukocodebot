@@ -30,79 +30,11 @@ import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { isServerNoticeMessage } from "../botTurnNote.ts";
 import { nukoRunsAsCommand } from "../messageSkills.ts";
 import { nukoFollowsModel } from "../modelPick.ts";
-import { nukoApprovalCountsIn, nukoHoldsCardAnswer } from "../ownerJoins.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
+import { nukoCameWithTheStart } from "../readWithTheStart.ts";
 import { nukoSendNowRefusal } from "../sendChoice.ts";
-
-export interface OwnerMsg {
-  readonly id: number;
-  readonly seq: number;
-  readonly sender: number;
-  readonly from: "Owner" | "Card" | "Other";
-  readonly want: "Now" | "Own" | "Next" | "Stop";
-  readonly place: "Waiting" | "Opens" | "Joins";
-  readonly held: "No" | "Owner" | "Other";
-  readonly fits: boolean;
-  readonly stuck: "No" | "Limit" | "Blocked";
-  readonly clash: "No" | "OwnersTurn" | "OtherWork";
-  readonly tries: number;
-}
-
-export interface OwnerState {
-  readonly bot: boolean;
-  readonly resumes: boolean;
-  readonly closed: boolean;
-  readonly turn: "Idle" | "Opening" | "Running" | "Closing" | "Stopping" | "Resuming";
-  readonly run: number;
-  readonly stop: "No" | "Owner" | "Other" | "Replace";
-  readonly takes: "Freely" | "CutsTools" | "Nothing";
-  readonly confirms: boolean;
-  readonly asks: boolean;
-  readonly mine: boolean;
-  readonly approval: boolean;
-  readonly owed: "No" | "Yes" | "Stopped";
-  readonly msgs: ReadonlyArray<OwnerMsg>;
-}
-
-export type OwnerEvent =
-  | { readonly kind: "Arrives"; readonly msg: OwnerMsg }
-  | { readonly kind: "Runs"; readonly run: number }
-  | { readonly kind: "Read" | "Declined"; readonly id: number; readonly run: number }
-  | {
-      readonly kind: "Ended";
-      readonly run: number;
-      readonly how: "Completed" | "Failed" | "Limit" | "Stopped";
-      readonly more?: boolean;
-    }
-  | { readonly kind: "StopPressed"; readonly run: number; readonly by: "Owner" | "Other" }
-  | { readonly kind: "SendNow"; readonly id: number; readonly by: "Owner" | "Other" }
-  | { readonly kind: "Release"; readonly by: "Owner" | "Other" }
-  | { readonly kind: "Answered"; readonly fresh: boolean }
-  | { readonly kind: "Restarted" | "Resumed" | "ResumeFailed" | "Look" };
-
-export interface OwnerAction {
-  readonly kind:
-    | "Start"
-    | "Join"
-    | "Wait"
-    | "Hold"
-    | "Free"
-    | "StopTurn"
-    | "Resume"
-    | "DropResume"
-    | "LookLater"
-    | "GiveUp"
-    | "OwnerStillWaits"
-    | "Refuse";
-  readonly id: number;
-  readonly why: string;
-}
-
-export interface OwnerStep {
-  readonly state: OwnerState;
-  readonly waits: boolean;
-  readonly actions: ReadonlyArray<OwnerAction>;
-}
+import type { OwnerEvent, OwnerMsg, OwnerState } from "./owner.ts";
 
 export type OwnerRows = Pick<
   OrchestrationV2ThreadProjection,
@@ -127,6 +59,7 @@ export interface OwnerKnown {
   readonly oneLine?: boolean;
   readonly leftOut?: ReadonlySet<string>;
   readonly waitingKeepsItsModel?: boolean;
+  readonly groups?: ReadonlyMap<string, number>;
 }
 
 export interface OwnerMoment {
@@ -145,8 +78,6 @@ interface OwnTurn {
   readonly modelSelection?: ModelSelection | undefined;
 }
 
-const STOPPED_FOR_A_MESSAGE = new Set(["Stopped to send a new message", "Stopped to apply /goal"]);
-
 export const ownerWant = (command: Dispatch, mayJoin = false): OwnerMsg["want"] => {
   const goal = parseGoalCommand(command);
   if (
@@ -155,6 +86,7 @@ export const ownerWant = (command: Dispatch, mayJoin = false): OwnerMsg["want"] 
     (goal !== null && command.deliveryIntent !== undefined && goalCommandStopsActiveRun(goal, null))
   )
     return "Stop";
+  if (command.nukoOwnTurnFrom !== undefined) return "Next";
   if (mayJoin || nukoIsQuestionAnswerMessage(command.messageId)) return "Now";
   if (command.explicitQueue !== true && isOwnNews({ ...command, id: command.messageId }))
     return "Now";
@@ -208,7 +140,8 @@ const storedWant = (
   run: OrchestrationV2Run | undefined,
   place: OwnerMsg["place"],
 ): OwnerMsg["want"] => {
-  if (nukoIsQuestionAnswerMessage(message.id)) return "Now";
+  if (nukoIsQuestionAnswerMessage(message.id))
+    return run?.nukoOwnTurnFrom !== undefined && place !== "Joins" ? "Next" : "Now";
   if (isNotice(message)) return isOwnNews(message) && run?.explicitQueue !== true ? "Now" : "Own";
   if (place === "Joins") return "Now";
   if (run?.explicitQueue === true && run.nukoWaitsFor === undefined) return "Own";
@@ -218,6 +151,57 @@ const storedWant = (
     ? "Now"
     : "Own";
 };
+
+const continuedRunId = (run: OrchestrationV2Run) =>
+  run.restartBackgroundWorkOnly === true
+    ? undefined
+    : (run.restartContinuationOfRunId ??
+      run.usageLimitContinuationOfRunId ??
+      run.manualContinuationOfRunId);
+
+const whoseTurnIs = (
+  { runs, messages }: Pick<OwnerRows, "runs" | "messages">,
+  last: OrchestrationV2Run,
+) => {
+  const turn = new Set([last.id]);
+  const onlyGoesOn = new Set<string>();
+  let first = last;
+  for (;;) {
+    const earlier = runs.find(({ id }) => id === continuedRunId(first));
+    if (earlier === undefined || turn.has(earlier.id)) break;
+    onlyGoesOn.add(first.userMessageId);
+    turn.add(earlier.id);
+    first = earlier;
+  }
+  const written = messages.filter(
+    ({ id, role, runId }) =>
+      role === "user" && runId !== null && turn.has(runId) && !onlyGoesOn.has(id),
+  );
+  const isOwners =
+    written.some((message) => message.id === first.userMessageId && nukoIsOwnerMessage(message)) &&
+    written.every((message) => nukoIsOwnerMessage(message) || isServerNoticeMessage(message));
+  return {
+    isOwners,
+    holdsAnswer:
+      isOwners &&
+      written.some(
+        (message) => nukoIsQuestionAnswerMessage(message.id) && nukoIsOwnerMessage(message),
+      ),
+  };
+};
+
+const writtenAt = ({
+  message,
+  run,
+  place,
+}: {
+  readonly message: Pick<Message, "createdAt">;
+  readonly run: Pick<OrchestrationV2Run, "nukoOwnTurnFrom"> | undefined;
+  readonly place: OwnerMsg["place"];
+}) =>
+  run?.nukoOwnTurnFrom === undefined || place === "Joins"
+    ? DateTime.toEpochMillis(message.createdAt)
+    : Date.parse(run.nukoOwnTurnFrom);
 
 const senderKey = (message: Message) =>
   message.linkedSender !== undefined
@@ -264,21 +248,22 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
               : "Opening";
   const opener = active === undefined ? undefined : messages.get(active.userMessageId);
   const capabilities = active === undefined ? undefined : providerTurnCapabilities(rows, active);
+  const ownerWroteSince =
+    interrupt !== undefined &&
+    rows.messages.some(
+      (message) =>
+        nukoIsOwnerMessage(message) &&
+        interrupt.startedAt !== null &&
+        DateTime.isGreaterThan(message.createdAt, interrupt.startedAt),
+    );
   const stop: OwnerState["stop"] =
     interrupt === undefined
       ? "No"
-      : STOPPED_FOR_A_MESSAGE.has(interrupt.message)
+      : ownerWroteSince || nukoIsOwnersNextMessage(interrupt)
         ? "Replace"
-        : interrupt.stoppedBy !== undefined
-          ? "Other"
-          : rows.messages.some(
-                (message) =>
-                  nukoIsOwnerMessage(message) &&
-                  interrupt.startedAt !== null &&
-                  DateTime.isGreaterThan(message.createdAt, interrupt.startedAt),
-              )
-            ? "Replace"
-            : "Owner";
+        : nukoIsOwnersOwnStop(interrupt)
+          ? "Owner"
+          : "Other";
 
   const messageIds: Array<string> = [];
   const senders = new Map<string, number>();
@@ -320,8 +305,8 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
       active.modelSelection,
     );
   };
-  const isOwnersTurn = active !== undefined && nukoApprovalCountsIn(rows, active.id);
-  const holdsAnswer = isOwnersTurn && nukoHoldsCardAnswer(rows, active.id);
+  const { isOwners: isOwnersTurn, holdsAnswer } =
+    active === undefined ? { isOwners: false, holdsAnswer: false } : whoseTurnIs(rows, active);
   const describe = (
     message: Message,
     own: OwnTurn,
@@ -355,9 +340,8 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
             : !modelSelectionsEqual(modelSelection, active.modelSelection) &&
               !known.appliesModelLater(modelSelection)))
       );
-    const refusal = nukoIsOwnerMessage(message) ? undefined : refusalOf(message, own);
-    const spoilsApproval =
-      holdsAnswer && !nukoIsOwnerMessage(message) && !isServerNoticeMessage(message);
+    const joinsAnyTurn = nukoIsOwnerMessage(message) || isServerNoticeMessage(message);
+    const refusal = joinsAnyTurn ? undefined : refusalOf(message, own);
     messageIds.push(message.id);
     return {
       id: messageIds.length,
@@ -366,11 +350,12 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
       fits,
       stuck: known.stuck(message.id),
       clash:
-        spoilsApproval || refusal === "owner"
+        (holdsAnswer && !joinsAnyTurn) || refusal === "owner"
           ? "OwnersTurn"
           : refusal === "other"
             ? "OtherWork"
             : "No",
+      group: rest.tries === 0 ? (known.groups?.get(message.id) ?? 0) : 0,
       ...rest,
     };
   };
@@ -393,11 +378,14 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
   const byItem = new Map(
     rows.messages.map((message) => [derive.userTurnItem({ messageId: message.id }), message]),
   );
+  const promptIsUntaken =
+    turn === "Opening" || latestTurn === undefined || latestTurn.status === "pending";
   const opensStill =
     active !== undefined &&
+    active.status !== "queued" &&
     opener !== undefined &&
     (opener.runId === null || opener.runId === active.id) &&
-    (turn === "Opening" || latestTurn === undefined || latestTurn.status === "pending") &&
+    promptIsUntaken &&
     active.restartContinuationOfRunId === undefined &&
     active.usageLimitContinuationOfRunId === undefined &&
     !serverSendsAgain(opener) &&
@@ -411,7 +399,8 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
   const isUnreadIn = (item: OrchestrationV2TurnItem) =>
     item.runId !== null &&
     item.runId === active?.id &&
-    (nukoIsUnread(item) ||
+    ((nukoIsUnread(item) &&
+      (!nukoCameWithTheStart(item) || promptIsUntaken || latestTurn?.promptDropped === true)) ||
       (item.type === "user_message" &&
         isCancelledJoin(item) &&
         byItem.get(item.id)?.runId === item.runId &&
@@ -427,7 +416,14 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
       const message = isUnreadIn(item) ? byItem.get(item.id) : undefined;
       return message === undefined || message.id === opener?.id
         ? []
-        : [{ message, run: active, place: "Joins" as const, item: item.ordinal }];
+        : [
+            {
+              message,
+              run: active,
+              place: nukoCameWithTheStart(item) ? ("Opens" as const) : ("Joins" as const),
+              item: item.ordinal,
+            },
+          ];
     }),
     ...line.flatMap((run) => {
       const message = messages.get(run.userMessageId);
@@ -438,18 +434,17 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
   ];
   const byTime = placed.toSorted(
     (left, right) =>
-      DateTime.toEpochMillis(left.message.createdAt) -
-        DateTime.toEpochMillis(right.message.createdAt) ||
+      writtenAt(left) - writtenAt(right) ||
       (left.run?.ordinal ?? 0) - (right.run?.ordinal ?? 0) ||
       left.item - right.item,
   );
   const msgs = placed.map((entry): OwnerMsg => {
-    const { message, run, place } = entry;
+    const { message, run, place, item } = entry;
     const described = describe(message, place === "Joins" ? {} : (run ?? {}), {
       place,
       want: storedWant(message, run, place),
       held: place === "Waiting" ? heldBy(run, nukoIsOwnerMessage(message)) : "No",
-      tries: place === "Joins" ? 0 : (run?.nukoTries ?? 0),
+      tries: place === "Joins" || item > 0 ? 0 : (run?.nukoTries ?? 0),
     });
     const waitsForItsModel =
       known.waitingKeepsItsModel === true &&
@@ -459,7 +454,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
     return {
       ...described,
       fits: described.fits && !waitsForItsModel,
-      seq: byTime.indexOf(entry) + 1,
+      seq: 2 * byTime.indexOf(entry) + 1,
     };
   });
 
@@ -500,7 +495,10 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
   return {
     state,
     messageIds: messageIds as ReadonlyArray<string>,
-    arrives: (message: Message, own: OwnTurn & Pick<OwnerMsg, "want">): OwnerEvent => ({
+    arrives: (
+      message: Message,
+      own: OwnTurn & Pick<OwnerMsg, "want"> & { readonly nukoOwnTurnFrom?: string | undefined },
+    ): OwnerEvent => ({
       kind: "Arrives",
       msg: {
         ...describe(message, own, {
@@ -509,7 +507,11 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
           held: "No",
           tries: 0,
         }),
-        seq: msgs.length + 1,
+        seq:
+          2 *
+          byTime.filter(
+            (stored) => writtenAt(stored) <= writtenAt({ message, run: own, place: "Waiting" }),
+          ).length,
       },
     }),
   };

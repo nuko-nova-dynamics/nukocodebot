@@ -141,7 +141,7 @@ export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
     ? ""
     : `\n\n${ownerWords().Name} has no final answer from you yet to:\n${listed(messages, 4_000)}\nAnswer in this turn, even if this chat says that no response was requested. If you already answered one with send_to_user, do not repeat it.`;
 
-const SIGNAL = "nuko-owner-unanswered";
+export const NUKO_UNANSWERED_SIGNAL = "nuko-owner-unanswered";
 
 const anotherAgentStopped = (
   threads: Pick<Threads, "getThreadRecords">,
@@ -213,7 +213,7 @@ export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
         payload: {
-          id: IdAllocator.derive.runSignalTurnItem({ runId, signal: SIGNAL }),
+          id: IdAllocator.derive.runSignalTurnItem({ runId, signal: NUKO_UNANSWERED_SIGNAL }),
           threadId,
           runId,
           nodeId: null,

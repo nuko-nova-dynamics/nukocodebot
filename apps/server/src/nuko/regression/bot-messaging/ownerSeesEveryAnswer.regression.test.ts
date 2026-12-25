@@ -489,10 +489,10 @@ it.effect.each([
     ],
   ],
 ] as const)(
-  "#55 shows and announces the answer when the owner's message restarts a private turn %s",
-  ([how, restarts]) =>
+  "#55 shows and announces the answer when the owner's message waits for a private turn to end, sent %s",
+  ([how, sends]) =>
     Story.make({
-      name: `owner-restarts-${how.replaceAll(" ", "-")}`,
+      name: `owner-waits-${how.replaceAll(" ", "-")}`,
       openEnded: true,
       providers: {
         codex: {
@@ -508,8 +508,8 @@ it.effect.each([
         messagesBot(studio, guide, "Did the invoice go through?", QUEUE),
         Story.turnStarts(guide, /invoice/),
         Story.emit(Provider.assistantMessage(guide, "The card was declined again.")),
-        restarts,
-        Story.turnInterrupts(guide),
+        sends,
+        Story.emit(Provider.turnCompleted(guide)),
         Story.turnStarts(guide, /Which day is the opening/),
         answers(guide, "The opening is on Friday."),
         assertOwnerSees(guide, "The opening is on Friday."),

@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type { SqlClient } from "effect/sql/SqlClient";
 
 import { isActiveRun } from "../../orchestration-v2/CommandPolicy.ts";
 import type { EffectOutboxV2Shape } from "../../orchestration-v2/EffectOutbox.ts";
@@ -34,16 +35,20 @@ import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionSt
 import type { ProviderAdapterRegistryV2 } from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import type { ProviderSessionManagerV2 } from "../../orchestration-v2/ProviderSessionManager.ts";
 import type { ServerSettingsService } from "../../serverSettings.ts";
+import { nukoContinues, nukoTurnRunIds } from "../botChat/sharedTurn.ts";
 import { nukoCopyBotTurn } from "../botTurnNote.ts";
+import { nukoTurnGroups } from "../messagesTogether.ts";
+import { NUKO_UNANSWERED_SIGNAL } from "../openOwnerMessages.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
 import { nukoContinueAfterRestart } from "../restartQueuedMessages.ts";
 import { nukoWithEarlierTurns } from "../sendChoice.ts";
+import { nukoCameWithTheStart } from "../readWithTheStart.ts";
 import { nukoLimitedUntil } from "../usageLimitSend.ts";
 import type { CoreError } from "./core.ts";
-import { type OwnerStep, stepOwner } from "./owner.ts";
+import { nukoCoreDecides } from "./decides.ts";
+import { type OwnerEvent, type OwnerMsg, type OwnerStep, stepOwner } from "./owner.ts";
 import {
-  type OwnerEvent,
-  type OwnerMsg,
   ownerFacts,
   heldBy,
   nukoIsUnread,
@@ -75,8 +80,11 @@ const WAITS_FOR: Partial<Record<OwnerStep["actions"][number]["why"], WaitsFor>> 
 };
 
 type Held = OwnerMsg["held"];
+type Known = Pick<OwnerKnown, "owed"> & { readonly openRunId: RunId | undefined };
 
-export interface NukoOwnerPlan {
+const NOBODY_WAITS: Known = { owed: "No", openRunId: undefined };
+
+interface NukoOwnerPlan {
   readonly place: "start" | "join" | "wait" | "known";
   readonly waitsFor: WaitsFor;
   readonly held: Held;
@@ -97,6 +105,7 @@ export interface NukoAdvance {
   readonly nukoRunsRunId?: RunId;
   readonly nukoNotContinuedRunId?: RunId;
   readonly nukoBackupDecides?: boolean;
+  readonly nukoNotTheOwner?: boolean;
 }
 
 const position = (run: OrchestrationV2Run) => run.queuePosition ?? run.ordinal;
@@ -175,7 +184,7 @@ const runUpdated = (run: OrchestrationV2Run, now: DateTime.Utc) =>
     payload: run,
   }) as const satisfies NewEvent;
 
-export const nukoGaveUpEvent = (run: OrchestrationV2Run, ordinal: number, now: DateTime.Utc) =>
+const nukoGaveUpEvent = (run: OrchestrationV2Run, ordinal: number, now: DateTime.Utc) =>
   ({
     type: "turn-item.updated",
     threadId: run.threadId,
@@ -221,11 +230,6 @@ const endedHow = (run: OrchestrationV2Run, turnItems: ReadonlyArray<Orchestratio
       return undefined;
   }
 };
-
-export const nukoCoreDecides = (
-  thread: Parameters<typeof nukoIsBot>[0],
-  settings: { readonly nukoCoreDecidesBotTurns: boolean } | null,
-) => settings?.nukoCoreDecidesBotTurns === true && nukoIsBot(thread);
 
 const logCoreError = (threadId: ThreadId) => (error: CoreError) =>
   Effect.logError("Nuko's core could not decide who gets the next turn", {
@@ -342,11 +346,14 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   readonly freed: (run: OrchestrationV2Run) => OrchestrationV2Run;
   readonly nextItemOrdinal: (thread: OrchestrationV2AppThread) => Effect.Effect<number, object>;
   readonly write: (events: ReadonlyArray<NewEvent>) => Effect.Effect<void, object>;
+  readonly sql: SqlClient;
+  readonly markReadWithTheStart: (item: OrchestrationV2TurnItem) => Effect.Effect<unknown>;
   readonly openOwnerMessages: (
     threadId: ThreadId,
     runs: ReadonlyArray<OrchestrationV2Run>,
     last: OrchestrationV2Run,
   ) => Effect.Effect<ReadonlyArray<Message>, object>;
+  readonly showOpenOwnerMessages: (threadId: ThreadId, runId: RunId) => Effect.Effect<void, object>;
   readonly dispatch: (
     command: Extract<
       OrchestrationV2Command,
@@ -358,6 +365,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   readonly start: (
     threadId: ThreadId,
     queuedRunId: RunId,
+    alongRunIds: ReadonlyArray<RunId>,
     options: NukoAdvance | undefined,
   ) => Effect.Effect<unknown, object>;
 }) {
@@ -447,13 +455,21 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     let rows: OwnerRows = { ...records, thread, runs };
     const running = runs.findLast(isActiveRun);
     if (running === undefined) return rows;
+    const goesOnWithAnEarlierTurn =
+      nukoContinues(running) === undefined
+        ? []
+        : [{ nukoAutoBotReply: true as const, nukoAskingRuns: undefined }];
     const answers = runs.flatMap((run) => {
       const message = records.messages.find(({ id }) => id === run.userMessageId);
       return run.status === "queued" && run.nukoAutoBotReply === true && message !== undefined
         ? [{ nukoAutoBotReply: true as const, nukoAskingRuns: message.nukoAskingRuns }]
         : [];
     });
-    for (const answer of [...answers, ...(arriving === undefined ? [] : [arriving])])
+    for (const answer of [
+      ...goesOnWithAnEarlierTurn,
+      ...answers,
+      ...(arriving === undefined ? [] : [arriving]),
+    ])
       rows = yield* nukoWithEarlierTurns(rows, answer, running, (runId) =>
         projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
           runIds: [runId],
@@ -510,15 +526,19 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
 
   const know = Effect.fnUntraced(function* (
     rows: OwnerRows,
-    owed: OwnerKnown["owed"],
     arriving?: {
       readonly messageId: MessageId;
       readonly names?: ModelSelection | undefined;
       readonly runsOn: ModelSelection;
+      readonly wantsToStop: boolean;
     },
   ) {
     const { thread, runs } = rows;
     const active = runs.findLast(isActiveRun);
+    const mayAskWhoWaits = arriving === undefined ? active === undefined : arriving.wantsToStop;
+    const { owed, openRunId } = mayAskWhoWaits
+      ? yield* readOwed(thread.id)
+      : { owed: "No" as const, openRunId: undefined };
     const session = yield* liveSession(rows, active);
     const queued = runs.filter(({ status }) => status === "queued");
     const leftOut = deps.leftOut(rows);
@@ -566,6 +586,17 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         if (transition?.type === "apply_on_next_turn") appliesLater.push(target);
       }
     }
+    const messages = new Map(rows.messages.map((message) => [message.id, message]));
+    const line = queued
+      .toSorted((left, right) => position(left) - position(right))
+      .flatMap((run) => {
+        const message = messages.get(run.userMessageId);
+        return message === undefined || run.nukoGoesAlone === true ? [] : [{ run, message }];
+      });
+    const groups =
+      active === undefined && line.length > 1
+        ? yield* nukoTurnGroups(deps.sql, thread.id, line, (run) => deps.modelOf(rows, run))
+        : new Map<string, number>();
     const refused = refusals.get(thread.id);
     return {
       resumes: nukoContinueAfterRestart(yield* settingsNow, thread.projectId),
@@ -574,6 +605,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       stuck: (messageId) =>
         isWorkspaceBusy ? "Blocked" : (stuckMessages.get(messageId) ?? stuckOnTheThreadsModel),
       owed,
+      openRunId,
       confirms: session?.reportsSteerAcceptance === true,
       declined:
         active !== undefined && session === undefined
@@ -585,8 +617,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         appliesLater.some((selection) => modelSelectionsEqual(selection, model)),
       oneLine: true,
       leftOut,
+      groups,
       waitingKeepsItsModel: true,
-    } satisfies OwnerKnown & { readonly plan: typeof plan };
+    } satisfies OwnerKnown & Pick<Known, "openRunId"> & { readonly plan: typeof plan };
   });
 
   const ask = (threadId: ThreadId, facts: Facts, event: OwnerEvent) =>
@@ -606,27 +639,37 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     );
     const last = ran
       .toSorted((left, right) => left.ordinal - right.ordinal)
-      .findLast(({ id }) => written.has(id));
-    if (last === undefined) return "No" as const;
+      .findLast((run) => nukoTurnRunIds(ran, run).some((id) => written.has(id)));
+    if (last === undefined) return NOBODY_WAITS;
     const open = yield* deps.openOwnerMessages(threadId, ran, last).pipe(failsFor(threadId));
     const toldAt = thread.botConfig?.messagedAt;
     const toldLater =
       toldAt !== undefined &&
       last.completedAt !== null &&
       Date.parse(toldAt) > DateTime.toEpochMillis(last.completedAt);
-    if (open.length === 0 || toldLater) return "No" as const;
+    if (open.length === 0 || toldLater) return NOBODY_WAITS;
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["run_interrupt_request"],
       turnItemRunIds: [last.id],
     });
-    return turnItems.some(
+    const wasStoppedByTheOwner = turnItems.some(
       (item) =>
         item.type === "run_interrupt_request" &&
         item.status !== "cancelled" &&
-        item.stoppedBy === undefined,
-    )
-      ? ("Stopped" as const)
-      : ("Yes" as const);
+        nukoIsOwnersOwnStop(item),
+    );
+    return {
+      owed: wasStoppedByTheOwner ? ("Stopped" as const) : ("Yes" as const),
+      openRunId: last.id,
+    };
+  });
+
+  const tellOwnerStillWaits = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
+    const told = yield* projectionStore.getTurnItem({
+      threadId,
+      itemId: derive.runSignalTurnItem({ runId, signal: NUKO_UNANSWERED_SIGNAL }),
+    });
+    if (told === null) yield* deps.showOpenOwnerMessages(threadId, runId).pipe(failsFor(threadId));
   });
 
   const lookLater = (
@@ -655,7 +698,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     run: OrchestrationV2Run,
     target: OrchestrationV2Run,
   ) {
-    yield* deps
+    return yield* deps
       .dispatch({
         type: "queued-message.promote-to-steer",
         commandId: CommandId.make(
@@ -666,12 +709,13 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         targetRunId: target.id,
       })
       .pipe(
+        Effect.as(true),
         Effect.catchCause((cause) =>
           Effect.logWarning("A waiting message could not join the running turn", {
             threadId,
             runId: run.id,
             cause,
-          }),
+          }).pipe(Effect.as(false)),
         ),
       );
   });
@@ -680,6 +724,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     threadId: ThreadId,
     step: OwnerStep,
     facts: Facts,
+    { openRunId }: Pick<Known, "openRunId">,
     options: NukoAdvance | undefined,
   ) {
     const { runs } = yield* readRuns(threadId, []);
@@ -692,6 +737,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         ({ status, userMessageId }) =>
           status === "queued" && userMessageId === facts.messageIds[id - 1],
       );
+    let hasStarted = false;
     for (const { kind, id, why } of step.actions) {
       if (kind === "LookLater") {
         if (why !== "Limit") {
@@ -720,39 +766,54 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         const target = runs.findLast(isActiveRun);
         const run = runOf(id);
         if (target === undefined || run === undefined) continue;
-        yield* join(threadId, run, target);
-        return step.actions.filter((action) => action.kind === "Join").length > 1;
+        if (yield* join(threadId, run, target)) return true;
       }
-      if (kind === "Start") {
-        const run = runOf(id);
-        if (run === undefined) continue;
-        const wasStale = yield* deps.start(threadId, run.id, options).pipe(failsFor(threadId));
+      if (kind === "OwnerStillWaits" && openRunId !== undefined)
+        yield* tellOwnerStillWaits(threadId, openRunId);
+      if (kind === "Start" && !hasStarted) {
+        hasStarted = true;
+        const [first, ...along] = step.actions.flatMap((action) =>
+          action.kind === "Start" ? (runOf(action.id) ?? []) : [],
+        );
+        if (first === undefined) continue;
+        const wasStale = yield* deps
+          .start(
+            threadId,
+            first.id,
+            along.map((run) => run.id),
+            options,
+          )
+          .pipe(failsFor(threadId));
         if (wasStale === true) yield* lookLater(threadId, "stale", 0);
       }
     }
     return false;
   });
 
-  const putBack = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId, only?: MessageId) {
+  const putBack = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    handOversAreOver: boolean,
+  ) {
     const rows = yield* readRows(threadId, { ended: runId });
     const run = rows.runs.find(({ id }) => id === runId);
     if (run === undefined) return;
-    const facts = ownerFacts(rows, yield* know(rows, "No"), { ended: runId });
-    const session = yield* liveSession(rows, run);
+    const facts = ownerFacts(rows, yield* know(rows), { ended: runId });
+    const opensTogether = facts.state.msgs.filter(({ place }) => place === "Opens").length > 1;
     for (const msg of facts.state.msgs) {
       const messageId = facts.messageIds[msg.id - 1]!;
       const message = rows.messages.find(({ id }) => id === messageId);
       if (msg.place === "Waiting" || message === undefined) continue;
-      if (only !== undefined && message.id !== only) continue;
       if (
-        only === undefined &&
+        !handOversAreOver &&
         msg.place === "Joins" &&
-        run.status === "completed" &&
-        session?.reportsSteerAcceptance !== true &&
         (yield* effectOutbox.listUnsettledSteerEffectIds(threadId, message.id)).length > 0
       )
         continue;
       const opened = msg.place === "Opens" ? run : undefined;
+      const openedTogether = opensTogether
+        ? rows.turnItems.find(({ id }) => id === derive.userTurnItem({ messageId: message.id }))
+        : undefined;
       yield* deps
         .dispatch({
           type: "message.dispatch",
@@ -777,8 +838,15 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
             ? {}
             : { senderThreadId: message.senderThreadId }),
           ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
-          ...nukoCopyBotTurn(message),
+          ...nukoCopyBotTurn(
+            openedTogether?.type === "user_message"
+              ? { ...message, nukoAnswerBy: openedTogether.nukoAnswerBy }
+              : message,
+          ),
           ...(opened?.explicitQueue === true ? { explicitQueue: true as const } : {}),
+          ...(opened?.nukoOwnTurnFrom === undefined
+            ? {}
+            : { nukoOwnTurnFrom: opened.nukoOwnTurnFrom }),
           ...(opened?.freshContext === true ? { freshContext: true } : {}),
           ...(opened?.outputSchema === undefined ? {} : { outputSchema: opened.outputSchema }),
           ...(opened?.nukoAutoBotReply === true ? { nukoAutoBotReply: true as const } : {}),
@@ -852,6 +920,9 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       turnItemStatuses: ["pending"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
+    yield* Effect.forEach(turnItems.filter(nukoCameWithTheStart), deps.markReadWithTheStart, {
+      discard: true,
+    });
     const left = new Set(turnItems.filter(nukoIsUnread).flatMap(({ runId }) => runId ?? []));
     if (left.size === 0) return;
     const { runs } = yield* readRuns(threadId, [...left]);
@@ -861,7 +932,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     puttingBack.add(threadId);
     yield* Effect.forEach(
       [...left].filter((id) => settled.has(id)),
-      (id) => putBack(threadId, id),
+      (id) => putBack(threadId, id, runIds !== undefined),
       { discard: true },
     ).pipe(Effect.ensuring(Effect.sync(() => puttingBack.delete(threadId))));
   });
@@ -893,9 +964,10 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   ) {
     const rows = yield* readRows(threadId, {});
     if (rows.runs.some(isActiveRun)) return yield* look(threadId, options);
-    const facts = ownerFacts(rows, { ...(yield* know(rows, "No")), resuming: true });
+    const known = yield* know(rows);
+    const facts = ownerFacts(rows, { ...known, resuming: true });
     const step = yield* ask(threadId, facts, { kind: "ResumeFailed" });
-    return yield* carryOut(threadId, step, facts, options);
+    return yield* carryOut(threadId, step, facts, known, options);
   });
 
   const turnEnded = Effect.fnUntraced(function* (
@@ -911,7 +983,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         nukoNotContinuedRunId: run.id,
       });
     }
-    const known = yield* know(rows, "No");
+    const known = yield* know(rows);
     const facts = ownerFacts(rows, known, { ended: run.id });
     yield* lookOnceItCanGoOn(rows, known.plan, facts);
     const opener = rows.messages.find(({ id }) => id === run.userMessageId);
@@ -927,7 +999,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
           }).pipe(Effect.option);
     if (facts.state.msgs.some((msg) => msg.place !== "Waiting")) {
       puttingBack.add(threadId);
-      yield* putBack(threadId, run.id).pipe(
+      yield* putBack(threadId, run.id, options?.endedRunId === run.id).pipe(
         Effect.ensuring(Effect.sync(() => puttingBack.delete(threadId))),
       );
     }
@@ -939,14 +1011,15 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const resumesNot = step.value.actions.some(({ kind }) => kind === "Resume") && !known.resuming;
     return yield* resumesNot
       ? notContinued(threadId, options)
-      : carryOut(threadId, step.value, facts, options);
+      : carryOut(threadId, step.value, facts, known, options);
   });
 
   const look = Effect.fnUntraced(function* (threadId: ThreadId, options: NukoAdvance | undefined) {
     const opening = options?.nukoRunsRunId;
     const rows = yield* readRows(threadId, { opening });
-    if (!rows.runs.some(({ status }) => status === "queued")) return false;
-    const known = yield* know(rows, "No");
+    const isQuiet = !rows.runs.some((run) => run.status === "queued" || isActiveRun(run));
+    if (!isQuiet && !rows.runs.some(({ status }) => status === "queued")) return false;
+    const known = yield* know(rows);
     const facts = ownerFacts(rows, known, { opening });
     yield* lookOnceItCanGoOn(rows, known.plan, facts);
     const selected =
@@ -954,16 +1027,28 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         ? undefined
         : rows.runs.find(({ id }) => id === options.queuedRunId);
     const id = facts.messageIds.indexOf(selected?.userMessageId ?? "") + 1;
+    const by = options?.nukoNotTheOwner === true ? "Other" : "Owner";
     const event: OwnerEvent =
       opening !== undefined
         ? { kind: "Runs", run: facts.state.run }
         : options?.userStarted === true
           ? id > 0
-            ? { kind: "SendNow", id, by: "Owner" }
-            : { kind: "Release", by: "Owner" }
-          : { kind: "Look" };
+            ? { kind: "SendNow", id, by }
+            : { kind: "Release", by }
+          : { kind: facts.state.turn === "Idle" ? "Restarted" : "Look" };
     const step = yield* ask(threadId, facts, event);
-    return yield* carryOut(threadId, step, facts, options);
+    return yield* carryOut(threadId, step, facts, known, options);
+  });
+
+  const tellWhoWaits = Effect.fn("Nuko.tellWhoWaits")(function* (threadId: ThreadId) {
+    const rows = yield* readRows(threadId, {});
+    const known = yield* know(rows);
+    if (known.owed !== "Yes" || known.openRunId === undefined) return;
+    const facts = ownerFacts(rows, known);
+    if (facts.state.turn !== "Idle") return;
+    const { actions } = yield* ask(threadId, facts, { kind: "Restarted" });
+    if (actions.some(({ kind }) => kind === "OwnerStillWaits"))
+      yield* tellOwnerStillWaits(threadId, known.openRunId);
   });
 
   const advance = Effect.fn("Nuko.advanceOwnerTurn")(function* (
@@ -1044,14 +1129,11 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const asked = ownerWant(command, given.mayJoin);
     const isGoal = command.deliveryIntent !== "restart" && parseGoalCommand(command) !== null;
     const want = !isGoal ? asked : given.stopsForGoal ? "Stop" : asked === "Stop" ? "Now" : asked;
-    const owed =
-      source === undefined && want === "Stop" && !nukoIsOwnerMessage(command)
-        ? yield* readOwed(threadId)
-        : "No";
-    const known = yield* know(rows, owed, {
+    const known = yield* know(rows, {
       messageId,
       names: command.modelSelection,
       runsOn: given.modelSelection,
+      wantsToStop: source === undefined && want === "Stop",
     });
     const facts = ownerFacts(rows, known, back);
 
@@ -1087,7 +1169,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       return {
         ...waitsAtTheEnd(rows.runs, known.resuming),
         place: "wait",
-        waitsFor: msg.want === "Own" ? undefined : "turn",
+        waitsFor: msg.want === "Own" || msg.want === "Next" ? undefined : "turn",
         held: msg.held,
         tries: msg.tries,
         queuePosition: positionOf(messageId, waitingIds(step.value, facts), rows.runs),
@@ -1114,6 +1196,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
       outputSchema: command.outputSchema,
       nukoAutoBotReply: command.nukoAutoBotReply === true ? true : undefined,
       modelSelection: command.modelSelection,
+      nukoOwnTurnFrom: command.nukoOwnTurnFrom,
       want,
     });
     const answer = yield* ask(threadId, facts, event).pipe(Effect.option);
@@ -1135,7 +1218,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     return {
       place: goesNow === "Start" ? "start" : goesNow === "Join" ? "join" : "wait",
       waitsFor:
-        want === "Own"
+        want === "Own" || want === "Next"
           ? undefined
           : wait?.why === "Resuming" && known.plan !== undefined
             ? known.plan === "limit"
@@ -1163,7 +1246,7 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
 
   const heldByStop = Effect.fnUntraced(function* (threadId: ThreadId, by: "Owner" | "Other") {
     const rows = yield* readRows(threadId, {});
-    const facts = ownerFacts(rows, yield* know(rows, "No"));
+    const facts = ownerFacts(rows, yield* know(rows));
     const step = yield* ask(threadId, facts, { kind: "StopPressed", run: facts.state.run, by });
     if (step.actions.some(({ kind }) => kind === "DropResume")) dropBackupPlan(threadId);
     return lineRows(step, facts, rows.runs, yield* DateTime.now, deps);
@@ -1175,54 +1258,32 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     by: "Owner" | "Other",
   ) {
     const rows = yield* readRows(threadId, {});
-    const facts = ownerFacts(rows, { ...(yield* know(rows, "No")), waitingKeepsItsModel: false });
+    const facts = ownerFacts(rows, { ...(yield* know(rows)), waitingKeepsItsModel: false });
     const run = rows.runs.find(({ id }) => id === queuedRunId);
     const id = facts.messageIds.indexOf(run?.userMessageId ?? "") + 1;
     const step = yield* ask(threadId, facts, { kind: "SendNow", id, by });
-    const now = yield* DateTime.now;
-    return {
-      joins: step.actions.some((action) => action.kind === "Join" && action.id === id),
-      rows: lineRows(step, facts, rows.runs, now, deps),
+    const changed = lineRows(step, facts, rows.runs, yield* DateTime.now, deps);
+    const joins = step.actions.some((action) => action.kind === "Join" && action.id === id);
+    const wait = step.actions.find((action) => action.kind === "Wait" && action.id === id);
+    const isNext = facts.state.msgs.find((msg) => msg.id === id)?.want === "Next";
+    const isNew =
+      run !== undefined &&
+      ((by === "Owner" && run.nukoGoesAlone !== true) ||
+        (!isNext && run.nukoWaitsFor === undefined));
+    const waitsForTheOwner = step.actions.some(
+      ({ kind, why }) => kind === "Refuse" && why === "Owner",
+    );
+    if (joins || wait === undefined || !isNew) return { joins, waitsForTheOwner, rows: changed };
+    const named: OrchestrationV2Run = {
+      ...(changed.find((row) => row.id === run.id) ?? run),
+      ...(by === "Owner" ? { nukoGoesAlone: true as const } : {}),
+      ...(isNext ? {} : { nukoWaitsFor: WAITS_FOR[wait.why] ?? ("turn" as const) }),
     };
-  });
-
-  const handedOver = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    messageId: MessageId,
-    taken: boolean,
-  ) {
-    if (!(yield* decides(yield* projectionStore.getThread(threadId)))) return false;
-    const item = yield* projectionStore.getTurnItem({
-      threadId,
-      itemId: derive.userTurnItem({ messageId }),
-    });
-    if (item === null || item.runId === null || !nukoIsUnread(item)) return false;
-    const run = yield* projectionStore.getRun(threadId, item.runId);
-    if (run === undefined) return false;
-    if (!taken) {
-      yield* putBack(threadId, run.id, messageId);
-      return true;
-    }
-    const { providerThreads } = yield* projectionStore.getThreadRecords(threadId, [
-      "providerThreads",
-    ]);
-    const session = yield* liveSession({ providerThreads }, run);
-    if (session?.reportsSteerAcceptance === true) return false;
-    const now = yield* DateTime.now;
-    yield* deps
-      .write([
-        {
-          type: "turn-item.updated",
-          threadId,
-          runId: run.id,
-          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-          providerInstanceId: run.providerInstanceId,
-          occurredAt: now,
-          payload: { ...item, status: "completed", completedAt: now, updatedAt: now },
-        },
-      ])
-      .pipe(failsFor(threadId));
-    return true;
+    return {
+      joins,
+      waitsForTheOwner,
+      rows: [...changed.filter((row) => row.id !== run.id), named],
+    };
   });
 
   return {
@@ -1233,6 +1294,6 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     putBackUnread,
     heldByStop,
     sendNow,
-    handedOver,
+    tellWhoWaits,
   };
 });

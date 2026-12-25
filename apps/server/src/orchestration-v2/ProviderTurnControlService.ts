@@ -27,7 +27,7 @@ import {
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
-import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
+import { makeNukoComesBackUnread } from "../nuko/core/decides.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
@@ -126,6 +126,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const nukoComesBackUnread = yield* makeNukoComesBackUnread;
     const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient); // nuko:
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
@@ -480,7 +481,7 @@ export const layer: Layer.Layer<
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
               ...(isLaunchCompletion(storedMessage) ||
-              nukoRunsNextHoweverTheTurnEnds(nukoThread, message) // nuko:
+              (yield* nukoComesBackUnread(nukoThread, message)) // nuko:
                 ? { requeuedIfUnread: true }
                 : {}),
               message: {

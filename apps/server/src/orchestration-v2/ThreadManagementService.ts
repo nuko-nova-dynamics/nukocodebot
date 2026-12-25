@@ -669,7 +669,7 @@ export interface ThreadManagementServiceShape {
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
-  readonly nukoHandedOver?: Orchestrator.OrchestratorV2["Service"]["nukoHandedOver"]; // nuko:
+  readonly nukoTellWhoWaits?: Orchestrator.OrchestratorV2["Service"]["nukoTellWhoWaits"]; // nuko:
   readonly resumeQueuedRuns?: Orchestrator.OrchestratorV2["Service"]["resumeQueuedRuns"]; // nuko:
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
@@ -2673,7 +2673,7 @@ const make = Effect.gen(function* () {
     forceStopThread,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
-    nukoHandedOver: orchestrator.nukoHandedOver, // nuko:
+    nukoTellWhoWaits: orchestrator.nukoTellWhoWaits, // nuko:
     resumeQueuedRuns: orchestrator.resumeQueuedRuns, // nuko:
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,

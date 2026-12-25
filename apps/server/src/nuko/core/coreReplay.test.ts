@@ -313,7 +313,7 @@ describe("the replay of recorded events through the core", () => {
           [
             ["Arrives Other", "join it", "wait it", "look"],
             ["Arrives Other", "join it", "wait it", "intended"],
-            ["Arrives Card", "join it", "wait it", "intended"],
+            ["Arrives Card", "join it", "join it", "intended"],
           ],
         );
         assert.include(found[0]?.decidedBy, {
@@ -365,7 +365,7 @@ describe("the replay of recorded events through the core", () => {
   );
 
   it.effect(
-    "reports the owner's words that the older path holds after somebody else's failed turn",
+    "agrees with the older path about the owner's words after somebody else's failed turn",
     () =>
       storyOf(
         { name: "failed", nukoCoreDecidesBotTurns: false },
@@ -379,10 +379,7 @@ describe("the replay of recorded events through the core", () => {
         Story.emit(Provider.turnFailed(bot, { message: MARKER, class: "transport_error" })),
         later,
         replayed((report) => {
-          const [found] = exact(report).differences;
-          assert.include(found, { event: "Ended Failed", expected: "start Owner" });
-          assert.include(found?.recorded, "hold Owner");
-          assert.match(found?.judge ?? "", /^server: /u);
+          assert.deepEqual(exact(report).differences, []);
           assert.notInclude(said(report), MARKER);
         }),
       ),

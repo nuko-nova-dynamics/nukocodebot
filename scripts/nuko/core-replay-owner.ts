@@ -10,15 +10,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
-import { stepOwner } from "../../apps/server/src/nuko/core/owner.ts";
 import {
   type OwnerAction,
   type OwnerEvent,
-  ownerFacts,
-  type OwnerRows,
   type OwnerState,
   type OwnerStep,
-} from "../../apps/server/src/nuko/core/ownerFacts.ts";
+  stepOwner,
+} from "../../apps/server/src/nuko/core/owner.ts";
+import { ownerFacts, type OwnerRows } from "../../apps/server/src/nuko/core/ownerFacts.ts";
 import { nukoIsQuestionAnswerMessage } from "../../apps/server/src/nuko/botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "../../apps/server/src/nuko/ownerMessage.ts";
 import { isActiveRun } from "../../apps/server/src/orchestration-v2/CommandPolicy.ts";

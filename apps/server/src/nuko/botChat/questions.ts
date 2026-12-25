@@ -441,7 +441,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             nukoBotTurn: { bot: question.answeredBy.name, actsForMe: true as const },
           }),
     };
-    const queue = dispatch({ ...message, explicitQueue: true });
+    const queue = dispatch({
+      ...message,
+      explicitQueue: true,
+      ...(question.ownTurn && question.answeredAt !== null
+        ? { nukoOwnTurnFrom: question.answeredAt }
+        : {}),
+    });
     if (!busy || question.ownTurn) return yield* queue;
     const deliveryIntent = question.answeredBy === null ? "auto" : "steer";
     return yield* dispatch({ ...message, deliveryIntent }).pipe(
@@ -717,7 +723,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         const start =
           seen.run.queueHeld === true &&
           !stoppedAfterAnswer &&
-          (question.startRequested || bot.latest?.status !== "failed");
+          (question.startRequested ||
+            (bot.latest?.status !== "failed" && seen.run.nukoHeldBy !== "owner"));
         if (!start) return overdue ? yield* fail : undefined;
         const started = yield* Effect.exit(
           dispatch({
@@ -725,6 +732,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             commandId: CommandId.make(`nuko-question-start:${seen.run.id}:${now}`),
             threadId: question.botThreadId,
             runId: seen.run.id,
+            ...(question.startRequested ? {} : { nukoBy: "server" as const }),
           }),
         );
         if (Exit.isSuccess(started)) return;
@@ -986,6 +994,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
             commandId: CommandId.make(`nuko-chief-question-start:${run.id}:${now}`),
             threadId: chiefId,
             runId: run.id,
+            nukoBy: "server",
           }),
         );
         if (Exit.isFailure(started) && Cause.hasFails(started.cause)) {

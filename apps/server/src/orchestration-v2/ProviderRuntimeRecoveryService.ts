@@ -6,11 +6,8 @@ import {
   nukoShouldAutoResendUnstartedBotRun,
   nukoShouldHoldQueuedBotRunOnRestart,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
-import {
-  nukoCoreDecides,
-  nukoLineAfterRestart,
-  nukoRestartedRows,
-} from "../nuko/core/ownerTurn.ts"; // nuko:
+import { nukoCoreDecides } from "../nuko/core/decides.ts"; // nuko:
+import { nukoLineAfterRestart, nukoRestartedRows } from "../nuko/core/ownerTurn.ts"; // nuko:
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,

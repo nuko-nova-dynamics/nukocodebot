@@ -844,7 +844,9 @@ it.effect("runs what Alex wrote next when the backup cannot take the failed turn
     const failed = yield* end("failed", "transport_error", (yield* runOf("wake")).id);
     yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
     assert.notStrictEqual((yield* runOf("from-alex")).status, "queued");
-    assert.deepInclude(yield* runOf("from-a-bot"), { status: "queued", queueHeld: true });
+    const fromABot = yield* runOf("from-a-bot");
+    assert.strictEqual(fromABot.status, "queued");
+    assert.notStrictEqual(fromABot.queueHeld, true);
   }).pipe(Effect.provide(layerTest)),
 );
 

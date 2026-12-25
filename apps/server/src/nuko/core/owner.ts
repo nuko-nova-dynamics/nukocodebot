@@ -15,8 +15,11 @@ const OwnerMsg = Schema.Struct({
   fits: Schema.Boolean,
   stuck: Schema.Literals(["No", "Limit", "Blocked"]),
   clash: Schema.Literals(["No", "OwnersTurn", "OtherWork"]),
+  group: Count,
   tries: Count,
 });
+
+export type OwnerMsg = typeof OwnerMsg.Type;
 
 const OwnerState = Schema.Struct({
   bot: Schema.Boolean,
@@ -33,6 +36,8 @@ const OwnerState = Schema.Struct({
   owed: Schema.Literals(["No", "Yes", "Stopped"]),
   msgs: Schema.Array(OwnerMsg),
 });
+
+export type OwnerState = typeof OwnerState.Type;
 
 const By = Schema.Literals(["Owner", "Other"]);
 
@@ -54,6 +59,8 @@ const OwnerEvent = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("Answered"), fresh: Schema.Boolean }),
 ]);
+
+export type OwnerEvent = typeof OwnerEvent.Type;
 
 const OwnerAction = Schema.Struct({
   kind: Schema.Literals([
@@ -87,6 +94,8 @@ const OwnerAction = Schema.Struct({
     "Late",
   ]),
 });
+
+export type OwnerAction = typeof OwnerAction.Type;
 
 const OwnerStep = Schema.Struct({
   state: OwnerState,

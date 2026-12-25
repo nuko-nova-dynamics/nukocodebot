@@ -271,31 +271,31 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
         turnStops,
         starts(/And the poster/),
         answers(bot, "Poster done."),
-        starts(/TWO/),
-        answers(bot, "Two done."),
         starts(/And the menu/),
+        answers(bot, "Menu done."),
+        starts(/TWO/),
         assertTurnOfEachMessage({
           ONE: "interrupted",
           "And the poster?": "completed",
-          TWO: "completed",
-          "And the menu?": "running",
+          TWO: "running",
+          "And the menu?": "completed",
         }),
       ),
   );
 
-  it.effect("8a4bc51ab runs after the owner's next message when that one replaced the turn", () =>
+  it.effect("8a4bc51ab goes first when the owner's next message replaced the turn", () =>
     story(
       "replaced",
       ownerJoins("pending"),
       later,
       Story.when(Thread.restart(bot, "Do the header first")),
       turnStops,
-      starts(/Do the header first/),
-      answers(bot, "Header done."),
       starts(/And the poster/),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /Do the header first/ }),
+      Story.succeed(Provider.steerTurn),
       assertTurnOfEachMessage({
         ONE: "interrupted",
-        "Do the header first": "completed",
+        "Do the header first": "running",
         "And the poster?": "running",
       }),
     ),
@@ -363,8 +363,13 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
       last: [],
     },
     {
-      until: "another Bot writes",
-      decided: messagesBot(other, bot, "TWO", QUEUE),
+      until: "the backup declines, not when another Bot writes",
+      decided: [
+        messagesBot(other, bot, "TWO", QUEUE),
+        later,
+        assertTurnOfEachMessage({ ONE: "failed", "And the poster?": "queued", TWO: "queued" }),
+        declinesOnceItIsBackInTheQueue,
+      ],
       last: [answers(bot, "Poster done."), starts(/TWO/)],
     },
   ])(
@@ -406,6 +411,7 @@ describe("what the owner sent to a Bot whose turn for somebody else fails", () =
       hasABackup,
       fails(),
       messagesBot(other, bot, "TWO", QUEUE),
+      Story.advance("1 minute"),
       starts(/TWO/),
       ownerJoins("pending"),
       fails(),
