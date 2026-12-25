@@ -170,18 +170,16 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       .getThreadRecords(threadId, ["runs"], { latestRunLimit: 8 })
       .pipe(Effect.map(({ runs }) => runs));
 
-  const alsoAskedInPrivate = Effect.fnUntraced(function* (
+  const isAnyPrivate = Effect.fnUntraced(function* (
     botThreadId: ThreadId,
-    row: CardRow,
-    askings: Effect.Success<ReturnType<typeof askingsOf>>,
+    runs: ReadonlyArray<string>,
+    otherwiseAt: string,
     activeRunId: RunId | null,
   ) {
-    for (const { environment_id, thread_id, run_id } of askings) {
-      const isThisWorker = environment_id === row.environment_id && thread_id === row.thread_id;
-      if (!isThisWorker || run_id === runOfOrder(row.order_id)) continue;
-      const words = yield* messagesOf(botThreadId, RunId.make(run_id), activeRunId);
+    for (const run of runs) {
+      const words = yield* messagesOf(botThreadId, RunId.make(run), activeRunId);
       const [first] = words;
-      const at = first === undefined ? row.started_at : DateTime.formatIso(first.createdAt);
+      const at = first === undefined ? otherwiseAt : DateTime.formatIso(first.createdAt);
       if (yield* askedOffTheRecord(sql, botThreadId, at, words)) return true;
     }
     return false;
@@ -208,7 +206,14 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
             : null;
         if (nukoIsBot(shell, true)) continue;
         if (yield* askedOffTheRecord(sql, botThreadId, row.started_at, words)) continue;
-        if (yield* alsoAskedInPrivate(botThreadId, row, askings, activeRunId)) continue;
+        const others = askings.flatMap(({ environment_id, thread_id, run_id }) =>
+          environment_id === row.environment_id &&
+          thread_id === row.thread_id &&
+          run_id !== runOfOrder(row.order_id)
+            ? run_id
+            : [],
+        );
+        if (yield* isAnyPrivate(botThreadId, others, row.started_at, activeRunId)) continue;
         shown.push(
           shell === null
             ? row
@@ -231,13 +236,16 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
     ),
   );
 
-  const orderNow = (botThreadId: ThreadId, activeRunId: RunId | null) =>
-    activeRunId === null
-      ? Effect.succeed(null)
-      : orderOfTurn(sql, projections, botThreadId, activeRunId).pipe(
-          Effect.map(({ behind, given }) => given ?? behind),
-          Effect.orElseSucceed(() => null),
-        );
+  const orderNow = Effect.fnUntraced(
+    function* (botThreadId: ThreadId, activeRunId: RunId | null, now: number) {
+      if (activeRunId === null) return null;
+      const turn = yield* orderOfTurn(sql, projections, botThreadId, activeRunId);
+      const at = DateTime.formatIso(DateTime.makeUnsafe(now));
+      if (yield* isAnyPrivate(botThreadId, turn.asked, at, activeRunId)) return null;
+      return turn.given ?? turn.behind;
+    },
+    Effect.orElseSucceed(() => null),
+  );
 
   const jobsNow = Effect.fnUntraced(function* (
     botThreadId: ThreadId,
@@ -249,7 +257,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
     const known = new Map(before.map((job) => [job.id, job]));
     const orders = new Set([...known.keys(), ...open]);
     if (orders.size === 0) return [];
-    const inTurn = yield* orderNow(botThreadId, activeRunId);
+    const inTurn = yield* orderNow(botThreadId, activeRunId, now);
     const all = yield* rowsOfOrders(sql, botThreadId, [...orders]);
     const jobs: Array<NukoJob> = [];
     for (const order of orders) {

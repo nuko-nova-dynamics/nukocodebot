@@ -126,7 +126,9 @@ const turnStart = Effect.fnUntraced(function* <E>(
 ) {
   let runId = latest;
   const said: Array<OrchestrationV2ConversationMessage> = [];
+  const parts: Array<string> = [];
   while (true) {
+    parts.push(runId);
     const { runs, messages } = yield* records.getThreadRecords(botThreadId, ["runs", "messages"], {
       runIds: [runId],
       messageRunIds: [runId],
@@ -137,7 +139,7 @@ const turnStart = Effect.fnUntraced(function* <E>(
     said.push(...messages);
     const continued = run && trustedContinuationSourceRunId(run, starter);
     if (continued === undefined)
-      return { runId, starter, messages: said, ownerJoined: said.some(nukoIsOwnerMessage) };
+      return { runId, starter, messages: said, parts, ownerJoined: said.some(nukoIsOwnerMessage) };
     runId = continued;
   }
 });
@@ -182,14 +184,14 @@ export const orderOfTurn = Effect.fn("NukoOrders.orderOfTurn")(function* <E>(
   botThreadId: ThreadId,
   latest: RunId,
 ) {
-  const { runId, starter, ownerJoined } = yield* turnStart(records, botThreadId, latest);
+  const { runId, starter, parts, ownerJoined } = yield* turnStart(records, botThreadId, latest);
   if (starter === undefined || starter.scheduledTaskId !== undefined)
     return { behind: null, given: null, asked: [] };
   const { behind, asked } = nukoIsOwnerMessage(starter)
     ? { behind: null, asked: [] }
     : yield* orderBehind(sql, botThreadId, starter);
   const given = ownerJoined ? (runId as string) : null;
-  return { behind, given, asked: given === null ? asked : [...asked, given] };
+  return { behind, given, asked: ownerJoined ? [...asked, ...parts] : asked };
 });
 
 export const newOrder = Effect.fn("NukoOrders.newOrder")(function* (

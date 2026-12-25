@@ -1,5 +1,5 @@
 import { assert, beforeEach, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NukoJobStatus } from "@t3tools/contracts/nuko/jobStatus";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { nukoJobStatusFromToolItem } from "@t3tools/shared/nuko/chatEvent";
@@ -391,6 +391,84 @@ it.effect("private work under a public order's name changes nothing on the card"
       }),
     );
   }).pipe(provideSql),
+);
+
+it.effect(
+  "a private word in a turn that went on, and news of private work, stay off the card",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const w = world();
+      const hidden = ThreadId.make("thread-private");
+      const secret = RunId.make("run-private");
+      const news = RunId.make("run-news");
+      const wentOn = RunId.make("run-went-on");
+      const again = RunId.make("run-worker-again");
+      const words = { role: "user" as const, at: START };
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          yield* named(sql, worker);
+          endsTurn(w);
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun));
+
+          w.runs.set(`${bot}:${secret}`, { ordinal: 2, status: "completed" });
+          w.starts.set(`${bot}:${secret}`, {
+            text: "Off the record: look into my own login",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const place = { botThreadId: bot, environmentId: "", threadId: hidden };
+          yield* fileWorker(sql, place, { order: botRun, given: secret });
+          w.runs.set(`${bot}:${news}`, { ordinal: 3, status: "running" });
+          w.runUserMessages.set(`${bot}:${news}`, [
+            {
+              ...words,
+              id: MessageId.make("message-news"),
+              text: "I looked into it.",
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: hidden,
+            },
+          ]);
+          w.shells.get(bot)!.activeRunId = news;
+          yield* TestClock.adjust(6 * MINUTE);
+          yield* service.sweep;
+          assert.deepStrictEqual(states(yield* readStatuses(sql)), [[`${NAME}: ended`]]);
+
+          w.runs.set(`${bot}:${news}`, { ordinal: 3, status: "completed" });
+          w.continuations.set(botRun, wentOn);
+          w.runs.set(`${bot}:${wentOn}`, {
+            ordinal: 4,
+            status: "running",
+            restartContinuationOfRunId: botRun,
+          });
+          w.starts.set(`${bot}:${wentOn}`, {
+            text: "Go on.",
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          w.runUserMessages.set(`${bot}:${wentOn}`, [
+            {
+              ...words,
+              id: MessageId.make("message-joined"),
+              text: "Off the record: also look into my own login",
+              createdBy: "user",
+              creationSource: "web",
+            },
+          ]);
+          w.shells.get(bot)!.activeRunId = wentOn;
+          w.runs.set(`${worker}:${again}`, { ordinal: 2, status: "running" });
+          w.shells.get(worker)!.activeRunId = again;
+          yield* service.onDomainEvent(sendMessage(bot, worker, again, "message-again"));
+          yield* service.sweep;
+          assert.deepStrictEqual(states(yield* readStatuses(sql)), [[]]);
+        }),
+      );
+    }).pipe(provideSql),
 );
 
 it.effect("shows every order in the text, also when there are many", () =>

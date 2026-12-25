@@ -253,7 +253,14 @@ it.effect("work without a name starts at once, and only that worker gets the nam
       assert.isTrue(yield* later(nameOrderOfWorker("Add a dark mode", step2)));
       assert.strictEqual(yield* orderOf(sql, step2), laterRun);
       assert.isNull(yield* orderOf(sql, other));
-      assert.isTrue(yield* later(nameOrderOfWorker("Find a phone", other)));
+      const naming = RunId.make("run-bot-4");
+      const inAnotherTurn = inTurn(sql, naming, turnOf(typed));
+      assert.isTrue(yield* inAnotherTurn(nameOrderOfWorker("Find a phone", other)));
+      const askings = yield* askingsOf(sql, bot, [other]);
+      assert.include(
+        askings.map(({ run_id }) => run_id),
+        naming,
+      );
       assert.notStrictEqual(yield* orderOf(sql, other), laterRun);
     }),
   ).pipe(provideSql),

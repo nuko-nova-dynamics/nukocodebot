@@ -157,7 +157,7 @@ export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
   yield* fileWorker(
     sql,
     { botThreadId, environmentId, threadId: ThreadId.make(threadId) },
-    { order },
+    { order, asked: asking.asked },
   );
   return true;
 });
