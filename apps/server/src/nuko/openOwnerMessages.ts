@@ -120,6 +120,42 @@ const joinedItsTurn = (
 
 const RESUME_PROMPT = "message:restart-continuation:";
 
+const startedBefore = (run: OrchestrationV2Run, next: OrchestrationV2Run) => {
+  if (run.startedAt === null || next.startedAt === null) return false;
+  const gap = DateTime.toEpochMillis(next.startedAt) - DateTime.toEpochMillis(run.startedAt);
+  return gap > 0 || (gap === 0 && run.ordinal < next.ordinal);
+};
+
+const withWhatTheOwnerReplaced = Effect.fn("Nuko.withWhatTheOwnerReplaced")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  turnRunIds: ReadonlyArray<RunId>,
+) {
+  const runIds = [...turnRunIds];
+  for (;;) {
+    const first = runs.find(({ id }) => id === runIds.at(-1));
+    if (first?.nukoInLine !== true) return runIds;
+    const replaced = runs
+      .filter((run) => !runIds.includes(run.id) && startedBefore(run, first))
+      .toSorted((left, right) => (startedBefore(left, right) ? -1 : 1))
+      .at(-1);
+    if (replaced?.status !== "interrupted") return runIds;
+    const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemRunIds: [replaced.id],
+    });
+    const forTheNextMessage = turnItems.some(
+      (item) =>
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        nukoIsOwnersNextMessage(item),
+    );
+    if (!forTheNextMessage) return runIds;
+    runIds.push(...nukoTurnRunIds(runs, replaced));
+  }
+});
+
 const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
@@ -127,7 +163,12 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   last: OrchestrationV2Run,
   whose: "the owner's" | "everyone's",
 ) {
-  const runIds = nukoTurnRunIds(runs, last).toReversed();
+  const turnRunIds = nukoTurnRunIds(runs, last);
+  const runIds = (
+    whose === "everyone's"
+      ? yield* withWhatTheOwnerReplaced(threads, threadId, runs, turnRunIds)
+      : turnRunIds
+  ).toReversed();
   const turn = runIds.flatMap((id) => runs.find((run) => run.id === id) ?? []);
   const records = yield* threads.getThreadRecords(
     threadId,
