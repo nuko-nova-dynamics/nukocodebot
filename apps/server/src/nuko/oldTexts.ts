@@ -193,7 +193,18 @@ export const makeNukoStoreOldTexts = (
         AND thread_id NOT IN (SELECT thread_id FROM nuko_old_texts_stored)
     `;
     const left = new Map<ThreadId, ReadonlyArray<TurnValues>>();
-    for (const { id } of bots) left.set(id, yield* valuesOf(id));
+    let unreadable = 0;
+    for (const { id } of bots) {
+      const turns = yield* valuesOf(id).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Could not read a Bot's old turns.", { threadId: id, cause }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+      if (turns === undefined) unreadable += 1;
+      else left.set(id, turns);
+    }
     while (left.size > 0) {
       let wrote = false;
       for (const [id, turns] of left) {
@@ -209,6 +220,6 @@ export const makeNukoStoreOldTexts = (
       }
       if (!wrote && left.size > 0) yield* Effect.sleep(LOOK_FOR_A_GAP);
     }
-    yield* markDone("all");
+    if (unreadable === 0) yield* markDone("all");
   });
 };

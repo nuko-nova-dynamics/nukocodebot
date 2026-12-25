@@ -700,6 +700,33 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
   );
 
   // Regression for #483
+  it.effect("#483 stores the other Bots' old turns when one chat cannot be read", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const unreadable = yield* newBot("unreadable");
+      const bot = yield* newBot("beside an unreadable one");
+      const old = yield* startRun(bot, "owner");
+      yield* play(bot, old, [{ text: "On it." }, { end: "completed" }]);
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_remove(payload_json, '$.nukoShows') WHERE run_id = ${old}
+      `;
+      yield* sql`DELETE FROM nuko_old_texts_stored`.pipe(Effect.ignore);
+      const reads: typeof store.getThreadRecords = (threadId, ...rest) =>
+        threadId === unreadable
+          ? Effect.die("This chat cannot be read.")
+          : store.getThreadRecords(threadId, ...rest);
+      yield* TestClock.withLive(makeNukoStoreOldTexts(sql, { getThreadRecords: reads })());
+      assert.deepStrictEqual(yield* values(bot, old), { "On it.": "answer" });
+      const done = yield* sql<{ readonly id: string }>`
+        SELECT thread_id AS id FROM nuko_old_texts_stored WHERE thread_id IN ('all', ${unreadable}, ${bot})
+      `;
+      assert.deepStrictEqual(done, [{ id: bot }]);
+    }),
+  );
+
+  // Regression for #483
   it.effect("#483 stores old turns of a busy Bot in a gap between two of its turns", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
