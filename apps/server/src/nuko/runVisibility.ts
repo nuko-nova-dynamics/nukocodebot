@@ -29,6 +29,7 @@ import {
 import { ownerOrderedWorkBehind } from "./constitution/carriedOrder.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
+import { nukoIsFromOwner } from "./shownTexts.ts";
 
 type Visibility = NonNullable<OrchestrationV2Run["nukoVisibility"]>;
 type RunEvent = Extract<OrchestrationV2DomainEvent, { type: "run.created" | "run.updated" }>;
@@ -118,6 +119,7 @@ export const makeNukoRunVisibility = (
   >,
 ) => {
   const bots = new Map<ThreadId, boolean>();
+  const undecidedInputs = new Set<OrchestrationV2TurnItem["id"]>();
 
   const stamp = Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
     if (!events.some((event) => isRunEvent(event) || isInputEvent(event))) return events;
@@ -472,6 +474,7 @@ export const makeNukoRunVisibility = (
         });
         for (const item of turnItems
           .filter(isInput)
+          .filter((item) => undecidedInputs.delete(item.id) || nukoIsFromOwner(item))
           .toSorted((left, right) => left.ordinal - right.ordinal)) {
           const joined = yield* joinedBy(run.threadId, item);
           if (joined?.nukoOwnerJoinedItemId !== undefined) return joined;
@@ -522,7 +525,14 @@ export const makeNukoRunVisibility = (
       Effect.catchCause((cause) =>
         Effect.logError("Could not decide whether a Bot's turn shows to the owner.", {
           cause,
-        }).pipe(Effect.as(events)),
+        }).pipe(
+          Effect.map(() => {
+            if (undecidedInputs.size >= 1_000) undecidedInputs.clear();
+            for (const event of events)
+              if (isInputEvent(event)) undecidedInputs.add(event.payload.id);
+            return events;
+          }),
+        ),
       ),
     );
 };

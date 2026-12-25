@@ -114,18 +114,20 @@ const newBot = Effect.fnUntraced(function* (name: string) {
   return bot;
 });
 
+let written = 0;
 const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: ReadonlyArray<Step>) {
   const sink = yield* EventSink.EventSinkV2;
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const itemId = (name: string) => TurnItemId.make(`item:${runId}:${name}`);
-  for (const [index, step] of steps.entries()) {
+  for (const step of steps) {
+    written += 1;
     const now = yield* DateTime.now;
     const { turnItems, runs } = yield* store.getThreadRecords(bot, ["turnItems", "runs"], {
       turnItemRunId: runId,
       runIds: [runId],
     });
     const event = (type: string, payload: object) => ({
-      id: EventId.make(`event:${runId}:${index}:${type}`),
+      id: EventId.make(`event:${runId}:${written}:${type}`),
       type,
       threadId: bot,
       runId,
@@ -520,8 +522,8 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       getThreadRecords: () => Effect.die("The database did not answer."),
     } as never);
     const event = { type: "run.created", threadId: bot, runId, payload: run };
-    const [written] = yield* decides([event as never]);
-    assert.deepStrictEqual(written, event as never);
+    const [saved] = yield* decides([event as never]);
+    assert.deepStrictEqual(saved, event as never);
     yield* sql`
       UPDATE orchestration_v2_projection_runs
       SET payload_json = json_remove(payload_json, '$.nukoVisibility')
@@ -561,6 +563,61 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
           "The list is printed.": shows,
         });
       }),
+  );
+
+  const setOpening = Effect.fnUntraced(function* (runId: RunId, opening: "owner" | "private") {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_set(payload_json, '$.nukoVisibility', ${opening})
+      WHERE run_id = ${runId}
+    `;
+  });
+  const whileUnreadable = Effect.fnUntraced(function* <A, E, R>(
+    runId: RunId,
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const [saved] = yield* sql<{ readonly payload: string }>`
+      SELECT payload_json AS payload FROM orchestration_v2_projection_runs WHERE run_id = ${runId}
+    `;
+    const put = (payload: string) =>
+      sql`UPDATE orchestration_v2_projection_runs SET payload_json = ${payload} WHERE run_id = ${runId}`;
+    yield* put('{"id":"unreadable"}');
+    yield* effect;
+    yield* put(saved!.payload);
+  });
+  const ANSWERS: ReadonlyArray<Step> = [{ text: "The list is printed." }, { end: "completed" }];
+
+  // Regression for #483
+  it.effect("#483 opens a turn where a result joined, also when that was decided at the end", () =>
+    Effect.gen(function* () {
+      const bot = yield* newBot("late join");
+      const owners = yield* startRun(bot, "owner");
+      yield* play(bot, owners, [{ text: "On it." }, { end: "completed" }]);
+      const runId = yield* startRun(bot, "routine");
+      yield* play(bot, runId, [{ text: "The card was declined." }]);
+      yield* whileUnreadable(owners, play(bot, runId, [{ result: owners }]));
+      yield* play(bot, runId, ANSWERS);
+      assert.deepStrictEqual(yield* values(bot, runId), {
+        "The card was declined.": "kept",
+        "The list is printed.": "answer",
+      });
+    }),
+  );
+
+  // Regression for #483
+  it.effect("#483 keeps a turn private when the run its result came from opens only later", () =>
+    Effect.gen(function* () {
+      const bot = yield* newBot("later opening");
+      const source = yield* startRun(bot, "studio");
+      yield* play(bot, source, [{ text: "Started." }, { end: "completed" }]);
+      const runId = yield* startRun(bot, "routine");
+      yield* play(bot, runId, [{ result: source }]);
+      yield* setOpening(source, "owner");
+      yield* play(bot, runId, ANSWERS);
+      assert.deepStrictEqual(yield* values(bot, runId), { "The list is printed.": null });
+    }),
   );
 
   // Regression for #429
