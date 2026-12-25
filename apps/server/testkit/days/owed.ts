@@ -95,6 +95,12 @@ export const makeLedger = () => {
   const quietEnds = new Set<string>();
   const lastToldNoAnswer = new Set<string>();
   const stoppedWorkers = new Set<string>();
+  const linkedEnds: Array<{
+    readonly mark: string;
+    readonly worker: string;
+    readonly how: string;
+    readonly news: string;
+  }> = [];
   const repliesPointedTo = new Set<string>();
 
   const nextId = () => (lastId += 1);
@@ -223,8 +229,8 @@ export const makeLedger = () => {
       for (const [mark, { from }] of results)
         if (from === `thread:hired-${job}` && arrivals.get(mark) === turn.thread)
           repliesPointedTo.add(mark);
-    for (const [, held] of text.matchAll(/Your message to "([^"]+)" is waiting/g))
-      toldThatTheyWait.add(`${turn.thread} ${held}`);
+    for (const [held] of text.matchAll(/^- queuedRunId .*$/gm))
+      for (const mark of marksIn(held)) toldThatTheyWait.add(mark);
     const news = [
       ...cardMarksIn(text),
       ...marksIn(text).filter((mark) => {
@@ -279,8 +285,7 @@ export const makeLedger = () => {
     arrivals,
     namedInNote: (mark: string, thread: string) => namedInNotes.has(`${mark} ${thread}`),
     writers,
-    writerKnowsItWaits: (mark: string, thread: string) =>
-      toldThatTheyWait.has(`${writers.get(mark)} ${thread}`),
+    writerKnowsItWaits: (mark: string) => toldThatTheyWait.has(mark),
     quietEnds,
     stoppedWorkers,
     /** The Bot was told that the worker replied, and where to read it. */
@@ -390,6 +395,31 @@ export const makeLedger = () => {
         answers: asked,
       });
       return id;
+    },
+    /** What came of a job on another machine. The server's text names only the worker and how it ended. */
+    linkedEnds: (worker: string, how: string, newsOf: (mark: string) => string) => {
+      const mark = `RE${nextId()}`;
+      results.set(mark, { from: worker, launchedBy: [], answers: [] });
+      linkedEnds.push({ mark, worker, how, news: newsOf(mark) });
+      return mark;
+    },
+    /** Adds the mark of each such end to the text. `news`: what the server's update is about. */
+    withLinkedMarks: (text: string, news: ReadonlySet<string>) => {
+      const used = new Set<string>();
+      return text.replace(
+        /Linked worker(?:'s turn (\w+)| requested an answer)\.\nRead it with t3_thread_read using threadId "([^"]+)"/g,
+        (whole, status: string | undefined, worker: string) => {
+          const ends = linkedEnds.filter(
+            (end) => end.worker === worker && end.how === (status ?? "asks"),
+          );
+          const end =
+            ends.find((one) => news.has(one.news) && !used.has(one.mark)) ??
+            (news.size === 0 ? ends.findLast(({ mark }) => reached.has(mark)) : undefined);
+          if (end === undefined) return whole;
+          used.add(end.mark);
+          return `${whole}\nClosing words ${end.mark}X.`;
+        },
+      );
     },
     workerHears,
     workerAsks: (mark: string, worker: string, bot: string) =>
