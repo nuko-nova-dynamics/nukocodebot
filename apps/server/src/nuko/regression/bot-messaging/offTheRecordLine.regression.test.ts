@@ -160,14 +160,14 @@ describe("the chat says when a message turns saving off", () => {
         ]),
       ),
       ...Story.turnStarts(bot, /in stock/),
-      ...answers,
-      ...Story.turnStarts(bot, /ring is silver/),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /ring is silver/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed", atPromptStart: true })),
       Story.projection(bot, (projection) =>
         assert.deepEqual(chatFromTopToBottom(projection), [
           ORDINARY,
           "The blue one.",
           "And is it in stock?",
-          "The blue one.",
           JOINS,
           line("6:00 PM", "do not log this"),
         ]),

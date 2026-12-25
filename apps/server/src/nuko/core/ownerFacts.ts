@@ -432,9 +432,13 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
         : [{ message, run, place: "Waiting" as const, item: 0 }];
     }),
   ];
+  const inTheChat = new Map(rows.turnItems.map(({ id, ordinal }) => [id, ordinal]));
+  const placeInTheChat = ({ message }: (typeof placed)[number]) =>
+    inTheChat.get(derive.userTurnItem({ messageId: message.id }));
   const byTime = placed.toSorted(
     (left, right) =>
       writtenAt(left) - writtenAt(right) ||
+      (placeInTheChat(left) ?? 0) - (placeInTheChat(right) ?? 0) ||
       (left.run?.ordinal ?? 0) - (right.run?.ordinal ?? 0) ||
       left.item - right.item,
   );

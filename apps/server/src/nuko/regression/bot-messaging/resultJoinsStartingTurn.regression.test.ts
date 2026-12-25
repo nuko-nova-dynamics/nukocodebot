@@ -145,7 +145,7 @@ describe("a delegated result that arrives while the next turn starts", () => {
 
   it.effect.each([
     { resetsIn: 30, reaches: "joins the turn the queue starts within a minute" },
-    { resetsIn: 600, reaches: "gets its own turn when no other starts within a minute" },
+    { resetsIn: 600, reaches: "waits for a usage limit, and joins the turn that starts after it" },
   ])("52aa6addfd8 $reaches", ({ resetsIn }) =>
     story(`result-while-a-message-waits-${resetsIn}`)(
       Story.when(Thread.create(lead, { title: "Lead", bot: true })),
@@ -166,12 +166,11 @@ describe("a delegated result that arrives while the next turn starts", () => {
       assertTurns(["failed", "queued"]),
       Story.advance("1 minute"),
       ...(resetsIn < 60
-        ? [
-            ...Story.turnStarts(lead, /And the poster/),
-            Story.advance("1 second"),
-            ...joins(/APPROVED/),
-          ]
-        : [assertTurns(["failed", "queued", "running"])]),
+        ? []
+        : [assertTurns(["failed", "queued", "queued"]), Story.advance("10 minutes")]),
+      ...Story.turnStarts(lead, /And the poster/),
+      Story.advance("1 second"),
+      ...joins(/APPROVED/),
     ),
   );
 });
