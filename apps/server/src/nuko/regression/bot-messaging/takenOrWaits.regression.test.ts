@@ -3,7 +3,7 @@ import { SteerNotReadYet } from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
-import { answers, createsBots } from "./ownerChat.testkit.ts";
+import { answers, createsBots, linkedTurnEnds } from "./ownerChat.testkit.ts";
 
 const bot = Thread.ref("bot-guide");
 const worker = Thread.ref("worker");
@@ -167,4 +167,27 @@ describe("a person's answer to a worker's blocking question", () => {
       assertRuns(worker, ["completed"]),
     ),
   );
+});
+
+// Regression for 58bf3875ca
+describe("the end of a turn while a later turn is handed a message", () => {
+  it.effect("58bf3875ca does not wait for that message", () => {
+    const task = Thread.ref("bot-guide-task");
+    return story("later-turn")(
+      ...createsBots(bot),
+      Story.when(Thread.send(bot, "Check the halls")),
+      ...Story.turnStarts(bot, /Check the halls/),
+      Story.when(Thread.delegate(bot, "List the halls", { as: task, completionWake: "always" })),
+      ...Story.turnStarts(task),
+      ...answers(bot, "Started."),
+      linkedTurnEnds(bot, "WORKER_NEWS"),
+      ...Story.turnStarts(bot, /WORKER_NEWS/),
+      ...answers(task, "Three halls are free."),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /Three halls are free/ }),
+      Story.advance("1 second"),
+      Story.succeed(Provider.steerTurn),
+      ...answers(bot, "Three halls."),
+      assertRuns(bot, ["completed", "completed"]),
+    );
+  });
 });

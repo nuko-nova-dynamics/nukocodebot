@@ -13,10 +13,12 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards";
 import * as Effect from "effect/Effect";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { askedOffTheRecord } from "./botChat/heldCards.ts";
 import {
   nukoAnswersThisTurn,
   nukoAsksQuestion,
@@ -24,6 +26,7 @@ import {
   nukoContinues,
   nukoTurnRunIds,
 } from "./botChat/sharedTurn.ts";
+import { ownerOrderedWorkBehind } from "./constitution/carriedOrder.ts";
 import { NUKO_CARD_ANSWERED_PREFIX } from "./notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
 
@@ -34,6 +37,7 @@ type ItemEvent = Extract<OrchestrationV2DomainEvent, { type: "turn-item.updated"
 interface Held {
   readonly visibility: Visibility;
   readonly ownerWaits: boolean;
+  readonly byCardOnly: boolean;
   readonly askingRuns: ReadonlyArray<NukoAskingRun>;
   readonly mixedWork: boolean;
 }
@@ -48,6 +52,13 @@ const sameAskers = (sources: ReadonlyArray<Pick<Held, "askingRuns">>) =>
 const ORDER: ReadonlyArray<Visibility> = ["private", "owner_final_only", "owner"];
 const highest = (values: ReadonlyArray<Visibility>): Visibility =>
   ORDER[Math.max(0, ...values.map((value) => ORDER.indexOf(value)))]!;
+
+const showByCardOnly = (
+  sources: ReadonlyArray<Pick<Held, "visibility" | "ownerWaits" | "byCardOnly">>,
+) => {
+  const showing = sources.filter((source) => source.visibility !== "private" || source.ownerWaits);
+  return showing.length > 0 && showing.every((source) => source.byCardOnly);
+};
 
 const ENDED: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "completed",
@@ -76,13 +87,14 @@ const isInputEvent = (event: OrchestrationV2DomainEvent): event is ItemEvent =>
 
 const withVisibility = (
   run: OrchestrationV2Run,
-  { visibility, ownerWaits, askingRuns, mixedWork }: Held,
+  { visibility, ownerWaits, byCardOnly, askingRuns, mixedWork }: Held,
 ): OrchestrationV2Run => {
   const {
     nukoAskingRuns: _askingRuns,
     nukoMixedWork: _mixedWork,
     nukoOwnerJoinedItemId: _joined,
     nukoOwnerWaits: _ownerWaits,
+    nukoShowsByCardOnly: _byCardOnly,
     ...rest
   } = run;
   const waiting = nukoUniqueAskingRuns(askingRuns);
@@ -90,6 +102,7 @@ const withVisibility = (
     ...rest,
     nukoVisibility: visibility,
     ...(ownerWaits && visibility === "private" ? { nukoOwnerWaits: true as const } : {}),
+    ...(byCardOnly ? { nukoShowsByCardOnly: true as const } : {}),
     ...(waiting.length === 0 ? {} : { nukoAskingRuns: waiting }),
     ...(mixedWork ? { nukoMixedWork: true as const } : {}),
   };
@@ -143,6 +156,7 @@ export const makeNukoRunVisibility = (
         {
           visibility,
           ownerWaits: run.nukoOwnerWaits === true,
+          byCardOnly: run.nukoShowsByCardOnly === true,
           askingRuns: run.nukoAskingRuns ?? [],
           mixedWork: run.nukoMixedWork === true,
         } satisfies Held,
@@ -156,6 +170,66 @@ export const makeNukoRunVisibility = (
           ),
         ),
       );
+
+    const fromTheAskingRunOn = Effect.fnUntraced(function* (threadId: ThreadId, askedIn: RunId) {
+      const rows = yield* sql<{ readonly runId: RunId }>`
+        WITH RECURSIVE turn(run_id, ordinal, status) AS (
+          SELECT run_id, ordinal, status FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND run_id = ${askedIn}
+          UNION
+          SELECT later.run_id, later.ordinal, later.status
+          FROM turn
+          JOIN orchestration_v2_projection_runs AS later
+            ON later.thread_id = ${threadId} AND later.ordinal > turn.ordinal
+            AND turn.status <> 'completed'
+            AND turn.run_id = COALESCE(
+              json_extract(later.payload_json, '$.restartContinuationOfRunId'),
+              json_extract(later.payload_json, '$.usageLimitContinuationOfRunId'),
+              json_extract(later.payload_json, '$.manualContinuationOfRunId')
+            )
+        )
+        SELECT run_id AS "runId" FROM turn
+      `;
+      return rows.map(({ runId }) => runId);
+    });
+
+    const answersCardOfOwnersWork = Effect.fnUntraced(
+      function* (threadId: ThreadId, message: OrchestrationV2ConversationMessage) {
+        const questionId = nukoQuestionAnswerQuestionId(message.id);
+        if (questionId === null) return false;
+        const [card] = yield* sql<{
+          readonly askedIn: RunId | null;
+          readonly askedAt: string;
+          readonly worker: string | null;
+        }>`
+          SELECT asked_run_id AS "askedIn", created_at AS "askedAt",
+            json_extract(source_json, '$.threadId') AS worker
+          FROM nuko_bot_questions
+          WHERE question_id = ${questionId} AND bot_thread_id = ${threadId}
+        `;
+        if (card === undefined || card.askedIn === null) return false;
+        const askedRun = yield* readRun(threadId, card.askedIn);
+        if (askedRun === undefined) return false;
+        const askedOrLater = yield* fromTheAskingRunOn(threadId, askedRun.id);
+        const { messages: asking } = yield* projections.getThreadRecords(threadId, ["messages"], {
+          messageRunIds: [...new Set([...(yield* turnOf(threadId, askedRun)), ...askedOrLater])],
+          messageRoles: ["user"],
+        });
+        if (yield* askedOffTheRecord(sql, threadId, card.askedAt, asking)) return false;
+        const turn = (yield* Effect.forEach(askedOrLater, (runId) =>
+          handedOnBy(threadId, runId),
+        )).flat();
+        return (
+          turn.some(({ visibility }) => visibility !== "private") ||
+          (yield* ownerOrderedWorkBehind(sql, threadId, asking, card))
+        );
+      },
+      Effect.catchCause((cause) =>
+        Effect.logError("Could not read whose work a card came from.", { cause }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
 
     const broughtBy = Effect.fnUntraced(function* (
       threadId: ThreadId,
@@ -180,9 +254,11 @@ export const makeNukoRunVisibility = (
       const handedOn = (yield* Effect.forEach(sources, (source) =>
         handedOnBy(threadId, source),
       )).flat();
-      const visibility = isBotChatReplyInput(message)
-        ? ("owner" as const)
-        : highest(handedOn.map((source) => source.visibility));
+      const written = isBotChatReplyInput(message);
+      const visibility =
+        written || (yield* answersCardOfOwnersWork(threadId, message))
+          ? ("owner" as const)
+          : highest(handedOn.map((source) => source.visibility));
       const closingTextGoesToSender = message.nukoAnswerBy === "reply";
       const asks = nukoAsksSomething(threadId, message);
       const told =
@@ -200,6 +276,10 @@ export const makeNukoRunVisibility = (
       return {
         visibility: closingTextGoesToSender ? "private" : visibility,
         ownerWaits: closingTextGoesToSender && visibility !== "private",
+        byCardOnly:
+          !written &&
+          visibility !== "private" &&
+          handedOn.every((source) => source.visibility === "private" || source.byCardOnly),
         askingRuns: [...handedOn.flatMap((source) => source.askingRuns), ...senders],
         mixedWork:
           handedOn.some((source) => source.mixedWork) ||
@@ -232,6 +312,7 @@ export const makeNukoRunVisibility = (
             ? "owner_final_only"
             : visibility,
         ownerWaits: sources.some((source) => source.ownerWaits),
+        byCardOnly: showByCardOnly(sources),
         askingRuns: sources.flatMap((source) => source.askingRuns),
         mixedWork: run.nukoMixedOriginWake === true || sources.some((source) => source.mixedWork),
       } satisfies Held;
@@ -258,6 +339,14 @@ export const makeNukoRunVisibility = (
             stored.nukoOwnerWaits === true ||
             run.nukoOwnerWaits === true ||
             now.some((source) => source.ownerWaits),
+          byCardOnly: showByCardOnly([
+            ...[stored, run].map((saved) => ({
+              visibility: saved.nukoVisibility ?? ("private" as const),
+              ownerWaits: saved.nukoOwnerWaits === true,
+              byCardOnly: saved.nukoShowsByCardOnly === true,
+            })),
+            ...now,
+          ]),
           askingRuns: [
             ...(stored.nukoAskingRuns ?? []),
             ...(run.nukoAskingRuns ?? []),
@@ -296,6 +385,7 @@ export const makeNukoRunVisibility = (
       let brought: Held = {
         visibility: "owner",
         ownerWaits: false,
+        byCardOnly: false,
         askingRuns: [],
         mixedWork: false,
       };
@@ -333,11 +423,20 @@ export const makeNukoRunVisibility = (
         brought.visibility !== "private" &&
         before !== "owner" &&
         run.nukoOwnerJoinedItemId === undefined;
+      const byCardOnly = showByCardOnly([
+        {
+          visibility: before,
+          ownerWaits: run.nukoOwnerWaits === true,
+          byCardOnly: run.nukoShowsByCardOnly === true,
+        },
+        brought,
+      ]);
       const ownerWaits =
         !joins && before === "private" && (run.nukoOwnerWaits === true || brought.ownerWaits);
       if (
         !joins &&
         ownerWaits === (run.nukoOwnerWaits === true) &&
+        byCardOnly === (run.nukoShowsByCardOnly === true) &&
         askingRuns.length === (run.nukoAskingRuns?.length ?? 0) &&
         mixedWork === (run.nukoMixedWork === true)
       )
@@ -346,6 +445,7 @@ export const makeNukoRunVisibility = (
         ...withVisibility(run, {
           visibility: joins && before === "private" ? brought.visibility : before,
           ownerWaits,
+          byCardOnly,
           askingRuns,
           mixedWork,
         }),
