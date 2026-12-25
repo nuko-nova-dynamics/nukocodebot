@@ -5,7 +5,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { holdsSecretValue } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
 import {
   ensureOrderWorkers,
@@ -15,10 +14,11 @@ import {
   mayBeANewOrder,
   newOrder,
   orderForLaunch,
+  orderMeant,
   orderOfTurn,
   type Worker,
 } from "./cardOrders.ts";
-import { ensureOrderNames, namedOrder, orderNamed } from "./orderName.ts";
+import { ensureOrderNames, namedOrder, usableOrderName } from "./orderName.ts";
 import { nukoStatusCardSwitch } from "./switch.ts";
 
 interface LaunchInput {
@@ -51,8 +51,11 @@ const botTurn = Effect.gen(function* () {
   return { sql, threads, botThreadId: invocation.thread.threadId, runId: run.id };
 });
 
+const CARD_WAIT_MS = 2_000;
+
 const quietly = <A, E, R>(effect: Effect.Effect<A, E, R>, otherwise: A) =>
   effect.pipe(
+    Effect.timeout(CARD_WAIT_MS),
     Effect.catchCause((cause) =>
       Effect.logWarning("Could not file work for the status card.", { cause }).pipe(
         Effect.as(otherwise),
@@ -73,10 +76,7 @@ export const nukoCardAfterLaunch = Effect.fn("Nuko.cardAfterLaunch")(function* (
         if (worker !== null) yield* fileLaunched(sql, input, { botThreadId, ...worker });
         return NOTHING;
       }
-      const orderName =
-        input.orderName !== undefined && holdsSecretValue(input.orderName)
-          ? undefined
-          : input.orderName;
+      const orderName = usableOrderName(input.orderName);
       const traced = yield* orderForLaunch(sql, threads, botThreadId, runId, orderName);
       const place = worker === null ? undefined : { botThreadId, ...worker };
       const filed = place && (yield* filedWorker(sql, place));
@@ -125,11 +125,12 @@ export const nukoCardOnSend =
     });
 
 export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
-  name: string,
+  asked: string,
   threadId: string,
 ) {
   const turn = yield* botTurn;
-  if (turn === undefined || holdsSecretValue(name)) return false;
+  const name = usableOrderName(asked);
+  if (turn === undefined || name === undefined) return false;
   const { sql, threads, botThreadId, runId } = turn;
   const [place] = yield* sql<{
     readonly environment_id: string;
@@ -140,8 +141,8 @@ export const nameOrderOfWorker = Effect.fn("Nuko.nameOrderOfWorker")(function* (
     WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId}
   `;
   if (place === undefined) return false;
-  const known = yield* orderNamed(sql, botThreadId, name);
   const { given } = yield* orderOfTurn(sql, threads, botThreadId, runId);
+  const known = yield* orderMeant(sql, botThreadId, name, given);
   const run = place.order_id === null ? (place.given_run ?? given) : (given ?? place.given_run);
   const order = known ?? (run === null ? null : yield* newOrder(sql, botThreadId, run, name));
   if (order === null) return false;

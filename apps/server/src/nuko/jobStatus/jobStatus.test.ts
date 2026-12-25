@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
-import { addMemoryControlRule } from "../memory/controlRules.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import {
   bot,
   botRun,
@@ -145,6 +145,16 @@ it.effect("shows one message after five minutes that changes in place until the 
         yield* service.sweep;
         assert.strictEqual((yield* readStatuses(sql))[0]!.text, "No open work right now.");
         assert.strictEqual(last[0]!.id, first!.id);
+
+        const again = RunId.make("run-worker-again");
+        w.runs.set(`${worker}:${again}`, { ordinal: 2, status: "running" });
+        w.shells.get(worker)!.activeRunId = again;
+        yield* service.onDomainEvent(sendMessage(bot, worker, again, "message-again"));
+        yield* TestClock.adjust(6 * MINUTE);
+        yield* service.sweep;
+        const later = yield* readStatuses(sql);
+        assert.deepStrictEqual(states(later), [[`${NAME}: running`]]);
+        assert.strictEqual(later[0]!.id, first!.id);
       }),
     );
   }).pipe(provideSql),
@@ -189,6 +199,10 @@ it.effect("says when the Bot reported an order, by the record's own time", () =>
           shown!.text,
           `**${NAME}:** Reported at ${formatOwnerClockAndZone(iso(START + 8 * MINUTE))}.`,
         );
+        w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
+        w.shells.get(bot)!.activeRunId = botRun;
+        yield* service.sweep;
+        assert.deepStrictEqual(states(yield* readStatuses(sql)), [[`${NAME}: reported`]]);
       }),
     );
   }).pipe(provideSql),
@@ -246,7 +260,7 @@ it.effect("a restart neither loses nor doubles it", () =>
       }),
     );
     const after = yield* readStatuses(sql);
-    assert.deepStrictEqual(states(after), [[`${NAME}: running`]]);
+    assert.deepStrictEqual(states(after), [[`${NAME}: closed`]]);
     assert.strictEqual(after[0]!.id, before!.id);
   }).pipe(provideSql),
 );
@@ -293,6 +307,74 @@ it.effect("leaves out work the owner did not order, and work ordered off the rec
       SELECT 1 FROM orchestration_v2_projection_turn_items WHERE type = 'dynamic_tool'
     `;
     assert.lengthOf(posted, 0);
+  }).pipe(provideSql),
+);
+
+it.effect("an order and its name leave the card once its message is marked private", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        yield* named(sql, worker);
+        yield* TestClock.adjust(5 * MINUTE);
+        yield* service.sweep;
+        assert.deepStrictEqual(states(yield* readStatuses(sql)), [[`${NAME}: running`]]);
+        yield* addMemoryControlRule(
+          {
+            botThreadId: bot,
+            mode: "withhold",
+            excludedMessageIds: [`start-${botRun}`],
+            createdBy: "owner",
+            createdAtMs: START + 5 * MINUTE,
+          },
+          sql,
+        );
+        yield* TestClock.adjust(MINUTE);
+        yield* service.sweep;
+        const shown = yield* readStatuses(sql);
+        assert.lengthOf(shown, 1);
+        assert.notInclude(JSON.stringify(shown), NAME);
+      }),
+    );
+  }).pipe(provideSql, Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
+);
+
+it.effect("shows every order in the text, also when there are many", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    const { environmentId, runId } = linkedAt;
+    const names = ["One", "Two", "Three", "Four", "Five", "Six"];
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        for (const name of names) {
+          const place = { botThreadId: bot, environmentId, threadId: ThreadId.make(name) };
+          const callerRun = { id: botRun, enteredAt: START };
+          const kind = "assignment";
+          yield* service.linkedOpened({
+            ...place,
+            runId,
+            title: name,
+            machine: "vps",
+            kind,
+            callerRun,
+          });
+          yield* nameOrder(sql, bot, `${botRun}#${name}`, name);
+          yield* fileWorker(sql, place, { order: `${botRun}#${name}` });
+        }
+        yield* TestClock.adjust(6 * MINUTE);
+        yield* service.sweep;
+        const [shown] = yield* readStatuses(sql);
+        assert.sameMembers(
+          shown!.text!.split("\n\n"),
+          names.map((name) => `**${name}:** Working.`),
+        );
+      }),
+    );
   }).pipe(provideSql),
 );
 
@@ -690,7 +772,9 @@ it.effect("the switch takes the card away while the server runs, and brings it b
         assert.lengthOf(off!.status.jobs, 0);
         yield* settings.updateSettings({ nukoStatusCard: true });
         yield* service.sweep;
-        assert.deepStrictEqual(states(yield* readStatuses(sql)).at(-1), [`${NAME}: running`]);
+        const on = yield* readStatuses(sql);
+        assert.deepStrictEqual(states(on), [[`${NAME}: running`]]);
+        assert.strictEqual(on[0]!.id, off!.id);
       }),
     );
   }).pipe(provideSql),

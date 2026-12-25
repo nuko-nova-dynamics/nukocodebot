@@ -51,11 +51,14 @@ interface StatusRow {
   readonly version: number;
   readonly anchored_at: string;
   readonly jobs_json: string;
+  readonly text: string;
 }
 
 const SavedJobs = Schema.fromJsonString(Schema.Array(NukoJob));
 const decodeJobs = Schema.decodeUnknownEffect(SavedJobs);
 const encodeJobs = Schema.encodeEffect(SavedJobs);
+
+const SYNC_WAIT_MS = 5_000;
 
 const ensureTable = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_job_status (
@@ -63,7 +66,8 @@ const ensureTable = (sql: SqlClient.SqlClient) => sql`
     item_id TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 0,
     anchored_at TEXT NOT NULL,
-    jobs_json TEXT NOT NULL DEFAULT '[]'
+    jobs_json TEXT NOT NULL DEFAULT '[]',
+    text TEXT NOT NULL DEFAULT ''
   )
 `;
 
@@ -99,8 +103,6 @@ const STATE_WORDS: Record<"running" | "needsInput" | "quiet", string> = {
   quiet: "No news for a while.",
 };
 
-const TEXT_JOBS_MAX = 4;
-
 const isOver = (state: NukoJobState) => state === "reported" || state === "closed";
 
 const stateWords = ({ state, newsAt, movedAt }: NukoJob, bot: string) => {
@@ -113,14 +115,13 @@ const stateWords = ({ state, newsAt, movedAt }: NukoJob, bot: string) => {
 };
 
 const nukoJobStatusText = ({ jobs, more = 0 }: NukoJobStatus, bot: string): string => {
-  const rest = jobs.length + more - TEXT_JOBS_MAX;
   return [
-    ...jobs.slice(0, TEXT_JOBS_MAX).map((job) => {
+    ...jobs.map((job) => {
       const { title, partsReady: ready = 0 } = job;
       const parts = ready === 0 ? "" : ` ${ready} ${ready === 1 ? "part" : "parts"} ready.`;
       return `**${title}:** ${stateWords(job, bot)}${parts}`;
     }),
-    ...(rest > 0 ? [`And ${rest} more.`] : []),
+    ...(more > 0 ? [`And ${more} more.`] : []),
   ].join("\n\n");
 };
 
@@ -153,13 +154,18 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
   const lines = new Map<ThreadId, string>();
 
   const ordersWords = new Map<string, ReadonlyArray<OrchestrationV2ConversationMessage>>();
-  const messagesOf = Effect.fnUntraced(function* (botThreadId: ThreadId, runId: RunId) {
+  const messagesOf = Effect.fnUntraced(function* (
+    botThreadId: ThreadId,
+    runId: RunId,
+    activeRunId: RunId | null,
+  ) {
     const known = ordersWords.get(runId);
     if (known !== undefined) return known;
     const { messages } = yield* projections.getThreadRecords(botThreadId, ["messages"], {
       messageRunIds: [runId],
       messageRoles: ["user"],
     });
+    if (runId === activeRunId) return messages;
     if (ordersWords.size >= 200) ordersWords.clear();
     ordersWords.set(runId, messages);
     return messages;
@@ -233,7 +239,7 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       const stored = all.filter((row) => row.order_id === order);
       const title = yield* namedOrder(sql, botThreadId, order);
       if (title === undefined) continue;
-      const words = yield* messagesOf(botThreadId, runOfOrder(order));
+      const words = yield* messagesOf(botThreadId, runOfOrder(order), activeRunId);
       const { rows, merged } = yield* shownRows(botThreadId, stored, words);
       const first = rows[0];
       if (first === undefined) continue;
@@ -270,7 +276,8 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
         workersState === "waiting" &&
         newsAt !== undefined &&
         now - Date.parse(newsAt) < OPEN_WORK_THRESHOLDS.jobStatusWorkingForMs;
-      const state = botIsOnIt || justEnded ? "running" : workersState;
+      const isWorking = !isOver(workersState) && (botIsOnIt || justEnded);
+      const state = isWorking ? "running" : workersState;
       if (isOver(state) && now - movedAt >= OPEN_WORK_THRESHOLDS.jobStatusLeavesAfterMs) continue;
       jobs.push({
         id: order,
@@ -288,8 +295,8 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
   const sync = Effect.fn("NukoJobStatus.sync")(function* (botThreadId: ThreadId) {
     const now = yield* Clock.currentTimeMillis;
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(now));
-    const [saved] = yield* sql<Pick<StatusRow, "anchored_at" | "jobs_json">>`
-      SELECT anchored_at, jobs_json FROM nuko_job_status
+    const [saved] = yield* sql<Pick<StatusRow, "anchored_at" | "jobs_json" | "text">>`
+      SELECT anchored_at, jobs_json, text FROM nuko_job_status
       WHERE bot_thread_id = ${botThreadId}
     `;
     const isOn = yield* deps.isOn;
@@ -305,8 +312,12 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       lineAt !== undefined &&
       Date.parse(lineAt) > Date.parse(saved.anchored_at);
     const jobsJson = yield* encodeJobs(jobs);
-    const over = jobs.length === 0;
-    if (saved !== undefined && !moves && saved.jobs_json === jobsJson && !over) return;
+    const status = shownStatus(jobs);
+    const text =
+      nukoJobStatusText(status, bot?.title ?? "the Bot") ||
+      (isOn ? "No open work right now." : "The status card is switched off.");
+    if (saved !== undefined && !moves && saved.jobs_json === jobsJson && saved.text === text)
+      return;
 
     const anchoredAt = saved === undefined || moves ? nowIso : saved.anchored_at;
     const [claimed] = yield* sql<Pick<StatusRow, "item_id" | "version">>`
@@ -318,7 +329,6 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
     if (claimed === undefined) return;
     const { item_id: itemId, version } = claimed;
     const id = TurnItemId.make(itemId);
-    const status = shownStatus(jobs);
     const commandId = CommandId.make(`${itemId}:${version}`);
     const anchored = DateTime.makeUnsafe(anchoredAt);
     yield* eventSink.write({
@@ -349,26 +359,26 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
             toolName: `mcp__t3-code__${SEND_TO_USER_TOOL_NAME}`,
             input: {},
             output: {
-              sentMessage:
-                nukoJobStatusText(status, bot?.title ?? "the Bot") ||
-                (isOn ? "No open work right now." : "The status card is switched off."),
+              sentMessage: text,
               [NUKO_JOB_STATUS_OUTPUT_KEY]: status,
             },
           },
         },
       ],
     });
-    if (over) yield* sql`DELETE FROM nuko_job_status WHERE bot_thread_id = ${botThreadId}`;
-    else
-      yield* sql`
-        UPDATE nuko_job_status
-        SET anchored_at = ${anchoredAt}, jobs_json = ${jobsJson}
-        WHERE bot_thread_id = ${botThreadId}
-      `;
+    yield* sql`
+      UPDATE nuko_job_status
+      SET anchored_at = ${anchoredAt}, jobs_json = ${jobsJson}, text = ${text}
+      WHERE bot_thread_id = ${botThreadId}
+    `;
   });
 
   const syncOne = (botThreadId: ThreadId) =>
-    sync(botThreadId).pipe(writing.withPermits(1), Effect.ignoreCause({ log: true }));
+    sync(botThreadId).pipe(
+      writing.withPermits(1),
+      Effect.timeout(SYNC_WAIT_MS),
+      Effect.ignoreCause({ log: true }),
+    );
 
   const onDomainEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
     if (event.type !== "thread.metadata-updated") return;

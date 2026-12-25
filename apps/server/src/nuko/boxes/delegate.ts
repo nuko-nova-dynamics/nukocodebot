@@ -25,6 +25,7 @@ import { taskPrompt } from "../../mcp/delegatedTaskModes.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
+import { usableOrderName } from "../jobStatus/orderName.ts";
 import {
   askBoxToStart,
   type BoxDelegateInput,
@@ -165,7 +166,9 @@ const callerRepository = Effect.fn("Nuko.boxCallerRepository")(function* (
 const withoutBox = (
   input: OrchestratorMcpDelegateTaskInput,
 ): BoxDelegateInput & { readonly target?: OrchestratorMcpDelegateTaskInput["target"] } => {
-  const { isolation: _isolation, botTools: _botTools, target, ...rest } = input;
+  const { isolation: _isolation, botTools: _botTools, target, orderName, ...others } = input;
+  const name = usableOrderName(orderName);
+  const rest = name === undefined ? others : { ...others, orderName: name };
   if (target === undefined) return rest;
   const { box: _box, ...plainTarget } = target;
   return { ...rest, target: plainTarget };

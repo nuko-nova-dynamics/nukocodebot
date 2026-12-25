@@ -12,8 +12,15 @@ import { nukoCardOfMessage } from "../botChat/answerMessage.ts";
 import { trustedContinuationSourceRunId } from "../botTurnNote.ts";
 import { workersBehindMessages } from "../constitution/carriedOrder.ts";
 import type { OpenWorkRow } from "../openWork/openWorkStore.ts";
+import { OPEN_WORK_THRESHOLDS } from "../openWork/thresholds.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { ensureOrderNames, nameOrder, namedOrder, orderNamed } from "./orderName.ts";
+import {
+  ensureOrderNames,
+  nameOrder,
+  namedOrder,
+  orderNamed,
+  usableOrderName,
+} from "./orderName.ts";
 
 export interface CardRow extends OpenWorkRow {
   readonly order_id: string;
@@ -146,6 +153,36 @@ export const newOrder = Effect.fn("NukoOrders.newOrder")(function* (
   return order;
 });
 
+const isOnCard = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  order: string,
+) {
+  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const shownSince = DateTime.formatIso(
+    DateTime.makeUnsafe(now - OPEN_WORK_THRESHOLDS.jobStatusLeavesAfterMs),
+  );
+  const rows = yield* sql`
+    SELECT 1 FROM nuko_open_work AS work
+    JOIN nuko_order_workers AS filed USING (bot_thread_id, environment_id, thread_id)
+    WHERE bot_thread_id = ${botThreadId} AND order_id = ${order} AND task_body IS NULL
+      AND (${sql.in("state", OPEN)} OR changed_at > ${shownSince})
+    LIMIT 1
+  `;
+  return rows.length > 0;
+});
+
+export const orderMeant = Effect.fn("NukoOrders.orderMeant")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  name: string,
+  given: string | null,
+) {
+  const known = yield* orderNamed(sql, botThreadId, name);
+  if (known === undefined || given === null || runOfOrder(known) === given) return known;
+  return (yield* isOnCard(sql, botThreadId, known)) ? known : undefined;
+});
+
 export const orderForLaunch = Effect.fn("NukoOrders.orderForLaunch")(function* <E>(
   sql: SqlClient.SqlClient,
   records: TurnRecords<E>,
@@ -153,8 +190,8 @@ export const orderForLaunch = Effect.fn("NukoOrders.orderForLaunch")(function* <
   latest: RunId,
   name: string | undefined,
 ) {
-  const known = name === undefined ? undefined : yield* orderNamed(sql, botThreadId, name);
   const { behind, given } = yield* orderOfTurn(sql, records, botThreadId, latest);
+  const known = name === undefined ? undefined : yield* orderMeant(sql, botThreadId, name, given);
   if (known !== undefined) return { order: known, given };
   if (given === null) return { order: name === undefined ? behind : null, given };
   return {
@@ -204,8 +241,9 @@ export const fileLaunched = Effect.fn("NukoOrders.fileLaunched")(
     yield* ensureOrderNames(sql);
     if (input.ownWork === true)
       return yield* fileWorker(sql, worker, { order: null, ownWork: true });
-    if (input.orderName === undefined) return;
-    const order = yield* orderNamed(sql, worker.botThreadId, input.orderName);
+    const name = usableOrderName(input.orderName);
+    if (name === undefined) return;
+    const order = yield* orderNamed(sql, worker.botThreadId, name);
     if (order !== undefined) yield* fileWorker(sql, worker, { order });
   },
   Effect.ignoreCause({ log: true }),

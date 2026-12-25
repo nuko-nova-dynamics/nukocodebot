@@ -4,9 +4,7 @@ import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "../baseSchem
 
 export const NUKO_JOB_STATUS_SHOWN_MAX = 10;
 
-export const NukoOrderName = Schema.optional(
-  TrimmedNonEmptyString.check(Schema.isMaxLength(60)),
-).annotate({
+export const NukoOrderName = Schema.optional(Schema.String).annotate({
   description:
     "Bots only: name of the owner's order this is part of, in plain words, max 45 characters. Same name for every worker of it.",
 });

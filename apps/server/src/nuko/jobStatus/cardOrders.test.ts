@@ -1,7 +1,9 @@
 import { assert, beforeEach, it } from "@effect/vitest";
 import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NukoOrderName } from "@t3tools/contracts/nuko/jobStatus";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -273,6 +275,36 @@ it.effect("two orders in one message stay two, and a later worker joins one by n
       const place = { environmentId: "", threadId: step2 };
       yield* later(nukoCardAfterLaunch({ orderName: "find a phone" }, place));
       assert.strictEqual(yield* orderOf(sql, step2), phone);
+    }),
+  ).pipe(provideSql),
+);
+
+it.effect("a new order with the name of one long over is a new order", () =>
+  ordered((sql, w, service) =>
+    Effect.gen(function* () {
+      yield* firstWorkerIsOver(w, service);
+      const asks = inTurn(sql, laterRun, turnOf(typed));
+      const launch = (id: ThreadId) =>
+        asks(nukoCardAfterLaunch({ orderName: NAME }, { environmentId: "", threadId: id }));
+      yield* launch(step2);
+      assert.strictEqual(yield* orderOf(sql, step2), botRun);
+      yield* TestClock.adjust(31 * MINUTE);
+      const fresh = ThreadId.make("thread-fresh");
+      yield* launch(fresh);
+      assert.strictEqual(yield* orderOf(sql, fresh), laterRun);
+    }),
+  ).pipe(provideSql),
+);
+
+it.effect("a name the card cannot use never stops a launch", () =>
+  ordered((sql) =>
+    Effect.gen(function* () {
+      const asks = inTurn(sql, laterRun, turnOf(typed));
+      for (const orderName of ["  ", "Too long ".repeat(20)]) {
+        assert.isTrue(Schema.is(NukoOrderName)(orderName));
+        const place = { environmentId: "", threadId: step2 };
+        assert.isDefined((yield* asks(nukoCardAfterLaunch({ orderName }, place))).orderUnnamed);
+      }
     }),
   ).pipe(provideSql),
 );
