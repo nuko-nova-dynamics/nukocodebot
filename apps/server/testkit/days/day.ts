@@ -119,8 +119,9 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const failedTries = new Map<string, number>();
   const sharedWaits: Array<SharedWait> = [];
   const mayArriveFrom = new Map<string, number>();
-  /** News of the other machine that no look has read yet, and from when a look would tell it. */
-  const unreadLinkedNews = new Map<string, number>();
+  /** News of the other machine that the server has not read yet, and from when it would tell it. */
+  const unreadLinkedNews = new Map<string, { readonly worker: string; readonly from: number }>();
+  const linkedNewsReadAt = new Map<string, number>();
   const idleSince = new Map<string, number>();
   let received = 0;
 
@@ -184,7 +185,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       if (from === undefined || arrivals.get(mark) !== thread) continue;
       mayArriveFrom.delete(mark);
       const free = Math.max(from, idleSince.get(thread) ?? 0);
-      const waited = now - (looks.find((at) => at >= free) ?? now);
+      const mayComeAt = [linkedNewsReadAt.get(mark) ?? -1, ...looks];
+      const waited = now - (mayComeAt.find((at) => at >= free) ?? now);
       if (waited > LATE_MS)
         day.lateNews.push(`${mark} to ${thread}, ${Math.round(waited / 60_000)} minutes late`);
     }
@@ -344,11 +346,12 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const looksAtTheOtherMachine = Effect.fnUntraced(function* (start: number) {
     if (linkedJobs.size === 0) return;
     yield* play(machine.look, Server.updatesGoOut).pipe(Effect.ensuring(linksTheMachine));
-    if (machine.isAway()) return;
-    for (const [mark, from] of unreadLinkedNews) {
-      if (from > start) continue;
+    for (const [mark, { from, worker }] of unreadLinkedNews) {
+      if (machine.readAt(worker) < from) continue;
       unreadLinkedNews.delete(mark);
-      mayArriveFrom.set(mark, start);
+      const readAt = Math.max(from, start);
+      linkedNewsReadAt.set(mark, readAt);
+      mayArriveFrom.set(mark, readAt);
     }
   });
 
@@ -729,7 +732,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     job.lastEnd = how === "completed" || how === "interrupted" ? mark : undefined;
     if (toldAlready) return;
     arrivals.set(mark, job.bot);
-    unreadLinkedNews.set(mark, now + (how === "interrupted" ? LINKED_STOP_PAUSE_MS : 0));
+    const from = now + (how === "interrupted" ? LINKED_STOP_PAUSE_MS : 0);
+    unreadLinkedNews.set(mark, { worker: job.thread, from });
   });
 
   const workingBots = () => BOTS.filter((bot) => working.has(bot));

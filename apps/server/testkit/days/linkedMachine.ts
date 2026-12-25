@@ -35,6 +35,7 @@ interface LinkedRun {
 interface LinkedThread {
   readonly runs: Array<LinkedRun>;
   asks: string | undefined;
+  readAt: number;
 }
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -49,8 +50,10 @@ export const makeLinkedMachine = (onAnswer: (worker: string) => void) => {
   const machine = {
     away: undefined as "asleep" | "forgotten" | undefined,
     lastRun: (thread: string) => threads.get(thread)!.runs.at(-1)!,
+    /** When the server last read this worker. */
+    readAt: (thread: string) => threads.get(thread)!.readAt,
     starts: (thread: ThreadId, now: number) => {
-      const known = threads.get(thread) ?? { runs: [], asks: undefined };
+      const known = threads.get(thread) ?? { runs: [], asks: undefined, readAt: 0 };
       threads.set(thread, known);
       const id = RunId.make(`run:${thread}:${known.runs.length + 1}`);
       known.runs.push({ id, startedAt: iso(now), status: "running", completedAt: null });
@@ -66,7 +69,9 @@ export const makeLinkedMachine = (onAnswer: (worker: string) => void) => {
   };
 
   const reads = (threadId: string, now: number) => {
-    const { asks, runs } = threads.get(threadId)!;
+    const thread = threads.get(threadId)!;
+    const { asks, runs } = thread;
+    thread.readAt = now;
     const last = runs.at(-1)!;
     const read = worker(
       runs
