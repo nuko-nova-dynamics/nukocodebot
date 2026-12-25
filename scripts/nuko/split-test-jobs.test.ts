@@ -16,6 +16,11 @@ const job = (name: string) => {
   const [, body] = ci.split(`\n  ${name}:\n`);
   return body?.split(/\n {2}(?=\S)/)[0] ?? "";
 };
+const step = (name: string, holds: string) =>
+  job(name)
+    .split(/\n {6}- /)
+    .find((text) => `${text}\n`.includes(holds)) ?? "";
+const conditions = (text: string) => text.match(/^ {8}if:.*$/gm) ?? [];
 const everything = { test: true, test_packages: "", test_web: true, test_server: true };
 
 const tracked = NodeChildProcess.execFileSync("git", ["ls-files", "-z"], {
@@ -83,6 +88,12 @@ describe("tests that lint leaves to the split jobs", () => {
       expect(shards.length).toBeGreaterThan(0);
       expect(shards).toEqual(shards.map((_, index) => index + 1));
     }
+    expect(job("test")).toContain("set -o pipefail");
+    expect(SPLIT_TEST_JOBS.map((name) => conditions(step(name, "name: Test\n")))).toEqual([
+      [],
+      [],
+      ["        if: steps.changes.outputs.test_server != 'false'"],
+    ]);
     for (const name of SPLIT_TEST_JOBS) expect(job(name)).not.toContain("continue-on-error");
   });
 
@@ -93,10 +104,9 @@ describe("tests that lint leaves to the split jobs", () => {
     const needs = /needs:\s*\[([^\]]*)\]/.exec(check)?.[1]?.match(/\w+/g) ?? [];
     expect(needs).toEqual(expect.arrayContaining([...SPLIT_TEST_JOBS]));
 
-    const script =
-      /\n {6}- name: .*\n {8}env:\n {10}RESULTS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: \|\n((?: {10}.*\n)+)/.exec(
-        check,
-      );
+    const enforce = `${step("check", "RESULTS: ${{ toJSON(needs) }}\n")}\n`;
+    expect(conditions(enforce)).toEqual([]);
+    const script = /\n {8}run: \|\n((?: {10}.*\n)+)/.exec(enforce);
     const passes = (failed?: string, result = "success") => {
       const gates = Object.fromEntries(needs.map((name) => [name, "true"]));
       const results = needs.map((name) => [
