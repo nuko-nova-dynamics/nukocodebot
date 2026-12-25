@@ -50,8 +50,8 @@ interface Message {
   readonly isCommand: boolean;
 }
 interface Item {
-  readonly message: string;
-  readonly run: string;
+  readonly message: string | null;
+  readonly run: string | null;
   readonly status: string;
   readonly intent: string | null;
 }
@@ -346,7 +346,7 @@ export const checkLine = (
         if (!messages.has(row.value.id)) messages.set(row.value.id, row.value);
       } else if (row.kind === "item") {
         const { message, run: runId, status, intent } = row.value;
-        if (message === null) continue;
+        if (message === null || runId === null) continue;
         const before = items.get(message);
         const run = runs.get(runId);
         items.set(message, row.value);
@@ -442,7 +442,7 @@ export const checkLine = (
                     : until - (idleSince.get(message.id) ?? until) <= MAY_WAIT_IDLE_MS
                       ? "waits: its turn comes next"
                       : undefined
-          : item?.status === "completed" && took.includes(item.run)
+          : item?.status === "completed" && took.includes(item.run ?? "")
             ? "read"
             : now !== undefined && item?.run === now.id
               ? "on its way into the running turn"
@@ -514,21 +514,25 @@ const timelineOf = (
   commands: ReadonlyMap<string, string>,
 ) => {
   const names = new Map<string, string>();
-  const turn = (id: string) => {
+  const turn = (id: string | null) => {
+    if (id === null) return "no turn";
     if (!names.has(id)) names.set(id, `turn ${names.size + 1}`);
     return names.get(id)!;
   };
-  const who = (id: string) =>
-    id === about.id
-      ? "IT"
-      : `${referenceOf(id).slice(0, 4)} (${messages.get(id)?.by ?? "from before the log"})`;
+  const who = (id: string | null) =>
+    id === null
+      ? "a notice without a message"
+      : id === about.id
+        ? "IT"
+        : `${referenceOf(id).slice(0, 4)} (${messages.get(id)?.by ?? "from before the log"})`;
   const runs = new Map<string, Run>();
   const lines: Array<string> = [];
-  let isDone = false;
+  let hasBegun = false;
   for (const row of log) {
     const before = row.kind === "run" ? runs.get(row.value.id) : undefined;
     if (row.kind === "run") runs.set(row.value.id, row.value);
-    if (isDone || row.at < about.at - MINUTE) continue;
+    const isAboutIt = (row.kind === "run" || row.kind === "item") && row.value.message === about.id;
+    if ((hasBegun && !isAboutIt) || row.at < about.at - MINUTE) continue;
     const command = commands.get(row.command ?? "");
     const by = command === undefined ? "" : ` [${command}]`;
     const say = (text: string) =>
@@ -557,10 +561,9 @@ const timelineOf = (
                 : ""
           }`,
         );
-      isDone = run.message === about.id && run.status !== "queued";
+      if (isAboutIt && run.status !== "queued") hasBegun = true;
     }
-    if (row.kind === "item" && row.value.message === about.id && row.value.status === "completed")
-      isDone = true;
+    if (row.kind === "item" && isAboutIt && row.value.status === "completed") hasBegun = true;
   }
   const own = [...runs.values()].find(({ message }) => message === about.id);
   const models = new Set([...runs.values()].slice(-40).map(({ model }) => model));

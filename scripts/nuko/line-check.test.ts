@@ -283,6 +283,23 @@ describe("the check of a Bot's line from its log", () => {
     expect(timeline).not.toMatch(/owners|later|run:/u);
   });
 
+  it("explains a second read, past a notice that has neither a message nor a turn", () => {
+    const log = [
+      writes(0, "owners"),
+      ...reads(1, 1, "owners"),
+      [5, "turn-item.updated", { type: "notification", status: "completed" }] as const,
+      run(30, 1, "owners", "interrupted"),
+      ...reads(31, 2, "owners"),
+    ];
+    const [finding] = check(log).unexplained;
+    const [timeline] = check(log, {}, HOUR, [finding!.reference]).timelines;
+    expect(timeline).toMatch(/IT is completed in turn 1[\s\S]*IT is completed in turn 2/u);
+    const beforeIt = [log[0]!, log[4]!, ...log.slice(1, 4), ...log.slice(5)];
+    expect(check(beforeIt, {}, HOUR, [finding!.reference]).timelines[0]).toMatch(
+      /a notice without a message is completed in no turn/u,
+    );
+  });
+
   it("finds one that no turn read and that does not wait", () => {
     expect(found([...agentsTurnRuns, agentsTurnEnds, writes(70, "owners")])).toEqual([
       "one of the owner's was not read and does not wait",
