@@ -379,6 +379,15 @@ it.effect("private work under a public order's name changes nothing on the card"
         yield* TestClock.adjust(6 * MINUTE);
         yield* service.sweep;
         assert.deepStrictEqual(states(yield* readStatuses(sql)), [[`${NAME}: ended`]]);
+
+        const again = RunId.make("run-worker-private");
+        w.runs.set(`${bot}:${secret}`, { ordinal: 2, status: "running" });
+        w.shells.get(bot)!.activeRunId = secret;
+        w.runs.set(`${worker}:${again}`, { ordinal: 2, status: "running" });
+        w.shells.get(worker)!.activeRunId = again;
+        yield* service.onDomainEvent(sendMessage(bot, worker, again, "message-private"));
+        yield* service.sweep;
+        assert.deepStrictEqual(states(yield* readStatuses(sql)), [[]]);
       }),
     );
   }).pipe(provideSql),

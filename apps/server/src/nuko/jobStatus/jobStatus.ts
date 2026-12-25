@@ -28,6 +28,7 @@ import { formatOwnerClockAndZone, formatOwnerTime } from "../dayReview/time.ts";
 import { OPEN_WORK_THRESHOLDS } from "../openWork/thresholds.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import {
+  askingsOf,
   type CardRow,
   decodeMerged,
   ensureOrderWorkers,
@@ -169,6 +170,23 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       .getThreadRecords(threadId, ["runs"], { latestRunLimit: 8 })
       .pipe(Effect.map(({ runs }) => runs));
 
+  const alsoAskedInPrivate = Effect.fnUntraced(function* (
+    botThreadId: ThreadId,
+    row: CardRow,
+    askings: Effect.Success<ReturnType<typeof askingsOf>>,
+    activeRunId: RunId | null,
+  ) {
+    for (const { environment_id, thread_id, run_id } of askings) {
+      const isThisWorker = environment_id === row.environment_id && thread_id === row.thread_id;
+      if (!isThisWorker || run_id === runOfOrder(row.order_id)) continue;
+      const words = yield* messagesOf(botThreadId, RunId.make(run_id), activeRunId);
+      const [first] = words;
+      const at = first === undefined ? row.started_at : DateTime.formatIso(first.createdAt);
+      if (yield* askedOffTheRecord(sql, botThreadId, at, words)) return true;
+    }
+    return false;
+  });
+
   const shownRows = Effect.fnUntraced(
     function* (
       botThreadId: ThreadId,
@@ -177,6 +195,11 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
       activeRunId: RunId | null,
     ) {
       const merged: Array<Merged[number]> = [];
+      const askings = yield* askingsOf(
+        sql,
+        botThreadId,
+        rows.map((row) => row.thread_id),
+      );
       const shown: Array<CardRow> = [];
       for (const row of rows) {
         const shell =
@@ -184,12 +207,8 @@ export const makeNukoJobStatus = Effect.fn("NukoJobStatus.make")(function* (deps
             ? yield* projections.getThreadShell(ThreadId.make(row.thread_id))
             : null;
         if (nukoIsBot(shell, true)) continue;
-        const { asked_run: asked, order_id: order } = row;
-        const asking =
-          asked === null || asked === runOfOrder(order)
-            ? words
-            : [...words, ...(yield* messagesOf(botThreadId, RunId.make(asked), activeRunId))];
-        if (yield* askedOffTheRecord(sql, botThreadId, row.started_at, asking)) continue;
+        if (yield* askedOffTheRecord(sql, botThreadId, row.started_at, words)) continue;
+        if (yield* alsoAskedInPrivate(botThreadId, row, askings, activeRunId)) continue;
         shown.push(
           shell === null
             ? row

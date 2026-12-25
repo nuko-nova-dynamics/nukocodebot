@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -106,22 +107,25 @@ export const nukoCardOnSend =
   (threadId: ThreadId, environmentId: string) =>
   <A extends object, E, R>(send: Effect.Effect<A, E, R>) =>
     Effect.gen(function* () {
-      const note = yield* quietly(
-        Effect.gen(function* () {
-          const turn = yield* botTurn;
-          if (turn === undefined) return undefined;
-          const { sql, threads, botThreadId, runId } = turn;
-          const worker: Worker = { botThreadId, environmentId, threadId };
-          const filed = yield* filedWorker(sql, worker);
-          if (filed === undefined || filed.own_work === 1) return undefined;
-          if (filed.order_id === null) return nameIt();
-          if (!(yield* mayBeANewOrder(sql, threads, worker, runId))) return undefined;
-          const name = yield* namedOrder(sql, botThreadId, filed.order_id);
-          return name === undefined ? nameIt() : stillUnder(name);
-        }),
-        undefined,
+      const noting = yield* Effect.forkChild(
+        quietly(
+          Effect.gen(function* () {
+            const turn = yield* botTurn;
+            if (turn === undefined) return undefined;
+            const { sql, threads, botThreadId, runId } = turn;
+            const worker: Worker = { botThreadId, environmentId, threadId };
+            const filed = yield* filedWorker(sql, worker);
+            if (filed === undefined || filed.own_work === 1) return undefined;
+            if (filed.order_id === null) return nameIt();
+            if (!(yield* mayBeANewOrder(sql, threads, worker, runId))) return undefined;
+            const name = yield* namedOrder(sql, botThreadId, filed.order_id);
+            return name === undefined ? nameIt() : stillUnder(name);
+          }),
+          undefined,
+        ),
       );
       const sent = yield* send;
+      const note = yield* Fiber.join(noting);
       return note === undefined ? sent : { ...sent, orderUnnamed: note };
     });
 

@@ -26,7 +26,7 @@ import {
 } from "../openWork/OpenWorkService.testkit.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
-import { fileLaunched, fileWorker, orderOfTurn } from "./cardOrders.ts";
+import { askingsOf, fileLaunched, fileWorker, orderOfTurn, recordWork } from "./cardOrders.ts";
 import { nameOrderOfWorker, nukoCardAfterLaunch, nukoCardOnSend } from "./launchCard.ts";
 import { nameOrder } from "./orderName.ts";
 
@@ -208,7 +208,7 @@ it.effect("a scheduled turn has no order, also when the owner writes into it", (
       assert.deepStrictEqual(yield* orderOfTurn(sql, records, bot, laterRun), {
         behind: null,
         given: null,
-        asked: null,
+        asked: [],
       });
     }),
   ).pipe(provideSql),
@@ -300,6 +300,24 @@ it.effect("a new order with the name of one long over is a new order", () =>
       const place = { environmentId: "", threadId: late };
       yield* onNews(nukoCardAfterLaunch({ orderName: NAME }, place));
       assert.strictEqual(yield* orderOf(sql, late), botRun);
+    }),
+  ).pipe(provideSql),
+);
+
+it.effect("a next step keeps every owner turn its worker goes back to", () =>
+  ordered((sql) =>
+    Effect.gen(function* () {
+      const place = { botThreadId: bot, environmentId: "", threadId: worker };
+      const records = turnOf(typed) as unknown as Parameters<typeof recordWork<never>>[1];
+      yield* recordWork(sql, records, place, botRun, false);
+      yield* recordWork(sql, records, place, laterRun, false);
+      const onNews = inTurn(sql, RunId.make("run-bot-3"), turnOf(newsOf(worker)));
+      yield* onNews(nukoCardAfterLaunch({}, { environmentId: "", threadId: step2 }));
+      const askings = yield* askingsOf(sql, bot, [step2]);
+      assert.sameMembers(
+        askings.map(({ run_id }) => run_id),
+        [botRun, laterRun],
+      );
     }),
   ).pipe(provideSql),
 );
