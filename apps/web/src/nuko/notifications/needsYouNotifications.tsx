@@ -1,4 +1,10 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotChatState, NukoQuestionsWaiting } from "@t3tools/contracts/nuko/botChat";
+import { nukoNotifyDecision } from "@t3tools/contracts/nuko/notifications";
+import type { RoutineListResult } from "@t3tools/contracts/nuko/routines";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   createNukoBotsWorkerRequestsAtom,
@@ -6,19 +12,10 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { type NukoRoutineApproval, routineApprovals } from "@t3tools/client-runtime/nuko/routines";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import {
-  type BotAvatarChoice,
-  type EnvironmentId,
-  nukoNotifyDecision,
-  type NukoBotChatState,
-  type NukoQuestionsWaiting,
-  type RoutineListResult,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";

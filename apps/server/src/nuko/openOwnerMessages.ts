@@ -1,11 +1,10 @@
-import {
-  nukoIsBot,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -19,10 +18,11 @@ import type { ProjectionRecords } from "../orchestration-v2/ProjectionStore.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { restartStopRequested } from "../orchestration-v2/RestartContinuation.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
+import { isServerPreCompactionFlushMessage } from "./botCompaction.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "./botChat/replyToSender.ts";
 import { nukoContinues, nukoTurnRunIds } from "./botChat/sharedTurn.ts";
-import { ownerWords } from "./owner.ts";
+import { ownerWords, renderOwnerText } from "./owner.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { nukoIsOwnersNextMessage, nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
 
@@ -31,8 +31,13 @@ type Message = OrchestrationV2ConversationMessage;
 
 const CLAUDE_CODE_FILLER_AFTER_A_CUT = /^no response requested\.?$/iu;
 
+const MEMORY_IS_SAVED = /^flushed\.?$/iu;
+
 const isAnswer = (text: string | undefined) =>
-  text !== undefined && text.trim() !== "" && !CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim());
+  text !== undefined &&
+  text.trim() !== "" &&
+  !CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim()) &&
+  !MEMORY_IS_SAVED.test(text.trim());
 
 const reachedOwner = (item: OrchestrationV2TurnItem) =>
   item.type === "dynamic_tool" &&
@@ -78,7 +83,7 @@ const answersAfter = (
   );
 };
 
-export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
+const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
   threads: Pick<Threads, "getThreadRecords">,
   threadId: ThreadId,
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -136,10 +141,45 @@ const listed = (messages: ReadonlyArray<Message>, shownOfEach: number) =>
     )
     .join("\n");
 
-export const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
+const nukoOpenOwnerMessagesNote = (messages: ReadonlyArray<Message>) =>
   messages.length === 0
     ? ""
     : `\n\n${ownerWords().Name} has no final answer from you yet to:\n${listed(messages, 4_000)}\nAnswer in this turn, even if this chat says that no response was requested. If you already answered one with send_to_user, do not repeat it.`;
+
+const resumedFrom = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: OrchestrationV2Run,
+): OrchestrationV2Run => {
+  const earlier =
+    run.restartBackgroundWorkOnly === true
+      ? undefined
+      : runs.find(
+          ({ id }) => id === (run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId),
+        );
+  return earlier === undefined ? run : resumedFrom(runs, earlier);
+};
+
+const onlyTheOwnersPart = () =>
+  renderOwnerText(
+    " That turn was saving memory when {{owner}} wrote. The memory save is over: do not continue or repeat it, and do not reply FLUSHED. Only finish what {{owner}} asked, and end with the answer to {{owner}}.",
+  );
+
+export const nukoOwedAfterRestart = Effect.fn("Nuko.owedAfterRestart")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  source: OrchestrationV2Run,
+  { settled, lostWork }: { readonly settled: boolean; readonly lostWork: boolean },
+) {
+  const open = settled ? [] : yield* nukoOpenOwnerMessages(threads, threadId, runs, source);
+  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+    messageIds: [resumedFrom(runs, source).userMessageId],
+  });
+  const savedMemory = messages.some(isServerPreCompactionFlushMessage);
+  const lostOwnersWork = lostWork && (source.nukoVisibility ?? "private") !== "private";
+  if (savedMemory && open.length === 0 && !lostOwnersWork) return undefined;
+  return `${savedMemory ? onlyTheOwnersPart() : ""}${nukoOpenOwnerMessagesNote(open)}`;
+});
 
 const SIGNAL = "nuko-owner-unanswered";
 

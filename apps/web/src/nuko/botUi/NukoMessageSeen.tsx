@@ -3,7 +3,7 @@ import {
   createNukoMessageSeenReporter,
   type NukoSeenMessage,
 } from "@t3tools/client-runtime/nuko/bot-chat";
-import { TurnItemId } from "@t3tools/contracts";
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { use, useEffect, useRef } from "react";
 
 import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";

@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { createNukoDesktopPresenceReporter } from "@t3tools/client-runtime/nuko/bot-chat";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { use, useEffect, useRef } from "react";
 
 import { HiddenThreadContext } from "~/components/chat/backgroundThread";

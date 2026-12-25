@@ -1,4 +1,5 @@
-import type { NukoBotChatEvent, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

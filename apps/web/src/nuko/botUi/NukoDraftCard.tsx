@@ -1,15 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
-  type EnvironmentId,
   type NukoBotDraft,
   type NukoBotDraftMail,
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { MailIcon, MessageSquareIcon } from "lucide-react";
 import { useState } from "react";

@@ -1,9 +1,8 @@
-import {
-  nukoIsBot,
-  nukoReportsTo,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { nukoIsBot, nukoReportsTo } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

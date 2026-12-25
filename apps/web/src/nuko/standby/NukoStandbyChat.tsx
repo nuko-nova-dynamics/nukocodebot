@@ -15,13 +15,13 @@ import {
   standbyIdentityKey,
   standbyStateNote,
 } from "@t3tools/client-runtime/nuko/standby-chat";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  MessageId,
-  ScopedThreadRef,
   StandbyBotRef,
   StandbyChatCopy,
   StandbyExchange,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import { T, useGT, useMessages, Var } from "gt-react";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";

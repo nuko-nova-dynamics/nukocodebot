@@ -2,7 +2,8 @@
  * Protected regression tests: a routine that cannot start wakes its Bot.
  */
 import { assert, it } from "@effect/vitest";
-import { MessageId, type OrchestrationV2TurnItem, TurnItemId } from "@t3tools/contracts";
+import { MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -270,7 +271,7 @@ it.effect.each(["read failed", "missing Bot", "archived Bot"] as const)(
         yield* scheduled.runNow({ id: heartbeat.task.id });
         const worker = world.launched.at(-1)!.threadId!;
         const settled = world.finishRun(worker, "failed", "The synthetic model is unavailable.");
-        if (owner === "read failed") world.failNextBotProjectionRead();
+        if (owner === "read failed") world.failNextBotProjectionRead(2);
         if (owner === "missing Bot") world.threads.delete(botId);
         if (owner === "archived Bot") world.bot.archivedAt = "2026-12-05T00:00:00.000Z";
 

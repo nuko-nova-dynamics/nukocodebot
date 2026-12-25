@@ -5,19 +5,21 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   MessageId,
   type NodeId,
-  type NukoBoxOption,
-  nukoBoxSize,
-  nukoIsBot,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBoxOption } from "@t3tools/contracts/nuko/boxOption";
+import { nukoBoxSize } from "@t3tools/contracts/nuko/boxes";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
-  type ProviderDriverKind,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Tool from "effect/ai/Tool";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
@@ -27,6 +29,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -52,7 +55,12 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { boxSnapshot, type BoxLaunchRequest, makeBoxController } from "./controller.ts";
+import {
+  boxSnapshot,
+  type BoxControllerDeps,
+  type BoxLaunchRequest,
+  makeBoxController,
+} from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -118,6 +126,16 @@ const serverCallEncoders: Record<
     encodeBoxChild(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxChild.name))),
 };
 const missingEncoder = () => Effect.fail(encodeFailed("server call"));
+
+export const boxFollowEnd = (
+  sql: SqlClient.SqlClient,
+  bots: Option.Option<Pick<BotService.BotService["Service"], "isBot">>,
+): BoxControllerDeps["followEnd"] =>
+  Effect.fn("Nuko.boxFollowEnd")(function* (input) {
+    if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
+    const { callerThreadId: ownerId, environmentId, threadId, runId, title } = input;
+    yield* workerLaunchClaims(sql).open({ ownerId, environmentId, threadId, runId, title });
+  }, Effect.orDie);
 
 const CLEANUP_RETRY = Duration.minutes(10);
 
@@ -568,19 +586,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         callAsServer(environmentId, ProjectCreate, project),
       answersAs: answersAs(httpClient),
       wake,
-      followEnd: Effect.fn("Nuko.boxFollowEnd")(function* (input) {
-        if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
-        const link = yield* links.get(input.environmentId);
-        if (Option.isSome(link))
-          yield* workerLaunchClaims(sql).open(
-            input.callerThreadId,
-            input.environmentId,
-            DateTime.formatIso(link.value.linkedAt),
-            input.threadId,
-            input.runId,
-            input.title,
-          );
-      }, Effect.orDie),
+      followEnd: boxFollowEnd(sql, bots),
       fork,
       limits,
       snapshot: boxSnapshot(process.env),

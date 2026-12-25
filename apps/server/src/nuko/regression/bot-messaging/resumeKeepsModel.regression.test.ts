@@ -1,4 +1,4 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
@@ -70,7 +70,7 @@ describe("a turn the server resumes by itself runs on the thread's model", () =>
       ...picks,
       Story.when(
         Thread.updateMetadata(worker, {
-          worktreePath: process.cwd(),
+          worktreePath: "/tmp",
           continuation: "resume",
         }),
       ),

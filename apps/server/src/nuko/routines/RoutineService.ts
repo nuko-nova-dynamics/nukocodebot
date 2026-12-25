@@ -2,20 +2,22 @@ import { nukoAnswerCountsNext } from "../answersOwnTurn.ts";
 import { nukoHadSafetyStop } from "../safetyStop.ts";
 import { makePostToOwner } from "../botChat/postToOwner.ts";
 import * as ReadOutcome from "../readOutcome.ts";
-import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Notification,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShell,
+  type ProjectId,
+  type RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoChief, nukoIsBot } from "@t3tools/contracts/nuko";
+import {
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
-  type ProjectId,
   type Routine,
   RoutineError,
   type RoutineApproval,
@@ -30,13 +32,17 @@ import {
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   routineNeedsOwnerNow,
-  type RunId,
-  ScheduledTaskId,
-  type ScheduledTask,
-  type ScheduledTaskError,
-  type ScheduledTaskUpsertSchedule,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  ScheduledTask,
+  ScheduledTaskError,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -110,6 +116,7 @@ import {
   stripWebhookData,
 } from "./checklist.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
+import { heartbeatNeedsOwner, type OwnerNews } from "./heartbeatNeedsOwner.ts";
 import {
   isDreamFallbackStatus,
   nukoDreamFallbackDispatch,
@@ -332,6 +339,7 @@ const wakeText = (input: {
   readonly outcome: SettledResult;
   readonly event: string | null;
   readonly heartbeat?: "listOnly" | "now" | undefined;
+  readonly ownerNews?: ReadonlyArray<string> | null | undefined;
   readonly autoPaused?: boolean | undefined;
 }) =>
   [
@@ -365,7 +373,13 @@ const wakeText = (input: {
         ? [
             "",
             renderOwnerText(
-              "This is your heartbeat, and {{owner}} needs to hear this now if it is a failure, a decision that is {{theirs}}, or a result {{they}} asked for. Check that before you tell {{them}}.",
+              [
+                "This is your heartbeat, and {{owner}} needs to hear this now if {{they}} did not hear it yet:",
+                ...(input.ownerNews?.length
+                  ? input.ownerNews
+                  : ["The heartbeat itself failed."]
+                ).map((news) => `- ${news}`),
+              ].join("\n"),
             ),
           ]
         : []),
@@ -1510,7 +1524,26 @@ const make = Effect.gen(function* () {
         );
       }
     }
-    const needsOwnerNow = routineNeedsOwnerNow(result.text, nukoOwner().name);
+    const ownerName = nukoOwner().name;
+    const marked = routineNeedsOwnerNow(result.text, ownerName);
+    const settledAt = DateTime.formatIso(yield* DateTime.now);
+    let ownerNews: OwnerNews | null = owner === null ? null : { reasons: [], keys: [] };
+    if (owner?.kind === "heartbeat") {
+      if (marked)
+        result = { ...result, text: result.text.trim().split("\n").slice(1).join("\n").trim() };
+      ownerNews = yield* heartbeatNeedsOwner(sql, projections, {
+        botThreadId: owner.botThreadId,
+        taskId: occurrence.taskId,
+        checkedAt: settledAt,
+      });
+      if (ownerNews !== null && ownerNews.reasons.length > 0 && result.kind === "nothing")
+        result = {
+          kind: "attention",
+          text: result.text || "The heartbeat itself found nothing new.",
+        };
+    }
+    const needsOwnerNow =
+      owner?.kind === "heartbeat" ? (ownerNews?.reasons.length ?? 0) > 0 : marked;
     const launchPrompt = routinePromptFromRunText(runPromptText);
     const sight =
       !isBuiltIn && result.kind !== "failed"
@@ -1570,6 +1603,7 @@ const make = Effect.gen(function* () {
               outcome: result,
               event: occurrence.eventText,
               heartbeat,
+              ownerNews: ownerNews?.reasons,
             });
     const unclippedAttention = (finalReply ?? "").trim();
     const dedupAttentionSig =
@@ -1578,7 +1612,6 @@ const make = Effect.gen(function* () {
             [result.text, unclippedAttention, occurrence.eventSig ?? []].flat().join("\n---\n"),
           )
         : null;
-    const settledAt = DateTime.formatIso(yield* DateTime.now);
     const settlement = yield* saveLock.withPermit(
       Effect.gen(function* () {
         const outcomeRow = yield* settleOccurrence(sql, occurrence, {
@@ -1596,7 +1629,8 @@ const make = Effect.gen(function* () {
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
           listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
-          needsOwnerNow,
+          needsOwnerNow: ownerNews === null ? null : needsOwnerNow,
+          ownerNews: ownerNews?.keys,
           mailSeen: sight === null ? null : mailSeenJson(sight, launchPrompt),
           dream: owner?.kind === "dream",
           failureSig,

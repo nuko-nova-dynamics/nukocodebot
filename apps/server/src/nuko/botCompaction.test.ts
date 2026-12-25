@@ -1,16 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
-  IDLE_COMPACTION_TEXT,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { IDLE_COMPACTION_TEXT } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -500,6 +499,28 @@ describe("Nuko Bot compaction", () => {
         Effect.provide(Layer.merge(scopeLayer, flushThreadsLayer)),
       );
       expect(denied.code).toBe("capability_denied");
+
+      const ownerWroteLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed({ activeRunId: runId } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            messages: [
+              {
+                id: flushMessageId,
+                text: nukoPreCompactionFlushText(),
+                createdBy: "agent",
+                creationSource: "server",
+              },
+              {
+                id: MessageId.make("msg:joined"),
+                text: "Send me the plan",
+                createdBy: "user",
+                creationSource: "web",
+              },
+            ],
+          } as never),
+      });
+      yield* nukoGuardSendToUser.pipe(Effect.provide(Layer.merge(scopeLayer, ownerWroteLayer)));
 
       // Normal user turn is allowed to call send_to_user.
       const normalThreadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({

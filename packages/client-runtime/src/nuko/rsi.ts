@@ -8,10 +8,10 @@ import {
   type RsiImprovement,
   type RsiPolicyCheckpoint,
   RsiPolicyKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";

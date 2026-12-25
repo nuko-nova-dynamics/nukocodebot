@@ -1,9 +1,5 @@
-import {
-  type Routine,
-  type RoutineListResult,
-  type RoutineRun,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Routine, RoutineListResult, RoutineRun } from "@t3tools/contracts/nuko/routines";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -71,6 +67,17 @@ describe("routineRunStatus", () => {
         attention: true,
         summary: "Waiting on signing key.",
       },
+    ],
+    [
+      "a heartbeat the server found news for, with no marker",
+      {
+        resultKind: "attention" as const,
+        text: "The backup ran.",
+        handled: false,
+        needsOwnerNow: true,
+      },
+      undefined,
+      { status: "needsYou", needsYou: "result", summary: "The backup ran." },
     ],
     [
       "another owner's NEEDS ALEX NOW, as the server decided",

@@ -1,10 +1,16 @@
-import { CommandId, type EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { makeNukoQuietNotices } from "./wakeNews.ts";
@@ -116,7 +122,7 @@ export const nukoTellLinkedUndelivered = (
   );
 
 export const nukoRetryFailedReplies = Effect.fn("Nuko.retryFailedReplies")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threads: Threads,
 ) {
   const since = DateTime.formatIso(

@@ -1,17 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  MilestoneId,
-  nukoSeenApproval,
-  type OrchestrationV2ServerCommand,
-  ProjectId,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ProjectId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MilestoneId } from "@t3tools/contracts/milestones";
+import { nukoSeenApproval } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

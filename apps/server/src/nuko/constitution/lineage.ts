@@ -2,7 +2,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeZlib from "node:zlib";
 
-import { type EnvironmentId, NUKO_LEGACY_OWNER_VALUE, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_LEGACY_OWNER_VALUE } from "@t3tools/contracts/nuko/ownerValue";
 
 import { ownerRegExp, ownerWords, renderOwnerText } from "../owner.ts";
 
@@ -116,10 +117,12 @@ const SAFE_BRANCH_RE = /^(?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*$/iu;
 /** Only explicit merge/port/target directives authorize a non-default release/hotfix base branch. */
 const TARGET_BRANCH_DIRECTIVE_RE =
   /\b(?:merge(?:d|s|ing)?\s+(?:(?:this|it|the\s+pr|pr\s+#?\d+)\s+)?into|port(?:ing)?\s+(?:(?:this|it|the\s+fix|the\s+change|the\s+prayer\s+fix)\s+)?(?:into|to)|backport(?:ing)?\s+(?:(?:this|it)\s+)?(?:into|to)|ship(?:ping)?\s+(?:(?:this|it|the\s+\S+\s+hotfix)\s+)?into|target(?:ing)?\s+(?:branch\s+)?|open\s+(?:(?:a|the)\s+)?pr\s+(?:into|against|targeting))\s+[`"']?((?:release|hotfix)\/[a-z0-9][a-z0-9._/-]*)[`"']?/giu;
+const REPORTS_NOT_MERGED = String.raw`\bnot\s+merged\b|\bmerge\s+only\b`;
+const NO_LIMIT_ON_A_YES = String.raw`\bnot\s+merged\b(?!\s+(?:until|till|before|unless))|\b(?:squash|rebase)[\s-]+merge\s+only\b(?=(?:\s*,?\s*please)?\s*(?:[.!\n]|$))`;
 const MERGE_WITHHELD_RE = ownerRegExp(
   (name) =>
     new RegExp(
-      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merged?\b|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b|\bmerge\s+only\b`,
+      String.raw`\b(?:don't|do\s+not|never|disable|turn\s+off|stop)\s+(?:auto[- ]?)?merge\b|\b(?:ask|check|confirm|wait)\b[^.\n]{0,40}\b(?:before\s+merg|for\s+(?:my\s+)?(?:ok|yes|approval)\s+(?:to\s+)?merge)|\b(?:after|until)\s+(?:i|${name})\s+(?:review|check|look|approve|confirm)\b|\b(?:hold|skip|no)\s+(?:the\s+)?(?:auto[- ]?)?merge\b|\bnot\s+merge\b|${REPORTS_NOT_MERGED}|\bdraft\s+pr\s+only\b|\bopen\s+(?:a\s+)?(?:draft\s+)?pr\s+only\b|\bstaging\s+only\b`,
       "iu",
     ),
 );
@@ -143,7 +146,7 @@ const CARD_PROMISED_MANUAL_MERGE_RE =
 const EXPLICIT_MERGE_OVERRIDE_RE =
   /\b(?:yes,?\s*(?:auto[- ]?)?merge|merge\s+(?:it|all|them|this|when\s+green)|go\s+ahead\s+and\s+(?:auto[- ]?)?merge|(?:please|ok\s+to|you\s+can|allow|enable)\s+auto[- ]?merge|auto[- ]?merge\s+(?:it|all|them|this|when\s+green))\b/iu;
 const NEGATIVE_CHOICE_RE =
-  /^\s*(?:no\b|nope\b|nah\b|never\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
+  /^\s*(?:no\b|nope\b|nah\b|never\b|not\s+(?:now|yet)\b|wait\b|hold\b|cancel\b|stop\b(?!-)|drop\s+it\b|leave\s+(?:it|them)\b|remind\s+me\b|skip\b|close\s+it\b)/iu;
 const AFFIRMATIVE_CHOICE_RE =
   /\b(?:yes|merge|build|go\s+ahead|do\s+it|get\s+it\s+done|ship\s+it|proceed|all\s+\d+)\b/iu;
 
@@ -172,16 +175,51 @@ const extractTargetGrantBranches = (text: string): ReadonlyArray<string> => {
   return [...found].toSorted();
 };
 
+const PICKED_LABEL_RE = /^[A-F]\.\s+/u;
+const YES_TO_MERGE_RE = /^(?:yes,?\s+merge\b|skip\s+[^,.\n]+,\s*(?:ship|merge)\s+it\b)/iu;
+const NOT_IF_IT_FAILS_RE =
+  /\bif\s+(?:it|one|any|something|anything|that)(?:\s+of\s+them)?\s+fails,\s+I\s+(?:don't|do\s+not)\s+merge\s+(?:it|them|that\s+one)\b/giu;
+const DETAIL_WAITS_RE =
+  /^\s*(?:(?:never|not\s+(?:now|yet)|wait|hold|cancel|stop)\b(?!-)|(?:no|nope|nah)(?:\s*[,.;:!]|\s+[^.\n]{0,30}\b(?:wait|hold|stop|yet)\b))/iu;
+
+interface PickedChoice {
+  readonly label: string;
+  readonly details: ReadonlyArray<string>;
+}
+
+const choicesOf = (optionLines: ReadonlyArray<string>): ReadonlyArray<PickedChoice> => {
+  const choices: Array<{ readonly label: string; readonly details: Array<string> }> = [];
+  for (const line of optionLines) {
+    const text = line.trim();
+    if (PICKED_LABEL_RE.test(text))
+      choices.push({ label: text.replace(PICKED_LABEL_RE, ""), details: [] });
+    else choices.at(-1)?.details.push(text);
+  }
+  return choices;
+};
+
+const declines = ({ label, details }: PickedChoice): boolean =>
+  (NEGATIVE_CHOICE_RE.test(label) && !YES_TO_MERGE_RE.test(label)) ||
+  details.some((detail) => DETAIL_WAITS_RE.test(detail));
+
+const withholds = ({ label, details }: PickedChoice): boolean => {
+  const isYes = YES_TO_MERGE_RE.test(label) && !holdsMerge(label);
+  return [label, ...details].some((text) =>
+    holdsMerge(isYes ? text.replace(NOT_IF_IT_FAILS_RE, " ") : text),
+  );
+};
+
 /**
  * Splits a `nukoQuestionAnswerText` message (`> question\n>\n> A. label\n\nA`) into its quoted
  * question, the picked option labels/details, and the owner's own reply text.
  */
-const splitCardAnswer = (
+export const splitCardAnswer = (
   text: string,
 ): {
   readonly isCardAnswer: boolean;
   readonly quotedQuestion: string;
   readonly pickedOptions: ReadonlyArray<string>;
+  readonly choices: ReadonlyArray<PickedChoice>;
   readonly replyText: string;
 } => {
   const normalized = normalizeQuotes(text);
@@ -193,7 +231,13 @@ const splitCardAnswer = (
     i += 1;
   }
   if (quotedLines.length === 0) {
-    return { isCardAnswer: false, quotedQuestion: "", pickedOptions: [], replyText: normalized };
+    return {
+      isCardAnswer: false,
+      quotedQuestion: "",
+      pickedOptions: [],
+      choices: [],
+      replyText: normalized,
+    };
   }
   while (i < rawLines.length && (rawLines[i] ?? "").trim() === "") i += 1;
   // Drop trailing server-quoted Nuko notes (`> Nuko: ...`) from replyText.
@@ -220,13 +264,20 @@ const splitCardAnswer = (
       isCardAnswer: true,
       quotedQuestion: quotedLines.join("\n"),
       pickedOptions: [],
+      choices: [],
       replyText,
     };
   }
   const quotedQuestion = quotedLines.slice(0, sepIdx).join("\n");
   const optionLines = quotedLines.slice(sepIdx + 1).filter((line) => line.trim() !== "");
   const pickedOptions = optionLines.map((line) => line.replace(/^[A-F]\.\s+/u, "").trim());
-  return { isCardAnswer: true, quotedQuestion, pickedOptions, replyText };
+  return {
+    isCardAnswer: true,
+    quotedQuestion,
+    pickedOptions,
+    choices: choicesOf(optionLines),
+    replyText,
+  };
 };
 
 export interface OwnerHoldWords {
@@ -236,7 +287,7 @@ export interface OwnerHoldWords {
 
 const MAX_QUOTE_CHARS = 300;
 
-const quoteHold = (text: string): string => {
+export const quoteHold = (text: string): string => {
   const line = text.replace(/\s+/gu, " ").trim();
   if (line.length <= MAX_QUOTE_CHARS) return line;
   const at = (MERGE_WITHHELD_RE().exec(line) ?? ASKS_FIRST_RE.exec(line))?.index ?? 0;
@@ -258,7 +309,8 @@ export const evaluateSingleOwnerMessage = (
   readonly allowedBaseBranches: ReadonlyArray<string>;
   readonly hold?: OwnerHoldWords;
 } => {
-  const { isCardAnswer, quotedQuestion, pickedOptions, replyText } = splitCardAnswer(rawOwner);
+  const { isCardAnswer, quotedQuestion, pickedOptions, choices, replyText } =
+    splitCardAnswer(rawOwner);
   // Strip only the standalone option-letter line ("A" or "B, C") emitted when options were picked;
   // never strip leading letters from free-text replies like "Don't merge it".
   const typedReply =
@@ -266,7 +318,7 @@ export const evaluateSingleOwnerMessage = (
       ? replyText.replace(/^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u, "").trim()
       : replyText;
   const pickedJoined = pickedOptions.join("\n");
-  const declinedPicked = pickedOptions.some((opt) => NEGATIVE_CHOICE_RE.test(opt));
+  const declinedPicked = choices.some(declines);
   const declinedTyped = isCardAnswer && typedReply !== "" && NEGATIVE_CHOICE_RE.test(typedReply);
   const explicitLift =
     !declinedPicked &&
@@ -275,7 +327,7 @@ export const evaluateSingleOwnerMessage = (
       (pickedOptions.length > 0 && EXPLICIT_MERGE_OVERRIDE_RE.test(pickedJoined)));
   const cardWithheld =
     isCardAnswer && CARD_PROMISED_MANUAL_MERGE_RE.test(quotedQuestion) && !explicitLift;
-  const optionWithheld = pickedJoined !== "" && holdsMerge(pickedJoined);
+  const optionWithheld = choices.some(withholds);
   const replyWithheld = holdsMerge(typedReply);
   const mergeWithheld =
     declinedPicked || declinedTyped || cardWithheld || optionWithheld || replyWithheld;
@@ -324,6 +376,32 @@ export const ownerSaid = (text: string): string => {
 /** Returns true when an owner message or card reply withholds automatic merging. */
 export const ownerMessageWithholdsMerge = (text: string): boolean =>
   evaluateSingleOwnerMessage(text.trim()).mergeWithheld;
+
+const SERVER_NOTE_RE = /^>\s*Nuko: .*$/gmu;
+const NAMES_PULL_REQUEST_RE = /\bPRs?\b|\bpull\s+requests?\b|\/pull\/\d|#\d/iu;
+const MERGE_WORDS_RE = new RegExp(
+  [
+    String.raw`\bmerg|\bdeploy|\bpublish|\breleas|\bship|\bproduction\b|\binstall|\blaunch|\broll(?:s|ed|ing)?[\s-]*(?:it\s+|them\s+)?out\b|\bapp\s+update`,
+    String.raw`\b(?:go|goes|going|went|is|are|put|puts)\s+(?:\S+\s+){0,4}live\b`,
+    String.raw`\bpubli[cq]|\bfusion|\bmezcl|\bdespl[ie]|\blanz|\binstal|\bproducci|\ben\s+vivo\b|\ben\s+l[ií]nea\b`,
+  ].join("|"),
+  "iu",
+);
+
+export const speaksOfMerging = (text: string): boolean => MERGE_WORDS_RE.test(text);
+
+export const isNoWithoutMergeWords = (text: string): "nowhere" | "in the card" | undefined => {
+  const { choices, replyText } = splitCardAnswer(text.trim());
+  const isPickOnly = /^[A-F](?:\s*,\s*[A-F])*$/u.test(replyText);
+  if (choices.length === 0 || !isPickOnly || choices.some(withholds)) return undefined;
+  const card = text.replace(SERVER_NOTE_RE, "");
+  return speaksOfMerging(card) || NAMES_PULL_REQUEST_RE.test(card) ? "in the card" : "nowhere";
+};
+
+export const ownerMessageMayAllowMerge = (text: string): boolean =>
+  !ownerMessageWithholdsMerge(text) ||
+  evaluateSingleOwnerMessage(text.replace(new RegExp(NO_LIMIT_ON_A_YES, "giu"), " ").trim())
+    .explicitLift;
 
 /**
  * Derives a server-attested task merge grant from a Bot turn that the owner started (typed messages

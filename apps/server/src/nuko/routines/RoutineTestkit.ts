@@ -3,21 +3,23 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Notification,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2RestartCancelledBackgroundWork,
-  type OrchestrationV2TurnItem,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
-  type ThreadBotConfig,
-  type ThreadPullRequestLink,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2CreationSource,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Notification,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2RestartCancelledBackgroundWork,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -125,7 +127,7 @@ export const makeRoutineWorld = () => {
   let clock = 1;
   /** When false, a wake or a posted message is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
-  let failBotProjection = false;
+  let failBotProjections = 0;
   let failProjectRead = false;
   /** When set, every launch fails creating its thread with this cause. */
   let launchFailure: unknown = null;
@@ -360,8 +362,8 @@ export const makeRoutineWorld = () => {
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     findThread: (threadId) =>
       Effect.suspend(() => {
-        if (threadId === botId && failBotProjection) {
-          failBotProjection = false;
+        if (threadId === botId && failBotProjections > 0) {
+          failBotProjections -= 1;
           return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
         }
         return Effect.succeed((threads.get(threadId) ?? null) as never);
@@ -534,8 +536,8 @@ export const makeRoutineWorld = () => {
     setDeliverWakes: (value: boolean) => {
       deliverWakes = value;
     },
-    failNextBotProjectionRead: () => {
-      failBotProjection = true;
+    failNextBotProjectionRead: (count = 1) => {
+      failBotProjections = count;
     },
     failLaunches: (cause: unknown) => {
       launchFailure = cause;

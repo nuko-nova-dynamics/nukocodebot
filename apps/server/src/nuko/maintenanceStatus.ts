@@ -1,13 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Names a worker's attempt file as scripts/nuko/catch-up.ts does.
 import * as NodeCrypto from "node:crypto";
 import { nukoBotRoster } from "./botRoster.ts";
-import {
-  CommandId,
-  MessageId,
-  OrchestratorMcpFailure,
-  ThreadId,
-  nukoChief,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoChief } from "@t3tools/contracts/nuko";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +15,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";

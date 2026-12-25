@@ -2,12 +2,12 @@ import {
   CommandId,
   MessageId,
   EnvironmentId,
-  nukoIsBot,
-  type OrchestrationV2ThreadShell,
-  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -500,7 +500,13 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         ) {
           const claims = workerLaunchClaims(sql);
           const pending = yield* Effect.gen(function* () {
-            yield* claims.open(launcher, "", null, shell.id, first.runId!, shell.title);
+            yield* claims.open({
+              ownerId: launcher,
+              environmentId: "",
+              threadId: shell.id,
+              runId: first.runId!,
+              title: shell.title,
+            });
             return yield* sql`SELECT 1 FROM nuko_open_work WHERE thread_id = ${shell.id}
               AND environment_id = '' AND id LIKE 'launch:%' AND state = 'claimed' LIMIT 1`;
           }).pipe(Effect.option);
@@ -539,7 +545,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
       hasOpenBotQuestion: aux.hasOpenBotQuestion,
       hasPendingBackgroundTasks:
-        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id)),
+        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id, undefined, true)),
       blockedOnThreadWait: shell.blockedOnThreadWait === true,
       hasHeldEnd: aux.hasHeldEnd,
       hasPendingBotWait: aux.hasPendingBotWait,

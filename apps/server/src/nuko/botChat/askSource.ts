@@ -1,12 +1,10 @@
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   NukoBotDraft,
   NukoBotQuestionAnswer,
   NukoBotQuestionOption,
-  ProviderUserInputAnswers,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import { ownerWords, renderOwnerText } from "../owner.ts";

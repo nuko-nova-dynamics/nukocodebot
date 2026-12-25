@@ -1,10 +1,6 @@
-import type {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  PeerLinkCreateInput,
-  PeerLinkError,
-  ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkCreateInput, PeerLinkError } from "@t3tools/contracts/peerLink";
 import type * as Tool from "effect/ai/Tool";
 import type * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

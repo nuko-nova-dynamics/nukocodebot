@@ -1,8 +1,5 @@
-import {
-  AuthOrchestrationReadScope,
-  NUKO_PUSH_WS_METHODS,
-  sessionGrantsScope,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, sessionGrantsScope } from "@t3tools/contracts/auth";
+import { NUKO_PUSH_WS_METHODS } from "@t3tools/contracts/nuko/push";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

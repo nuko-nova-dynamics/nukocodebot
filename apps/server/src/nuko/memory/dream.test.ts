@@ -1,18 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, describe, it } from "@effect/vitest";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BotError, type ThreadBotConfig } from "@t3tools/contracts/bots";
 import {
-  BotError,
-  MessageId,
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
-  ProviderInstanceId,
   ROUTINE_NOTHING_TO_REPORT,
-  RunId,
-  ScheduledTaskId,
-  ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -28,7 +24,6 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables, setDeliveryRow } from "../botChat/store.ts";
-import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
@@ -300,14 +295,6 @@ describe("nightly dream routine", () => {
         yield* routines.reconcile();
         assert.isNull(yield* findDreamRun(sql, launch.commandId));
         assert.isTrue(yield* nukoSkipRestartContinuation(launch.threadId!));
-        assert.isTrue(
-          yield* nukoSkipRestartContinuation(botId, {
-            id: `pre-compact-flush:${botId}:run-1`,
-            text: nukoPreCompactionFlushText(),
-            createdBy: "agent",
-            creationSource: "server",
-          }),
-        );
       }).pipe(Effect.provide(dreamTestLayer(world)));
     },
   );

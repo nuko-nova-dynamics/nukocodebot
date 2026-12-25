@@ -1,4 +1,4 @@
-import type { NukoSidebarLayout } from "@t3tools/contracts";
+import type { NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
 import { describe, expect, it } from "vite-plus/test";
 
 import { nukoCreateSection, nukoDeleteSection, nukoEmptySidebarLayout } from "./botRoster.ts";

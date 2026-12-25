@@ -1,12 +1,6 @@
-import {
-  CommandId,
-  type EnvironmentId,
-  type NukoApprovalQuestion,
-  type NukoSeenApproval,
-  nukoIsBot,
-  type OrchestrationV2Command,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type NukoApprovalQuestion, nukoIsBot, type NukoSeenApproval } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";

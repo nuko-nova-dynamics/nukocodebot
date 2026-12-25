@@ -1,12 +1,15 @@
 import {
   CommandId,
   type MessageId,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadProjection,
   type RunId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -23,10 +26,12 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 import { nukoHolderOf } from "../nuko/heldReports.ts"; // nuko:
 import { nukoChatOwnedSources } from "../nuko/nukoChatRunIds.ts";
+import { NUKO_NEXT_TURN_STATUSES, nukoNextTurnStarts } from "../nuko/nextTurnStarts.ts"; // nuko:
 import { nukoWithholdPrivateWake } from "../nuko/privateTurn.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+const NUKO_JOIN_CHECK_MS = 500; // nuko:
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -229,6 +234,19 @@ export const layer = Layer.effectDiscard(
               Effect.forkScoped,
             );
             return;
+          }
+          // nuko: sent while the next turn starts, it would wait behind that turn and the whole queue.
+          const next = yield* threads.getThreadRecords(
+            request.threadId,
+            ["runs", "providerTurns"],
+            {
+              includeLatestExecutedRun: true,
+              runStatuses: NUKO_NEXT_TURN_STATUSES,
+              runningProviderTurnsOnly: true,
+            },
+          );
+          if (nukoNextTurnStarts(next, yield* DateTime.now)) {
+            return yield* requests.offer({ ...request, delayMs: NUKO_JOIN_CHECK_MS });
           }
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",

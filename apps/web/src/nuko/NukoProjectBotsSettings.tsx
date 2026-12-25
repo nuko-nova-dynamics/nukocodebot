@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { nukoBotsLookingAfter } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { nukoBotsLookingAfter } from "@t3tools/contracts/nuko/botProjects";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 

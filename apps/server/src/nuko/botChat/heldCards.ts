@@ -1,13 +1,16 @@
-import { type NukoBotQuestionOption, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotQuestionOption } from "@t3tools/contracts/nuko/botChat";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import {
   addMemoryControlRule,
+  detectIncognitoDirective,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
+  readActiveControlRules,
 } from "../memory/controlRules.ts";
 import { isPrivateText } from "../memory/privateText.ts";
 import {
@@ -60,6 +63,27 @@ export const withholdIncognitoAnswer = Effect.fn("NukoBotChat.withholdIncognitoA
       createdAtMs: nowMs,
     },
     sql,
+  );
+});
+
+export const askedOffTheRecord = Effect.fn("NukoBotChat.askedOffTheRecord")(function* (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  askedAt: string,
+  asking: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+) {
+  const nowMs = Date.parse(askedAt);
+  const rules = (yield* readActiveControlRules(sql, botThreadId, {
+    modes: ["incognito", "withhold"],
+    nowMs,
+  })).filter((rule) => rule.mode === "withhold" || rule.createdAtMs <= nowMs);
+  return (
+    isIncognitoActiveForTurn(botThreadId, "", nowMs, rules) ||
+    asking.some(
+      ({ id, text }) =>
+        detectIncognitoDirective(text) ||
+        rules.some(({ excludedMessageIds }) => excludedMessageIds.includes(id)),
+    )
   );
 });
 

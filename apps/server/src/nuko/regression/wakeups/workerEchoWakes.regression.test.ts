@@ -2,9 +2,9 @@
  * Protected regression tests: a worker reply that only echoes the Bot's own message never wakes it.
  */
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import {
   isReplyEchoOfStarter,
@@ -126,7 +126,7 @@ it.effect(
   "#645 drops pure echo runs in nukoWorkerReplyFields so they never wake the watching Bot",
   () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const threadId = ThreadId.make("thread:echo-worker");
       const botId = ThreadId.make("bot:nico");
       const botEnv = EnvironmentId.make("env:home-server");

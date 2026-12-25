@@ -6,11 +6,9 @@ import {
   nukoApprovalDeliveryStatus,
   nukoWaitForApprovalDelivery,
 } from "@t3tools/client-runtime/nuko/approval-rules";
-import {
-  AuthOrchestrationOperateScope,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Haptics from "expo-haptics";
 import { T, useGT, Var } from "gt-react-native";

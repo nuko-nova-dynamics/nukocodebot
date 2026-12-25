@@ -5,12 +5,7 @@ import {
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -18,7 +13,13 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -26,6 +27,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result"; // nuko:
 import * as Deferred from "effect/Deferred";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -1418,6 +1420,105 @@ it.effect("startup ends the provider turn of a native child root it cancels", ()
   }).pipe(Effect.provide(layerRecoveryTest)),
 );
 
+it.effect("startup ends provider work a deleted thread left open", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const deleted = yield* createThread("deleted-open-work", { deletedAt: now });
+    const unreadable = yield* createThread("deleted-unreadable-work", { deletedAt: now });
+    const live = yield* createThread("live-open-work");
+    for (const threadId of [deleted, unreadable, live]) {
+      const providerThreadId = ProviderThreadId.make(`provider-thread:${threadId}`);
+      const providerSessionId = ProviderSessionId.make(`session:${threadId}`);
+      const base = { threadId, driver, providerInstanceId, occurredAt: now };
+      yield* projections.apply({
+        ...base,
+        id: EventId.make(`event:${threadId}:session`),
+        type: "provider-session.updated",
+        payload: {
+          id: providerSessionId,
+          driver,
+          providerInstanceId,
+          status: "ready",
+          cwd: "/workspace",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilities,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      yield* projections.apply({
+        ...base,
+        id: EventId.make(`event:${threadId}:provider-thread`),
+        type: "provider-thread.updated",
+        payload: {
+          id: providerThreadId,
+          appThreadId: threadId,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* projections.apply({
+        ...base,
+        id: EventId.make(`event:${threadId}:provider-turn`),
+        type: "provider-turn.updated",
+        payload: {
+          id: ProviderTurnId.make(`provider-turn:${threadId}`),
+          providerThreadId,
+          nodeId: NodeId.make(`node:${threadId}`),
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+    }
+    // A row that is not JSON must not stop the cleanup of the others.
+    yield* sql`
+      UPDATE orchestration_v2_projection_provider_sessions SET payload_json = '{'
+      WHERE thread_id = ${unreadable}
+    `;
+
+    yield* recovery.reconcile("startup");
+
+    const statuses = (threadId: ThreadId) => sql`
+      SELECT turn.status AS turn, json_extract(turn.payload_json, '$.status') AS turnPayload,
+        turn.completed_at AS turnEndedAt, thread.status AS thread, session.status AS session
+      FROM orchestration_v2_projection_provider_turns AS turn
+      JOIN orchestration_v2_projection_provider_threads AS thread USING (thread_id)
+      JOIN orchestration_v2_projection_provider_sessions AS session USING (thread_id)
+      WHERE turn.thread_id = ${threadId}
+    `;
+    assert.deepEqual(yield* statuses(deleted), [
+      {
+        turn: "cancelled",
+        turnPayload: "cancelled",
+        turnEndedAt: DateTime.formatIso(now),
+        thread: "idle",
+        session: "stopped",
+      },
+    ]);
+    // Only a deleted thread's turn is ended by its thread.
+    assert.equal((yield* statuses(live))[0]?.turn, "running");
+  }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
 const adapter = {
   instanceId: providerInstanceId,
   driver,
@@ -1727,6 +1828,37 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
     yield* orchestrator.recoverDelegatedTasks;
     yield* Deferred.succeed(activated, undefined);
     yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).runOnce();
+    // nuko: the result waits until the resumed turn runs or has ended.
+    const resumed = Option.getOrThrow(
+      yield* orchestrator.streamDomainEventsFrom(0).pipe(
+        Stream.filterMap((event) =>
+          event.type === "run.created" && event.payload.restartContinuationOfRunId === cut.id
+            ? Result.succeed(event.payload)
+            : Result.failVoid,
+        ),
+        Stream.runHead,
+      ),
+    );
+    yield* TestClock.adjust("1 second");
+    const statuses = Effect.map(orchestrator.getThreadProjection(parentThreadId), ({ runs }) =>
+      runs.map((run) => [run.status, run.restartContinuationOfRunId]),
+    );
+    assert.deepEqual(yield* statuses, [
+      ["cancelled", undefined],
+      ["starting", cut.id],
+    ]);
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("cut-parent:resumed-ends"),
+          type: "run.updated",
+          threadId: parentThreadId,
+          runId: resumed.id,
+          occurredAt: now,
+          payload: { ...resumed, status: "completed", startedAt: now, completedAt: now },
+        },
+      ],
+    });
     yield* orchestrator.streamDomainEventsFrom(0).pipe(
       Stream.filter(
         (event) =>
@@ -1736,18 +1868,13 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
       ),
       Stream.take(1),
       Stream.runDrain,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))), // nuko:
     );
-
-    const { runs } = yield* orchestrator.getThreadProjection(parentThreadId);
-    assert.deepEqual(
-      runs.map((run) => [run.status, run.restartContinuationOfRunId]),
-      [
-        ["cancelled", undefined],
-        ["starting", cut.id],
-        ["queued", undefined],
-      ],
-      "the cut turn's continuation runs, with the result queued behind it",
-    );
+    assert.deepEqual(yield* statuses, [
+      ["cancelled", undefined],
+      ["completed", cut.id],
+      ["starting", undefined],
+    ]);
   }).pipe(
     Effect.provide(
       ProviderReplayHarness.layerWithRegistry(

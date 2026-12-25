@@ -1,4 +1,5 @@
-import { nukoApprovalOffers, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoApprovalOffers } from "@t3tools/contracts/nuko/notifications";
 import * as Effect from "effect/Effect";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";

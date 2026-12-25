@@ -5,19 +5,17 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
-  type ServerSettings,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -119,7 +117,9 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
       lastRunOrdinal: 1,
       handoffIds: [],
       forkedFrom: null,
-      pendingBackgroundTasks: options.backgroundWork ? [{ taskId: "bg", kind: "command" }] : [],
+      pendingBackgroundTasks: options.backgroundWork
+        ? [{ taskId: "bg", kind: "background_task" }]
+        : [],
       createdAt: startedAt,
       updatedAt: completedAt,
     },
@@ -463,6 +463,75 @@ it.effect(
           assert.lengthOf(yield* bot.compactions, 1);
         }),
       );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { wrote: "wrote", ownerWrote: true, compactions: 0 },
+  { wrote: "did not write", ownerWrote: false, compactions: 1 },
+])(
+  "a cut flush the owner $wrote in is followed by $compactions /compact",
+  ({ ownerWrote, compactions }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("flush-cut");
+      const bot = yield* setup({
+        id: threadId,
+        bot: true,
+        usedTokens: 150_000,
+        expiresInMs: minute,
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const flushed = yield* forkNextFlush(threadId);
+          yield* bot.start;
+          yield* TestClock.adjust(1);
+          yield* Fiber.join(flushed);
+        }),
+      );
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const [flush] = yield* bot.flushes;
+      const run = (yield* store.getThreadRecords(threadId, ["runs"])).runs.find(
+        ({ userMessageId }) => userMessageId === flush!.id,
+      )!;
+      const now = yield* DateTime.now;
+      const base = { threadId, runId: run.id, driver, occurredAt: now };
+      if (ownerWrote)
+        yield* store.apply({
+          ...base,
+          id: EventId.make("flush-cut:joined"),
+          type: "message.updated",
+          payload: {
+            ...flush!,
+            id: MessageId.make("flush-cut:joined"),
+            text: "Which plan is cheaper?",
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+      yield* store.apply({
+        ...base,
+        id: EventId.make("flush-cut:cut"),
+        type: "run.updated",
+        payload: {
+          ...run,
+          providerThreadId: ProviderThreadId.make(`claude:${threadId}`),
+          status: "cancelled",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const compacted = yield* forkNextCompaction(threadId);
+          yield* bot.start;
+          yield* TestClock.adjust(1);
+          yield* Effect.raceFirst(
+            Fiber.join(compacted),
+            TestClock.withLive(Effect.sleep("2 seconds")),
+          );
+        }),
+      );
+      assert.lengthOf(yield* bot.compactions, compactions);
     }).pipe(Effect.provide(layerTest)),
 );
 

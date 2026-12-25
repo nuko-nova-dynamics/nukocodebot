@@ -2,12 +2,12 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  type MilestoneEvent,
-  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -698,11 +698,11 @@ it.effect("keeps a worker's local launch out of the task queue and fences a late
         );
         yield* service.onDomainEvent(sent("run:thread:local:ordinal:3", "follow-up"));
         yield* claims.follow(worker, "", child, "run:thread:local:ordinal:2");
-        yield* claims.finish(original, true);
+        yield* claims.finish(original, "completed");
         const current = (yield* claims.pending)[0]!;
         assert.strictEqual(current.run_id, "run:thread:local:ordinal:3");
         assert.isFalse(yield* claims.current(original));
-        yield* claims.finish(current, true);
+        yield* claims.finish(current, "completed");
         assert.lengthOf(yield* claims.pending, 0);
       }),
     );

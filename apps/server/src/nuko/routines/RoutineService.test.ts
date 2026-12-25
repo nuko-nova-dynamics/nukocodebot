@@ -1,14 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import {
   MessageId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type OrchestrationV2TurnItem,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1196,7 +1195,11 @@ it.effect(
         );
         yield* scheduled.runNow({ id: routine.task.id });
         const worker = world.launched[0]!.threadId!;
-        const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+        const first = world.finishRun(
+          worker,
+          "completed",
+          "NEEDS OWNER NOW\nVerify is running in the background.",
+        );
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: first.id,
@@ -1229,6 +1232,8 @@ it.effect(
         const result = (yield* routineOf(routine.task.id)).lastResult;
         assert.strictEqual(result?.kind, "nothing");
         assert.strictEqual(result?.text, "Merged and verified.");
+        const [run] = (yield* routineOf(routine.task.id)).recentRuns ?? [];
+        assert.isFalse(run?.needsOwnerNow);
         assert.lengthOf(world.sent, 1);
       }),
     );

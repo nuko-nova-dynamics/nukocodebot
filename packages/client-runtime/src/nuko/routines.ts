@@ -1,11 +1,15 @@
+import type {
+  EnvironmentId,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
   NUKO_ROUTINE_WS_METHODS,
-  type ProjectId,
   type Routine,
   type RoutineAwayPauseState,
   type RoutineListResult,
@@ -14,11 +18,9 @@ import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   isRoutineNeedsNowLine,
   routineNeedsOwnerNow,
-  type ScheduledTaskId,
-  type ScheduledTaskUpsertSchedule,
-  type ThreadId,
-} from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/nuko/routines";
+import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
+import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 
@@ -326,6 +328,7 @@ export interface RoutineRunView {
   readonly summary: string | null;
 }
 
+const ANY_NEEDS_NOW_LINE = /^NEEDS [A-Z]+(?: [A-Z]+)* NOW$/u;
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
 /**
@@ -346,7 +349,8 @@ function routineRunSummary(run: RoutineRun): string | null {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  const lines = (runNeedsOwnerNow(run) ? nonEmpty.slice(1) : nonEmpty).filter(
+  const marked = runNeedsOwnerNow(run) && ANY_NEEDS_NOW_LINE.test(nonEmpty[0] ?? "");
+  const lines = (marked ? nonEmpty.slice(1) : nonEmpty).filter(
     (line) => !isRoutineNeedsNowLine(line, null),
   );
   const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];

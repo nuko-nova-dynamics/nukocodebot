@@ -84,6 +84,7 @@ export const nukoRunVisibilityFields = {
   nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
   nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
   nukoOwnerWaits: Schema.optional(Schema.Literal(true)),
+  nukoShowsByCardOnly: Schema.optional(Schema.Literal(true)),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
   nukoMixedWork: Schema.optional(Schema.Literal(true)),
 };

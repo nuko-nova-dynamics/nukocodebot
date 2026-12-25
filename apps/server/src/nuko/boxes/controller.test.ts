@@ -4,19 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  PeerLinkError,
-  ProjectId,
-  RunId,
-  ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { ServerSettings } from "@t3tools/contracts/settings";
 import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -44,7 +40,9 @@ import {
   MAX_LIVE_BOXES,
   maxLiveBoxes,
 } from "./limits.ts";
+import { ensureOpenWorkTable, workerLaunchClaims } from "../openWork/openWorkStore.ts";
 import { isManagedBox, managedBoxes } from "./registry.ts";
+import { boxFollowEnd } from "./service.ts";
 import { boxStore, insertBox, readBox, updateBox } from "./store.ts";
 
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
@@ -206,6 +204,7 @@ const harness = Effect.fn(function* (
   } = {},
 ) {
   const sql = yield* boxStore;
+  yield* ensureOpenWorkTable(sql);
   const wakes: Array<{ readonly key: string; readonly text: string; readonly outcome: string }> =
     [];
   const forwarded: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
@@ -214,7 +213,6 @@ const harness = Effect.fn(function* (
   const prepared: Array<{ readonly tool: string; readonly params: Record<string, unknown> }> = [];
   const identified: Array<Record<string, unknown>> = [];
   const delivered: Array<Record<string, unknown>> = [];
-  const followed: Array<Record<string, unknown>> = [];
   const attached: Array<{
     readonly parentEnvironmentId: string;
     readonly input: Record<string, unknown>;
@@ -267,7 +265,7 @@ const harness = Effect.fn(function* (
     registerProject,
     answersAs: () => Effect.succeed(boxEnv),
     wake: (input) => (options.wake ?? ((land) => land))(Effect.sync(() => void wakes.push(input))),
-    followEnd: (input) => Effect.sync(() => void followed.push(input)),
+    followEnd: boxFollowEnd(sql, Option.none()),
     // Inline, so a test sees provisioning finish before launch answers.
     fork: options.fork ?? ((effect) => effect),
     limits:
@@ -308,7 +306,6 @@ const harness = Effect.fn(function* (
     unlinks,
     identified,
     delivered,
-    followed,
     attached,
   };
 });
@@ -1531,18 +1528,24 @@ it.effect("a thread that appears while its box is being closed keeps the box, op
 it.effect("a box task a restart left unrecorded goes on as a thread its parent hears of", () =>
   Effect.gen(function* () {
     const instabox = fakeInstabox();
-    const { controller, sql, wakes, followed } = yield* harness(
-      listingThreads(instabox, () => idleThread),
-    );
+    const { controller, sql, wakes } = yield* harness(listingThreads(instabox, () => idleThread));
     yield* cutShortDelegate(instabox, sql);
     yield* updateBox(sql, "cut", { environment_id: boxEnv, box_url: "https://box.example" });
     yield* controller.sweep();
     expect(wakes.map((wake) => wake.key)).toEqual(["nuko-box:cut:ready"]);
     assert.include(wakes[0]?.text ?? "", startedThere);
-    expect(followed).toMatchObject([
-      { callerThreadId: caller, environmentId: boxEnv, threadId: startedThere, runId: "first-run" },
+    const box = yield* readBox(sql, "cut");
+    expect(yield* workerLaunchClaims(sql).pending).toMatchObject([
+      {
+        bot_thread_id: caller,
+        environment_id: boxEnv,
+        thread_id: startedThere,
+        run_id: "first-run",
+        title: box?.box_name,
+        launch_owner_run: null,
+      },
     ]);
-    expect(yield* readBox(sql, "cut")).toMatchObject({
+    expect(box).toMatchObject({
       state: "ready",
       kind: "launch",
       parent_thread_id: null,
