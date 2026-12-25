@@ -26,7 +26,7 @@ import { delegatedTaskRuns, lostWorkList } from "../orchestration-v2/RestartBack
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { ownerGone } from "./autoSettle/launchClaims.ts";
 import { askedOffTheRecord } from "./botChat/heldCards.ts";
-import { nukoTurnRunIds } from "./botChat/sharedTurn.ts";
+import { nukoContinues, nukoIsSameTurn } from "./botChat/sharedTurn.ts";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
@@ -316,23 +316,40 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
   });
 });
 
+const turnOf = Effect.fnUntraced(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  last: OrchestrationV2Run,
+) {
+  const turn = [last];
+  for (let run = last; ;) {
+    const earlierId = nukoContinues(run);
+    if (earlierId === undefined || turn.some(({ id }) => id === earlierId)) return turn;
+    const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [earlierId] });
+    const earlier = runs.find(({ id }) => id === earlierId);
+    if (earlier === undefined || !nukoIsSameTurn(earlier, run)) return turn;
+    turn.push(earlier);
+    run = earlier;
+  }
+});
+
 const startedOffTheRecord = Effect.fn("Nuko.lostWorkStartedOffTheRecord")(
   function* (
     sql: SqlClient,
     threads: Pick<Threads, "getThreadRecords">,
     threadId: ThreadId,
-    runs: ReadonlyArray<OrchestrationV2Run>,
     run: OrchestrationV2Run,
   ) {
-    const turn = nukoTurnRunIds(runs, run);
+    const turn = yield* turnOf(threads, threadId, run);
     const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
-      messageRunIds: turn,
+      messageRunIds: turn.map(({ id }) => id),
       messageRoles: ["user"],
     });
     const now = yield* DateTime.now;
-    const times = runs
-      .filter(({ id }) => turn.includes(id))
-      .flatMap((part) => [part.startedAt ?? part.requestedAt, part.completedAt ?? now]);
+    const times = turn.flatMap((part) => [
+      part.startedAt ?? part.requestedAt,
+      part.completedAt ?? now,
+    ]);
     for (const at of times)
       if (yield* askedOffTheRecord(sql, threadId, DateTime.formatIso(at), messages)) return true;
     return false;
@@ -370,7 +387,10 @@ export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(fun
 ) {
   const bot = yield* threads.getThreadShell(threadId);
   if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return;
-  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {});
+  const launchedIn = lost.work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]));
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+    runIds: [...new Set([lost.runId, ...launchedIn])],
+  });
   const run = runs.find(({ id }) => id === lost.runId);
   if (run === undefined) return;
   const work = (yield* Effect.forEach(lost.work, (stopped) =>
@@ -378,7 +398,7 @@ export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(fun
       const launcher = runs.find(({ id }) => id === stopped.runId);
       if (launcher === undefined || !ownerSees(launcher)) return [];
       if (!(yield* startedAfterHeJoined(threads, threadId, launcher, stopped))) return [];
-      return (yield* startedOffTheRecord(sql, threads, threadId, runs, launcher))
+      return (yield* startedOffTheRecord(sql, threads, threadId, launcher))
         ? [{ kind: stopped.kind, label: "off the record" }]
         : [stopped];
     }),
