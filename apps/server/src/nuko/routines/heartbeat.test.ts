@@ -647,9 +647,7 @@ it.effect.each([
         yield* store.transition("deploy", { ...expect, states: ["ended"] }, "reported", at);
         yield* store.open({ ...job, runId: two, byOwner: second }, "followUp");
         const later = { states: ["running"], round: 2, runId: two } as const;
-        assert.isTrue(
-          yield* store.transition("deploy", later, "ended", at, { outcome: "failed" }),
-        );
+        assert.isTrue(yield* store.transition("deploy", later, "ended", at, { outcome: "failed" }));
         yield* TestClock.adjust("2 minutes");
         yield* runOnce(world, heartbeat.task.id, FINDING);
         const { text } = world.sent.at(-1)!;
