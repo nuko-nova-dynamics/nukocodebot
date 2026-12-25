@@ -237,6 +237,9 @@ try {
 } catch (error) {
   parentPort.postMessage({ type: "unavailable", ...describe(error) });
 }
+const DELAY = Number(process.env.NUKO_COMMIT_DELAY || 0);
+const nap = new Int32Array(new SharedArrayBuffer(4));
+const slowCommit = () => { if (DELAY > 0 && !workerData.readOnly) Atomics.wait(nap, 0, 0, DELAY); };
 const statements = new Map();
 const prepare = (sql, cached) => {
   if (!cached) return { statement: db.prepare(sql) };
@@ -275,6 +278,7 @@ parentPort.on("message", (request) => {
     const counts = batch ? [] : undefined;
     for (const query of batch ?? [request]) {
       sql = query.sql;
+      if (/^\\s*COMMIT\\b/i.test(sql)) slowCommit();
       operation = "prepare";
       const entry = prepare(sql, query.cached);
       const { statement } = entry;
@@ -320,6 +324,7 @@ parentPort.on("message", (request) => {
     }
     if (pendingBatch) Atomics.wait(received, 0, 0);
     if (atomic) {
+      slowCommit();
       db.exec("COMMIT");
       atomic = false;
     }
