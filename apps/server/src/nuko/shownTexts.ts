@@ -107,6 +107,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   let settled: Text | undefined;
   let newest: Text | undefined;
   let thenSaved: Text | undefined;
+  let overtaken: Text | undefined;
   let final: Text | undefined;
   let last: Text | undefined;
   let lastAnswer: Text | undefined;
@@ -126,7 +127,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   const answerSoFar = () => final ?? settled;
   const showSettled = () => {
     if (asker === "bot" && (!open || onlyFinalAnswer)) {
-      if (open && final !== settled) show(final);
+      if (open) show(final === settled ? overtaken : (final ?? overtaken));
       decide(open ? settled : answerSoFar(), "bot");
     } else if (open) {
       show(final);
@@ -163,7 +164,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
         }
       }
       if (fromOwner || !open) final = undefined;
-      settled = newest = thenSaved = undefined;
+      settled = newest = thenSaved = overtaken = undefined;
       wrote = true;
       continue;
     }
@@ -183,10 +184,19 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     }
     newest = thenSaved = undefined;
     if (isBotTextWithoutContent(item.text)) continue;
-    if (!isFinished(item) || sent.has(item.text.trim())) continue;
+    if (!isFinished(item)) {
+      if (final === undefined) last = item;
+      if (asker === "bot" && open && onlyFinalAnswer) {
+        overtaken = settled ?? overtaken;
+        settled = undefined;
+      } else if (!onlyFinalAnswer) settled = undefined;
+      continue;
+    }
+    if (sent.has(item.text.trim())) continue;
     if (opensAt !== -1 && index < opensAt) above.push(item);
     const isAnswer = item.phase === undefined || item.phase === "final_answer";
     settled = isAnswer ? item : undefined;
+    overtaken = undefined;
     newest = item;
     if (final !== undefined && item.phase !== "final_answer") continue;
     if (item.phase === "final_answer") final = item;
@@ -207,10 +217,14 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
   }
 
   if (turn.end === "running") return { decided, closing: undefined };
-  const finished = answerSoFar() ?? (asker === "bot" ? undefined : thenSaved);
+  const finished = answerSoFar() ?? overtaken ?? (asker === "bot" ? undefined : thenSaved);
   const answer = onlyFinalAnswer ? finished : last;
   if (!open) {
     if (asker === "bot") decide(finished, "bot");
+    return { decided, closing: undefined };
+  }
+  if (answer !== undefined && !isFinished(answer)) {
+    decide(answer, "also");
     return { decided, closing: undefined };
   }
   const quoted =
