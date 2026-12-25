@@ -53,6 +53,7 @@ import {
   nukoShouldDropMaintenanceDispatch,
 } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoNextTurnStarts } from "../nuko/nextTurnStarts.ts"; // nuko:
 import { nukoMessageSkills, nukoRunsAsCommand } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
@@ -10792,6 +10793,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
+      }
+      // nuko: the turn this result was sent into ended meanwhile, so its sender tries again.
+      if (
+        delegatedCompletion !== undefined &&
+        dispatchMode.type !== "steer_active" &&
+        nukoNextTurnStarts(projection, yield* DateTime.now)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The next turn is starting. Delegated completion delivery joins it once it runs.",
+        });
       }
     }
     const notification =
