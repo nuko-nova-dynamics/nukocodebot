@@ -491,6 +491,8 @@ const startedWorker = (sql: SqlClient.SqlClient) => sql`(
   OR (state = 'abandoned' AND skip_reason = ${HANDED_OFF_REASON})
 )`;
 
+const ownerNewsJson = (keys: ReadonlyArray<string> = []) => JSON.stringify(keys);
+
 export const checkedForOwner = (sql: SqlClient.SqlClient) => sql`(
   state = 'settled'
   AND (needs_owner_now = 1 OR (needs_owner_now = 0 AND result_kind = 'attention'))
@@ -1031,7 +1033,7 @@ export const settleOccurrence = (
             owner_news = (
               SELECT NULLIF(json_group_array(DISTINCT news.value), '[]') FROM (
                 SELECT value FROM json_each(owner_news)
-                UNION ALL SELECT value FROM json_each(${JSON.stringify(result.ownerNews ?? [])})
+                UNION ALL SELECT value FROM json_each(${ownerNewsJson(result.ownerNews)})
               ) AS news
             ),
             needs_owner_now = CASE
