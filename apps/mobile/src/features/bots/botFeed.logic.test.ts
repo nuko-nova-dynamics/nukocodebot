@@ -1234,6 +1234,7 @@ describe("createBotFeedDeriver", () => {
         creationSource: "mobile",
       }),
       message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+      message("a-live-flushed", "assistant", 4, "FLUSHED", rLiveHuman),
     ];
     const liveRunning: ThreadFeedLatestRun = {
       runId: rLiveHuman,
@@ -1248,6 +1249,7 @@ describe("createBotFeedDeriver", () => {
     expect(liveDev.rows.map((row) => [row.id, nukoSystemActivityOf(row)])).toEqual([
       ["nuko-action:a-orphan-mem", "background-activity"],
       ["u-live", null],
+      ["a-live-flushed", "system-reply"],
     ]);
   });
 

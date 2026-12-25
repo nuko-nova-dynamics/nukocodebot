@@ -1658,6 +1658,7 @@ describe("deriveBotTimelineRows", () => {
         creationSource: "web",
       }),
       message("a-live-streaming", "assistant", 3, "Working on it...", rLiveHuman),
+      message("a-live-flushed", "assistant", 4, "FLUSHED", rLiveHuman),
     ];
     expect(
       chatRows({ timelineEntries: liveEntries, isWorking: true, runningRunId: rLiveHuman }).map(
@@ -1677,6 +1678,7 @@ describe("deriveBotTimelineRows", () => {
     expect(liveDevRows.map((row) => [row.id, row.nukoSystemActivity ?? null])).toEqual([
       ["w-orphan-mem", "background-activity"],
       ["u-live", null],
+      ["a-live-flushed", "system-reply"],
     ]);
   });
 

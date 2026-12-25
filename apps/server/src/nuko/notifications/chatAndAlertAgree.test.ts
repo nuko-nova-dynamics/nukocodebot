@@ -354,6 +354,8 @@ const EXPECTED: ReadonlyArray<readonly [Start, ReadonlyArray<Step>, ReadonlyArra
   ["final only", ["comment", "note", "saved"], []],
   ["private", ["comment", "note", "owner", "plain", "saved"], [5]],
   ["private", ["owner", "final", "note", "final saved"], [3]],
+  ["private", ["owner", "comment", "note"], [3]],
+  ["private", ["owner", "comment", "note", "saved"], [3]],
   ["private", ["comment", "tool", "plain", "owner"], []],
 ];
 
