@@ -255,7 +255,6 @@ const senderOf = ({
   nukoAnswerBy: _answerBy,
   nukoOwnWorker: _ownWorker,
   nukoNeedsAnswer: _needsAnswer,
-  nukoCutByAgent: _cutByAgent,
   ...message
 }: Message) => withMessageSenderNote(message, "").trim();
 

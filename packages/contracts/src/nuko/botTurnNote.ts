@@ -211,7 +211,6 @@ export function nukoRenderBotTurnNote(
     readonly nukoAnswerBy?: "reply" | "tool" | undefined;
     readonly nukoOwnWorker?: true | undefined;
     readonly nukoNeedsAnswer?: boolean | undefined;
-    readonly nukoCutByAgent?: true | undefined;
     readonly senderThreadId?: string | undefined;
     readonly linkedSender?:
       | { readonly environmentId: string; readonly threadId: string }
@@ -222,10 +221,7 @@ export function nukoRenderBotTurnNote(
   text: string,
   leadingCommand: boolean,
 ): string | undefined {
-  if (!agent)
-    return message.nukoCutByAgent === true && !leadingCommand
-      ? `[T3 Code: another agent stopped your turn before you answered this message from ${nukoBotTurnMarkers().name}, so it comes to you again. Something you had started may have taken effect. Check before you send, pay, post, merge or repeat anything.]\n\n${text}`
-      : undefined;
+  if (!agent) return undefined;
   const body = nukoAgentText(text);
   if (leadingCommand || senderNote === undefined) return body === text ? undefined : body;
   const group = message.nukoBotGroup;

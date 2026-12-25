@@ -55,7 +55,7 @@ const turnEnds = [
 ];
 const anotherBotStops = [stopsBot(other, bot), turnEnds];
 const answered = [
-  Story.turnStarts(bot, /another agent stopped your turn[^]*Which hall is free/),
+  Story.turnStarts(bot, /Which hall is free[^]*another agent stopped your turn/),
   answers(bot, "The big one."),
   later,
 ];
@@ -124,6 +124,19 @@ describe("a turn with the owner's message that another Bot stops", () => {
       "2613e49d34 the Bot gets that message again and answers, when $when",
       ({ when, steps }) =>
         story(`${when}, core ${core}`, { core }, steps, answered, assertNotices(0)),
+    );
+
+    it.effect("2613e49d34 a skill the owner started comes back with the same warning", () =>
+      story(
+        `a skill, core ${core}`,
+        { core },
+        ownerStarts(bot, "$file-pr for the menu page"),
+        anotherBotStops,
+        Story.turnStarts(bot, /^\$file-pr for the menu page\n\n.*another agent stopped your turn/),
+        answers(bot, "It is open."),
+        later,
+        assertNotices(0),
+      ),
     );
 
     it.effect("2613e49d34 what the owner wrote first is answered first", () =>

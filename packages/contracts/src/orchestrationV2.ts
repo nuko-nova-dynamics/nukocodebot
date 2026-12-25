@@ -811,7 +811,6 @@ export function withMessageSenderNote(
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
     readonly nukoOwnWorker?: true | undefined; // nuko: the reading Bot launched the sender
     readonly nukoNeedsAnswer?: boolean | undefined; // nuko: what the sender said
-    readonly nukoCutByAgent?: true | undefined; // nuko: it comes back after an agent's stop
     readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
