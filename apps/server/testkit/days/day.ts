@@ -376,6 +376,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     backgroundWork.splice(backgroundWork.indexOf(work), 1);
     if (work.listed) yield* listsBackgroundWork(bot, listedWork(bot));
     note(`background work of ${bot} reports: BG${work.id}`);
+    arrivals.set(`BG${work.id}`, bot);
     yield* play(Server.backgroundWorkEnds(bot, work.turn.id as RunId, `BG${work.id}X finished`));
   });
 

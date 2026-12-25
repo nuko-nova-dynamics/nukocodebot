@@ -72,6 +72,19 @@ export const judge = Effect.fnUntraced(function* (
     if (turn.reply === undefined || !isBot(turn.thread)) continue;
     const bot = turn.thread as ThreadId;
     const text = `Closing words RE${turn.reply}X.`;
+    const way = `${turn.kind} | ${ledger.whyOwed(turn)}`;
+    const { messages } = yield* story.projection(bot);
+    const stored = messages.filter(
+      (message) => message.role === "assistant" && message.text === text,
+    );
+    if (stored.length === 0) {
+      found.push({
+        check: "LOST",
+        way: "the answer was not saved",
+        detail: `${bot} RE${turn.reply}, ${way}`,
+      });
+      continue;
+    }
     let shown = "";
     yield* story.play(
       Story.perform(
@@ -84,7 +97,6 @@ export const judge = Effect.fnUntraced(function* (
     const seenIn =
       shown === "yes" ? CHAT : CHAT.filter((place) => shown.split(" ").includes(place));
     const owed = ledger.isOwed(turn.id);
-    const way = `${turn.kind} | ${ledger.whyOwed(turn)}`;
     const detail = `${bot} RE${turn.reply}, turn with ${marksOf(turn).join(" ") || "no news"}, shown: ${shown}`;
     if (owed && seenIn.length === 0 && (yield* saysWorkStopped(turn)))
       notes.push({ about: "TOLD", way: "the chat says that the work was stopped", detail });
@@ -93,11 +105,7 @@ export const judge = Effect.fnUntraced(function* (
       notes.push({ about: "PARTLY SHOWN", way: `${way} | ${shown}`, detail });
     if (!owed && seenIn.length > 0)
       notes.push({ about: "SHOWN, NOT OWED", way: turn.kind, detail });
-    const { messages } = yield* story.projection(bot);
-    const stored = messages.filter(
-      (message) => message.role === "assistant" && message.text === text,
-    );
-    if (stored.length !== 1)
+    if (stored.length > 1)
       found.push({ check: "DOUBLED", way, detail: `${detail}, stored ${stored.length} times` });
   }
 
