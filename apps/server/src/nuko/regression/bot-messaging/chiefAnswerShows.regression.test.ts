@@ -61,7 +61,12 @@ const restarts: Nested = [
   Story.advance("5 seconds"),
   Story.turnStarts(guide, /Continue where you left off/),
 ];
-const worksFor = (byOwner: OpenWorkOrigin, worker = painter, at = "1970-01-01T00:00:00.000Z") =>
+const worksFor = (
+  byOwner: OpenWorkOrigin,
+  worker = painter,
+  at = "1970-01-01T00:00:00.000Z",
+  kind: "assignment" | "followUp" = "assignment",
+) =>
   Story.perform(
     `the Bot gives ${worker} work`,
     Effect.gen(function* () {
@@ -79,7 +84,7 @@ const worksFor = (byOwner: OpenWorkOrigin, worker = painter, at = "1970-01-01T00
           byOwner,
           at,
         },
-        "assignment",
+        kind,
       );
     }),
   );
@@ -106,6 +111,16 @@ const privacyRulesCannotBeRead = Story.perform(
     resetMemoryControlStoreForTest();
   }),
 );
+const laterJobFor = (byOwner: OpenWorkOrigin): Nested => [
+  Story.perform(
+    "the painter's first job is reported",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE nuko_open_work SET state = 'reported'`;
+    }),
+  ),
+  worksFor(byOwner, painter, undefined, "followUp"),
+];
 const becameHisBeforeTheUpgrade = Story.perform(
   "an older server made the work his",
   Effect.gen(function* () {
@@ -170,6 +185,10 @@ describe("the chief answers a card for the owner", () => {
     ["work he ordered led to the card", [worksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds]],
     ["of two workers the one he ordered asked", bothEndAndOneAsks(painter)],
     [
+      "a later job he ordered led to the card",
+      [worksFor(OPEN_WORK_NOT_OWNER), laterJobFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds],
+    ],
+    [
       "a second job he gave the same worker led to the card",
       [worksFor(OPEN_WORK_BY_OWNER), worksFor(OPEN_WORK_BY_OWNER), painterEnds, asksAndEnds],
     ],
@@ -200,6 +219,10 @@ describe("the chief answers a card for the owner", () => {
       [worksFor(OPEN_WORK_NOT_OWNER), painterEnds, asksAndEnds],
     ],
     ["the one of two workers he did not order", bothEndAndOneAsks(plumber)],
+    [
+      "a later job he did not order, of a worker whose first job was his",
+      [worksFor(OPEN_WORK_BY_OWNER), laterJobFor(OPEN_WORK_NOT_OWNER), painterEnds, asksAndEnds],
+    ],
     [
       "work he did not order, though its worker got work from him later",
       [
