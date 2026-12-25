@@ -316,6 +316,17 @@ export const nukoRestartedRows = (
   ];
 };
 
+const emptyRows = (createdWithTheMessage: OrchestrationV2AppThread): OwnerRows => ({
+  thread: createdWithTheMessage,
+  runs: [],
+  messages: [],
+  turnItems: [],
+  providerTurns: [],
+  providerThreads: [],
+  providerSessions: [],
+  runtimeRequests: [],
+});
+
 class OwnerTurnError extends Schema.TaggedError<OwnerTurnError>()("NukoOwnerTurnError", {
   threadId: Schema.String,
   cause: Schema.Defect(),
@@ -506,11 +517,36 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const latest = latestExecutedRun(rows.runs);
     if (latest === null || latest.providerInstanceId === instanceId)
       return yield* nukoLimitedUntil({ ...rows, modelSelection, workedSince });
-    const all = yield* projectionStore.getThreadRecords(rows.thread.id, ["runs", "turnItems"], {
+    const threadId = rows.thread.id;
+    const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["error"],
     });
-    const runs = all.runs.filter((run) => run.providerInstanceId === instanceId);
-    return yield* nukoLimitedUntil({ ...all, runs, modelSelection, workedSince });
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const limitedRunIds = new Set(
+      turnItems.flatMap((item) =>
+        item.type === "error" &&
+        item.runId !== null &&
+        item.failure.class === "usage_limit" &&
+        item.failure.resetAt != null &&
+        Date.parse(item.failure.resetAt) > now
+          ? [item.runId]
+          : [],
+      ),
+    );
+    const limited = (yield* Effect.forEach(limitedRunIds, (id) =>
+      projectionStore.getRun(threadId, id),
+    )).filter((run) => run?.providerInstanceId === instanceId);
+    if (limited.length === 0) return undefined;
+    const [lastThere] = yield* deps.sql<{ readonly run_id: RunId }>`
+      SELECT run_id FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${threadId} AND provider_instance_id = ${instanceId}
+        AND status <> 'queued'
+        AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+      ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC
+      LIMIT 1
+    `;
+    const runs = limited.flatMap((run) => (run?.id === lastThere?.run_id && run ? [run] : []));
+    return yield* nukoLimitedUntil({ runs, turnItems, modelSelection, workedSince });
   });
 
   const plannedFor = Effect.fnUntraced(function* (rows: OwnerRows) {
@@ -542,7 +578,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
   ) {
     const { thread, runs } = rows;
     const active = runs.findLast(isActiveRun);
-    const mayAskWhoWaits = arriving === undefined ? active === undefined : arriving.wantsToStop;
+    const mayAskWhoWaits =
+      runs.length > 0 && (arriving === undefined ? active === undefined : arriving.wantsToStop);
     const queued = runs.filter(({ status }) => status === "queued");
     const { owed, openRunId } = mayAskWhoWaits
       ? yield* readOwed(thread.id, queued.length)
@@ -781,6 +818,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         const run = runOf(id);
         if (target === undefined || run === undefined) continue;
         if (yield* join(threadId, run, target)) return true;
+        yield* lookLater(threadId, "again", LOOK_AGAIN_MS);
+        return false;
       }
       if (kind === "OwnerStillWaits" && openRunId !== undefined)
         yield* tellOwnerStillWaits(threadId, openRunId);
@@ -1181,6 +1220,10 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         back,
         source === undefined ? [] : [source.id],
         command.nukoAutoBotReply === true ? command : undefined,
+      ).pipe(
+        Effect.catchTags({
+          ProjectionStoreThreadNotFoundError: () => Effect.succeed(emptyRows(thread)),
+        }),
       )),
       thread,
     };
