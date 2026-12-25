@@ -17,6 +17,7 @@ import {
 const bot = Thread.ref("bot-guide");
 const QUESTION = "Which plan is cheaper?";
 const ANSWER = "The small plan.";
+const BOTH = "The small plan, and it renews in May.";
 const EARLIER = "The garden opens at nine.";
 
 const story = (name: string) => Story.make({ name, continueThreadsAfterServerUpdate: true });
@@ -198,12 +199,12 @@ describe("a restart that cuts a turn that saves memory", () => {
       ...sentButNotTaken("When does it renew?"),
       ...restarts,
       ...Story.turnStarts(bot, /memory save is over(?!.*renew).*Which plan is cheaper\?/su),
-      ...answers(bot, ANSWER),
-      ...Story.turnStarts(bot, /^(?!.*memory save).*When does it renew\?/su),
-      ...answers(bot, "In May."),
-      assertOwnerSees(bot, ANSWER),
-      assertOwnerSees(bot, "In May."),
-      ...ended(ANSWER, "In May."),
+      Story.call(Provider.steerTurn, { threadId: bot, text: /When does it renew\?/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(bot, { status: "completed" })),
+      ...answers(bot, BOTH),
+      assertOwnerSees(bot, BOTH),
+      ...ended(BOTH),
     ),
   );
 

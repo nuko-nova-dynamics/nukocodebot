@@ -1029,6 +1029,14 @@ export const OrchestrationV2Run = Schema.Struct({
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
   nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
+  nukoTries: Schema.optional(NonNegativeInt), // nuko: how often its turn could not open
+  nukoGoesAlone: Schema.optional(Schema.Literal(true)), // nuko: the owner sent this one now
+  /** nuko: a card answer the Bot has read, given then, that waits for a turn of its own. */
+  nukoOwnTurnFrom: Schema.optional(IsoDateTime),
+  /** nuko: only the owner's next word ends the hold, or also the next turn that completes. */
+  nukoHeldBy: Schema.optional(Schema.Literals(["owner", "other"])),
+  /** nuko: the core placed it, so its position counts among all kinds of messages. */
+  nukoInLine: Schema.optional(Schema.Literal(true)),
   nukoHolder: Schema.optional(NukoHolder), // nuko: it collects a report this agent holds
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
@@ -3733,6 +3741,9 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+/** nuko: left out, the owner did it in an app. An agent or the server never ends what the owner's Stop holds. */
+const NukoQueueActor = Schema.optional(Schema.Literals(["agent", "server"]));
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4114,6 +4125,8 @@ export const OrchestrationV2Command = Schema.Union([
     nukoHolder: Schema.optional(NukoHolder),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
+    /** nuko: only the server sets it: a card answer, given then, that the Bot read and that needs a turn of its own. */
+    nukoOwnTurnFrom: Schema.optional(IsoDateTime),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4211,17 +4224,20 @@ export const OrchestrationV2Command = Schema.Union([
     targetRunId: RunId,
     /** A scheduled task's own promotion: refused unless it steers the turn as is. */
     unattended: Schema.optional(Schema.Boolean),
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queue.resume"),
     commandId: CommandId,
     threadId: ThreadId,
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.start"),
     commandId: CommandId,
     threadId: ThreadId,
     runId: RunId,
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.reorder"),
@@ -4229,6 +4245,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     beforeRunId: Schema.NullOr(RunId),
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.cancel"),

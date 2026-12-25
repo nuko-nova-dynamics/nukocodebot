@@ -19,6 +19,34 @@ export const NUKO_RELAYED = "nuko-bot-relay:";
 export const nukoLimitRefusal = (resetAt: string) =>
   `Nothing was sent: this agent is at its usage limit until ${resetAt}, and nothing would start it again by itself. Keep the message and send it again after that.`;
 
+export const nukoLimitedUntil = Effect.fn("Nuko.limitedUntil")(function* <E>(input: {
+  readonly runs: OrchestrationV2ThreadProjection["runs"];
+  readonly turnItems: OrchestrationV2ThreadProjection["turnItems"];
+  readonly modelSelection: ModelSelection;
+  readonly workedSince: (
+    modelSelection: ModelSelection,
+    since: DateTime.Utc,
+  ) => Effect.Effect<boolean, E>;
+}): Effect.fn.Return<
+  { readonly run: OrchestrationV2Run; readonly resetAt: string } | undefined,
+  E
+> {
+  const { runs, turnItems, modelSelection } = input;
+  const run = usageLimitBlockedRun(runs, turnItems, null);
+  if (
+    run === null ||
+    run.providerInstanceId !== modelSelection.instanceId ||
+    run.modelSelection.model !== modelSelection.model
+  )
+    return undefined;
+  const resetAt = latestRootProviderFailure(run, turnItems)?.resetAt;
+  if (resetAt == null || !(Date.parse(resetAt) > DateTime.toEpochMillis(yield* DateTime.now)))
+    return undefined;
+  if (yield* input.workedSince(modelSelection, run.completedAt ?? run.requestedAt))
+    return undefined;
+  return { run, resetAt };
+});
+
 export const nukoLimitAhead = Effect.fn("Nuko.limitAhead")(function* <E, S>(input: {
   readonly command: Pick<
     Dispatch,
@@ -43,18 +71,15 @@ export const nukoLimitAhead = Effect.fn("Nuko.limitAhead")(function* <E, S>(inpu
   const { command, projection, modelSelection } = input;
   const byATool = command.createdBy === "agent" && command.creationSource === "mcp";
   if (!byATool || command.nukoAutoBotReply === true) return undefined;
-  const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
-  if (
-    run === null ||
-    run.providerInstanceId !== modelSelection.instanceId ||
-    run.modelSelection.model !== modelSelection.model
-  )
-    return undefined;
-  const resetAt = latestRootProviderFailure(run, projection.turnItems)?.resetAt;
-  if (resetAt == null || !(Date.parse(resetAt) > DateTime.toEpochMillis(yield* DateTime.now)))
-    return undefined;
-  if (yield* input.workedSince(modelSelection, run.completedAt ?? run.requestedAt))
-    return undefined;
+  const { runs, turnItems } = projection;
+  const limit = yield* nukoLimitedUntil({
+    runs,
+    turnItems,
+    modelSelection,
+    workedSince: input.workedSince,
+  });
+  if (limit === undefined) return undefined;
+  const { run, resetAt } = limit;
   const recovery = projection.thread.limitRecovery;
   const resumesItself =
     recovery?.runId === run.id
