@@ -34,6 +34,7 @@ import { type BoxLifetimeRow, ensureLifetimeTables } from "./lifetimeStore.ts";
 import { launchedThread, makeBoxSettle } from "./boxThreads.ts";
 import type { BoxThreadState } from "./lifetime.ts";
 import { formatLaunchedAs } from "../constitution/preAction.ts";
+import { markOwnWork } from "../jobStatus/cardOrders.ts";
 import { ensureUsageTables, recordObservation, todaySpendUsd } from "./usage.ts";
 
 const DEFAULT_BOX_SNAPSHOT = "nuko-worker";
@@ -906,6 +907,11 @@ export const makeBoxController = Effect.fn("Nuko.makeBoxController")(function* (
     if (!("threadId" in launched))
       return yield* failAt("launch", "the box answered with a box of its own");
 
+    yield* markOwnWork(sql, request.params, {
+      botThreadId: request.callerThreadId,
+      environmentId: target,
+      threadId: launched.threadId,
+    });
     const now = iso(yield* Clock.currentTimeMillis);
     yield* updateBox(sql, id, {
       state: "ready",
