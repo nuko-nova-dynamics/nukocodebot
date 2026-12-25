@@ -17,16 +17,23 @@ const cutAtItsStart = (messageId: string) => [
   Story.advance("5 seconds"),
 ];
 
+// Regression for #523
 describe("a restart cuts the start of a Bot's turn that the server wrote", () => {
-  it.effect("the turn its backup model took over is sent again", () =>
+  it.effect("#523 the turn its backup model took over is sent again", () =>
     Story.make({ name: "restart-backup-turn", continueThreadsAfterServerUpdate: true })(
       ...cutAtItsStart("nuko-backup:run:news"),
       ...Story.turnStarts(bot, /Read the report/),
       Story.emit(Provider.turnCompleted(bot)),
+      Story.projection(bot, ({ runs }) =>
+        assert.deepEqual(
+          runs.map(({ status }) => status),
+          ["completed"],
+        ),
+      ),
     ),
   );
 
-  it.effect("the message of a workflow that ended is not", () =>
+  it.effect("#523 the message of a workflow that ended is not", () =>
     Story.make({ name: "restart-ended-workflow", continueThreadsAfterServerUpdate: true })(
       ...cutAtItsStart("workflow:ended"),
       Story.projection(bot, ({ runs }) => {
