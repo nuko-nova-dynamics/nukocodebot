@@ -539,7 +539,7 @@ await job(
       : undefined;
     let tries = tried?.cycle === cycle ? tried.tries : 0;
     let trying = false;
-    let undecidedNow: string | undefined;
+    let unplacedBefore: string | undefined;
     const resumed =
       action === "fallback" &&
       done &&
@@ -748,7 +748,7 @@ await job(
       return { prepared: state, conflicts };
     }
 
-    function readGitHub(prepared: Prepared) {
+    async function readGitHub(prepared: Prepared) {
       const { cwd, github: asked } = prepared;
       if (!asked) return false;
       step("Read GitHub's result");
@@ -767,10 +767,13 @@ await job(
         startNextTry(asked.refused, dropped);
         return false;
       }
-      const { state: outcome, detail } = readOnGitHub(cwd, asked);
+      const isLastReader = values.scheduled !== true && afterLastTimerStart();
+      const { state: outcome, detail } = isLastReader
+        ? await waitOnGitHub(cwd, asked, note)
+        : readOnGitHub(cwd, asked);
       note(detail);
       if (outcome === "waiting") {
-        if (values.scheduled !== true || !afterLastTimerStart()) throw new TestedOnGitHub(detail);
+        if (!afterLastTimerStart()) throw new TestedOnGitHub(detail);
         finish();
         terminal = true;
         result.gaveUp = true;
@@ -791,7 +794,7 @@ await job(
       }
       if (outcome === "undecided") {
         prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
-        undecidedNow = nobodyCould(asked.refused, detail);
+        unplacedBefore = nobodyCould(asked.refused, detail);
         save(prepared);
         return false;
       }
@@ -824,13 +827,14 @@ await job(
 
     async function verify(prepared: Prepared) {
       verifying = true;
-      if (readGitHub(prepared)) {
+      if (await readGitHub(prepared)) {
         verifying = false;
         return;
       }
       const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
       prepared.failedOnGitHub = undefined;
+      unplacedBefore ??= prepared.nobodyCould;
       prepared.nobodyCould = undefined;
       save(prepared);
       step("Check for running threads");
@@ -1266,7 +1270,7 @@ await job(
       NodeFS.unlinkSync(stateFile);
     } catch (error) {
       if (error instanceof TestedOnGitHub) throw error;
-      const unplaced = error instanceof NobodyCould ? error.message : undecidedNow;
+      const unplaced = error instanceof NobodyCould ? error.message : unplacedBefore;
       if (error instanceof Skip && unplaced && state) {
         state.nobodyCould = unplaced;
         save(state);
@@ -1274,8 +1278,7 @@ await job(
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
       const isNightsAgent = agentWork && threadId !== undefined;
-      const isReported = last?.cycle === cycle && last.gaveUp === true;
-      const isByHand = action === "fallback" && !dryRun && !values.scheduled && !isReported;
+      const isByHand = action === "fallback" && !dryRun && !values.scheduled;
       if (error instanceof Skip && unplaced && noTimerRunLeft && (isNightsAgent || isByHand))
         throw giveUp(new Error(), unplaced);
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;

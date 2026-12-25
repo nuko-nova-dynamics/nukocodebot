@@ -154,7 +154,7 @@ export function stopOnGitHub(cwd, asked) {
   log("stop " + asked.commit);
   return run(cwd, "git", ["push", "-q", "origin", ":" + asked.ref]).status === 0;
 }
-export const waitOnGitHub = async () => readOnGitHub();
+export const waitOnGitHub = async () => (log("wait"), readOnGitHub());
 `,
   );
   write(
@@ -720,6 +720,7 @@ NodeTest.test(
     NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
 
     await box.byHand();
+    NodeAssert.ok(box.githubCalls().includes("wait"));
     NodeAssert.equal(json(NodePath.join(box.folder, "prepared.json")).verdict.passed, true);
   },
 );
@@ -734,6 +735,9 @@ NodeTest.test(
     box.moveClockTo(6);
     const undecided = await box.timer();
     NodeAssert.match(undecided.log, /^skipped: No Mac, instabox box or GitHub could run/m);
+    write(box.at("bin/ssh"), "#!/bin/bash\nexit 255\n", 0o755);
+    const unbuilt = await box.timer();
+    NodeAssert.match(unbuilt.log, /^skipped: .*This host does not regenerate merges itself/m);
     const lockedOut = async () => {
       const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
       updater.exec("BEGIN EXCLUSIVE");
@@ -754,7 +758,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a start by hand that still checks the merge at 7:00 AM sends the notice itself, once",
+  "a start by hand that still checks the merge at 7:00 AM sends the notice itself",
   posix,
   async (t) => {
     const box = await nightForGitHub(t, "waiting", 4);
@@ -777,7 +781,6 @@ NodeTest.test(
     const { status, gaveUp, reason } = box.last();
     NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
     NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
-    await box.byHand();
     NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
   },
 );
