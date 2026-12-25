@@ -20,6 +20,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -27,6 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { forkParked } from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeStandbyChat } from "./chat.ts";
@@ -89,10 +91,18 @@ const storageFailed = () => standbyError("The server could not read or save the 
 const wrongEnrollment = () =>
   standbyError("This standby enrollment no longer matches. Choose the standby again.");
 const invalidCopy = () => standbyError("The standby copy is incomplete or incompatible.");
+const STANDBY_STATUS_HEARTBEAT_MS = 15 * 60_000;
+const STANDBY_APPROVAL_VIEW_REFRESH_MS = 2 * 60_000;
 
 interface PendingEnrollment {
   readonly request: Enrollment;
   reverseSessionId: string | null;
+}
+
+interface SyncedStatus {
+  readonly revision: number;
+  readonly syncedAt: number;
+  readonly peerState: string | undefined;
 }
 
 const make = Effect.gen(function* () {
@@ -100,6 +110,8 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const settings = yield* ServerSettings.ServerSettingsService;
   const identity = yield* ServerEnvironment.ServerEnvironment;
+  const peerLinks = yield* PeerLinks.PeerLinks;
+  const scope = yield* Effect.scope;
   const home = yield* identity.getEnvironmentId;
   const dependencies = yield* Effect.context<
     | Effect.Services<ReturnType<typeof buildStandbySnapshot>>
@@ -109,6 +121,10 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const pending = new Map<string, PendingEnrollment>();
   const staging = new Map<string, StagedCopy>();
+  const syncedStatus = new Map<string, SyncedStatus>();
+  const forcedStatusSync = new Set<string>();
+  const inFlightSync = new Set<string>();
+  const activeStatusChecks = new Set<string>();
   yield* ensureCopyTables(sql).pipe(Effect.mapError(storageFailed));
 
   // Only a managed policy turns links off, and it holds while this server runs.
@@ -140,6 +156,47 @@ const make = Effect.gen(function* () {
 
   const tell = (target: EnvironmentId, request: CopyRequest) =>
     sendCopyRequest(target, request).pipe(Effect.provideContext(dependencies));
+
+  const readPeerState = (standby: EnvironmentId, nowMs: number) =>
+    Effect.suspend(() => {
+      const generation =
+        peerLinks.generation === undefined
+          ? Effect.undefined
+          : peerLinks.generation(standby).pipe(
+              Effect.map((option) => (Option.isSome(option) ? option.value : undefined)),
+              Effect.catchCause(() => Effect.undefined),
+            );
+      const link = peerLinks.get(standby).pipe(
+        Effect.map((option) =>
+          Option.isSome(option)
+            ? JSON.stringify([
+                option.value.lastError,
+                option.value.expiresAt.epochMilliseconds,
+                option.value.expiresAt.epochMilliseconds <= nowMs,
+                option.value.urls,
+              ])
+            : "missing",
+        ),
+        Effect.catchCause(() => Effect.undefined),
+      );
+      return Effect.zipWith(generation, link, (gen, info) =>
+        gen === undefined && info === undefined
+          ? undefined
+          : JSON.stringify([gen ?? null, info ?? null]),
+      );
+    }).pipe(Effect.catchCause(() => Effect.undefined));
+
+  const withInFlightSync = <A, E, R>(enrollmentId: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        inFlightSync.add(enrollmentId);
+      }),
+      () => effect,
+      () =>
+        Effect.sync(() => {
+          inFlightSync.delete(enrollmentId);
+        }),
+    );
 
   const saveAnswer = (enrollmentId: string, answer: CopyAnswer, checkedAt: string) =>
     answer.approval === undefined
@@ -246,9 +303,79 @@ const make = Effect.gen(function* () {
           : sql`UPDATE nuko_standby_home SET reverse_session_id = ${sessionId}
           WHERE enrollment_id = ${request.enrollmentId} AND reverse_session_id = ${owner.reverse_session_id}`
       ).pipe(Effect.mapError(storageFailed));
+      if (!owner.retired) forcedStatusSync.add(request.enrollmentId);
     }
     return true;
   });
+
+  const syncStatus = Effect.fn("StandbyCopy.syncStatus")(function* (
+    row: HomeCopyRow,
+    revision: number,
+    peerState: string | undefined,
+  ) {
+    const request = enrollmentOf(row);
+    const answer = yield* withInFlightSync(
+      request.enrollmentId,
+      tell(request.standby, { ...request, op: "status", revision }),
+    );
+    const now = yield* DateTime.now;
+    yield* saveAnswer(request.enrollmentId, answer, DateTime.formatIso(now));
+    yield* sql`UPDATE nuko_standby_home SET reason = NULL WHERE enrollment_id = ${request.enrollmentId}`;
+    forcedStatusSync.delete(request.enrollmentId);
+    syncedStatus.set(request.enrollmentId, {
+      revision,
+      syncedAt: now.epochMilliseconds,
+      peerState,
+    });
+  });
+
+  const recordSyncFailure = (enrollmentId: string, error: unknown) =>
+    Effect.sync(() => {
+      syncedStatus.delete(enrollmentId);
+    }).pipe(
+      Effect.andThen(
+        sql`UPDATE nuko_standby_home
+        SET reason = ${isStandbyError(error) ? error.message : storageFailed().message}
+        WHERE enrollment_id = ${enrollmentId}`,
+      ),
+    );
+
+  const triggerImmediateStatusSync = (bot: ThreadId, enrollmentId: string) =>
+    Effect.sync(() => {
+      if (activeStatusChecks.has(enrollmentId)) return false;
+      activeStatusChecks.add(enrollmentId);
+      return true;
+    }).pipe(
+      Effect.flatMap((started) =>
+        started
+          ? lock
+              .withPermit(
+                Effect.gen(function* () {
+                  yield* requireLinks;
+                  const row = yield* find(bot);
+                  if (
+                    row === undefined ||
+                    row.enrollment_id !== enrollmentId ||
+                    row.acknowledged_revision !== row.revision
+                  ) {
+                    return;
+                  }
+                  const nowMs = (yield* DateTime.now).epochMilliseconds;
+                  const peerState = yield* readPeerState(EnvironmentId.make(row.standby), nowMs);
+                  yield* syncStatus(row, row.revision, peerState).pipe(
+                    Effect.catch((error) => recordSyncFailure(row.enrollment_id, error)),
+                  );
+                }),
+              )
+              .pipe(
+                Effect.ignoreCause,
+                Effect.ensuring(Effect.sync(() => activeStatusChecks.delete(enrollmentId))),
+                Effect.forkIn(scope),
+                Effect.asVoid,
+              )
+          : Effect.void,
+      ),
+    );
 
   const set: StandbyService["Service"]["set"] = Effect.fn("StandbyCopy.set")(function* (input) {
     return yield* lock.withPermit(
@@ -265,6 +392,8 @@ const make = Effect.gen(function* () {
               ),
             )
             .pipe(Effect.mapError(storageFailed));
+          syncedStatus.delete(old.enrollment_id);
+          forcedStatusSync.delete(old.enrollment_id);
           yield* retire(target).pipe(Effect.ignore);
           return statusOf(undefined);
         }
@@ -287,8 +416,11 @@ const make = Effect.gen(function* () {
           pending.set(enrollmentId, claim);
           yield* tell(request.standby, { ...request, op: "enroll" });
           if (claim.reverseSessionId === null) return yield* wrongEnrollment();
-          const answer = yield* push(request, json, 1);
-          const now = DateTime.formatIso(yield* DateTime.now);
+          const nowBeforePush = (yield* DateTime.now).epochMilliseconds;
+          const peerState = yield* readPeerState(request.standby, nowBeforePush);
+          const answer = yield* withInFlightSync(enrollmentId, push(request, json, 1));
+          const nowDt = yield* DateTime.now;
+          const now = DateTime.formatIso(nowDt);
           return yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -312,7 +444,22 @@ const make = Effect.gen(function* () {
                 );
               }),
             )
-            .pipe(Effect.mapError(storageFailed));
+            .pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (old !== undefined) {
+                    syncedStatus.delete(old.enrollment_id);
+                    forcedStatusSync.delete(old.enrollment_id);
+                  }
+                  syncedStatus.set(enrollmentId, {
+                    revision: 1,
+                    syncedAt: nowDt.epochMilliseconds,
+                    peerState,
+                  });
+                }),
+              ),
+              Effect.mapError(storageFailed),
+            );
         }).pipe(
           Effect.tapError(() => retire(request).pipe(Effect.ignore)),
           Effect.ensuring(Effect.sync(() => pending.delete(enrollmentId))),
@@ -324,7 +471,27 @@ const make = Effect.gen(function* () {
   });
 
   const get: StandbyService["Service"]["get"] = (input) =>
-    find(input.botThreadId).pipe(Effect.map(statusOf));
+    find(input.botThreadId).pipe(
+      Effect.tap((row) =>
+        Effect.gen(function* () {
+          if (
+            row === undefined ||
+            row.reason !== null ||
+            row.acknowledged_revision !== row.revision ||
+            row.approval == null
+          ) {
+            return;
+          }
+          const checkedAt =
+            row.approval_checked_at == null ? Number.NaN : Date.parse(row.approval_checked_at);
+          const nowMs = (yield* DateTime.now).epochMilliseconds;
+          if (Number.isNaN(checkedAt) || nowMs - checkedAt >= STANDBY_APPROVAL_VIEW_REFRESH_MS) {
+            yield* triggerImmediateStatusSync(input.botThreadId, row.enrollment_id);
+          }
+        }),
+      ),
+      Effect.map(statusOf),
+    );
 
   const incomingOwner = (request: Enrollment) =>
     sql<StandbyCopyRow>`
@@ -406,13 +573,20 @@ const make = Effect.gen(function* () {
         ))
       )
         return yield* wrongEnrollment();
+      if (isHome) forcedStatusSync.add(request.enrollmentId);
       return;
     }
     if (request.op === "confirm") {
       if (home !== request.home) return yield* wrongEnrollment();
       const claim = pending.get(request.enrollmentId);
       if (claim === undefined) {
-        if (yield* mayReturn(request, sessionId, digest)) return;
+        if (yield* mayReturn(request, sessionId, digest)) {
+          if (!inFlightSync.has(request.enrollmentId)) {
+            forcedStatusSync.add(request.enrollmentId);
+            yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
+          }
+          return;
+        }
         return yield* wrongEnrollment();
       }
       if (
@@ -435,9 +609,12 @@ const make = Effect.gen(function* () {
         !(yield* mayReturn(request, sessionId, digest))
       )
         return yield* wrongEnrollment();
-      return yield* importHandBack(sql, request.bot, request.record).pipe(
+      yield* importHandBack(sql, request.bot, request.record).pipe(
         Effect.mapError((error) => (isStandbyError(error) ? error : storageFailed())),
       );
+      forcedStatusSync.add(request.enrollmentId);
+      yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
+      return;
     }
 
     if (home !== request.standby) return yield* wrongEnrollment();
@@ -537,23 +714,34 @@ const make = Effect.gen(function* () {
           WHERE bot = ${request.bot} AND enrollment_id = ${request.enrollmentId}`;
       }
       if (row.acknowledged_revision === revision) {
-        const answer = yield* tell(request.standby, { ...request, op: "status", revision });
-        yield* saveAnswer(request.enrollmentId, answer, DateTime.formatIso(yield* DateTime.now));
-        yield* sql`UPDATE nuko_standby_home SET reason = NULL WHERE enrollment_id = ${request.enrollmentId}`;
+        const nowMs = (yield* DateTime.now).epochMilliseconds;
+        const peerState = yield* readPeerState(request.standby, nowMs);
+        const synced = syncedStatus.get(request.enrollmentId);
+        const mustSync =
+          row.reason !== null ||
+          forcedStatusSync.has(request.enrollmentId) ||
+          synced === undefined ||
+          synced.revision !== revision ||
+          synced.peerState !== peerState ||
+          nowMs - synced.syncedAt >= STANDBY_STATUS_HEARTBEAT_MS;
+        if (mustSync) yield* syncStatus(row, revision, peerState);
       } else {
-        const answer = yield* push(request, json, revision);
-        const now = DateTime.formatIso(yield* DateTime.now);
+        const nowBeforePush = (yield* DateTime.now).epochMilliseconds;
+        const peerState = yield* readPeerState(request.standby, nowBeforePush);
+        const answer = yield* withInFlightSync(request.enrollmentId, push(request, json, revision));
+        const nowDt = yield* DateTime.now;
+        const now = DateTime.formatIso(nowDt);
         yield* saveAnswer(request.enrollmentId, answer, now);
         yield* sql`UPDATE nuko_standby_home SET acknowledged_revision = ${revision},
           last_copied_at = ${now}, reason = NULL WHERE enrollment_id = ${request.enrollmentId}`;
+        forcedStatusSync.delete(request.enrollmentId);
+        syncedStatus.set(request.enrollmentId, {
+          revision,
+          syncedAt: nowDt.epochMilliseconds,
+          peerState,
+        });
       }
-    }).pipe(
-      Effect.catch(
-        (error) => sql`UPDATE nuko_standby_home
-        SET reason = ${isStandbyError(error) ? error.message : storageFailed().message}
-        WHERE enrollment_id = ${row.enrollment_id}`,
-      ),
-    );
+    }).pipe(Effect.catch((error) => recordSyncFailure(row.enrollment_id, error)));
   });
 
   const REFRESH_CONCURRENCY = 4;

@@ -12,9 +12,11 @@ import {
   type StandbyHandBack,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type { SqlClient } from "effect/sql/SqlClient";
@@ -66,6 +68,9 @@ const keyOf = (pair: Enrollment) => JSON.stringify([pair.home, pair.bot]);
 const chatBytes = (history: readonly StandbyExchange[]) =>
   Buffer.byteLength(JSON.stringify(history), "utf8");
 const unavailable = () => standbyError("No usable copy is available for this bot.");
+const POLL_INTERVAL = "5 seconds";
+const ACTIVE_WATCH_MS = 45_000;
+const IDLE_CONTACT_GAP_MS = 25_000;
 
 const activitySummary = (exchanges: readonly StandbyExchange[]) => {
   const answered = exchanges.filter((exchange) => exchange.status === "answered").length;
@@ -93,7 +98,49 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
   const returnLock = yield* Semaphore.make(1);
   const approvals = yield* standbyApprovals(sql);
   const contacts = new Map<string, Contact>();
-  const monotonicNow = () => performance.now();
+  const lastContactChecks = new Map<string, number>();
+  const clock = yield* Clock.Clock;
+  const monotonicNow = () => Number(clock.currentTimeNanosUnsafe() / 1_000_000n);
+  let hasPendingJournals = true;
+  let journalEpoch = 0;
+  const pendingJournalIds = new Set<string>();
+  const activeWatches = new Map<string, { readonly pair: Enrollment; readonly until: number }>();
+  const oneShotProbes = new Map<string, Enrollment>();
+  let wakeDeferred = Deferred.makeUnsafe<void>();
+  let wakeRequested = false;
+
+  const wakePoll = () => {
+    wakeRequested = true;
+    Deferred.doneUnsafe(wakeDeferred, Exit.void);
+  };
+  const resetIdleContact = (id: string, at: number) => {
+    if (pendingJournalIds.has(id) || activeWatches.has(id)) return;
+    lastContactChecks.delete(id);
+    const existing = contacts.get(id);
+    if (existing !== undefined && existing.state !== "rejected") {
+      contacts.set(id, { ...initialContact(at), revision: existing.revision + 1 });
+    }
+  };
+  const expireWatch = (id: string, now: number) => {
+    const existing = activeWatches.get(id);
+    if (existing !== undefined && existing.until <= now) {
+      activeWatches.delete(id);
+      resetIdleContact(id, now);
+    }
+  };
+  const notePendingJournal = (id: string) => {
+    journalEpoch += 1;
+    hasPendingJournals = true;
+    pendingJournalIds.add(id);
+    wakePoll();
+  };
+  const watchCopy = (pair: Enrollment, immediate: boolean) => {
+    const now = monotonicNow();
+    expireWatch(pair.enrollmentId, now);
+    const wasActive = activeWatches.has(pair.enrollmentId);
+    activeWatches.set(pair.enrollmentId, { pair, until: now + ACTIVE_WATCH_MS });
+    if (immediate || !wasActive || getContact(pair.enrollmentId).state === "checking") wakePoll();
+  };
 
   const getContact = (id: string) => {
     const contact = contacts.get(id);
@@ -104,17 +151,36 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
   };
   const markHome = (id: string, supportsChat: boolean) =>
     Effect.sync(() => {
+      const now = monotonicNow();
       const current = getContact(id);
-      contacts.set(id, heardHome(current, monotonicNow()));
+      const wasReachable = current.state === "reachable";
+      contacts.set(id, heardHome(current, now));
+      lastContactChecks.set(id, now);
+      if (hasPendingJournals && !wasReachable) wakePoll();
     }).pipe(Effect.andThen(saveChatSupport(sql, id, supportsChat)), Effect.mapError(storageError));
   const retire = (id: string) =>
     lock
       .withPermit(
         sql`INSERT OR IGNORE INTO nuko_standby_chat_retiring (enrollment_id) VALUES (${id})`,
       )
-      .pipe(Effect.asVoid, Effect.mapError(storageError));
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            activeWatches.delete(id);
+            oneShotProbes.delete(id);
+          }),
+        ),
+        Effect.asVoid,
+        Effect.mapError(storageError),
+      );
   const cleanup = (id: string) =>
-    Effect.sync(() => contacts.delete(id)).pipe(
+    Effect.sync(() => {
+      contacts.delete(id);
+      lastContactChecks.delete(id);
+      pendingJournalIds.delete(id);
+      activeWatches.delete(id);
+      oneShotProbes.delete(id);
+    }).pipe(
       Effect.andThen(saveChatSupport(sql, id, false)),
       Effect.andThen(sql`DELETE FROM nuko_standby_chat_approval WHERE enrollment_id = ${id}`),
       Effect.andThen(sql`DELETE FROM nuko_standby_chat_retiring WHERE enrollment_id = ${id}`),
@@ -129,15 +195,12 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
     enrollmentId: row.enrollment_id,
   });
 
-  const probeCopies = sql<CopyOwner>`
+  const journalCopies = sql<CopyOwner>`
     SELECT copy.enrollment_id, copy.home, copy.bot
     FROM nuko_standby_copy AS copy
     INNER JOIN nuko_standby_chat_protocol AS protocol USING(enrollment_id)
-    LEFT JOIN nuko_standby_chat_approval AS decision USING(enrollment_id)
-    WHERE copy.snapshot_json IS NOT NULL AND (
-      decision.approved = 1 OR EXISTS (
-        SELECT 1 FROM nuko_standby_chat AS chat WHERE chat.enrollment_id = copy.enrollment_id
-      )
+    WHERE copy.snapshot_json IS NOT NULL AND EXISTS (
+      SELECT 1 FROM nuko_standby_chat AS chat WHERE chat.enrollment_id = copy.enrollment_id
     )
   `;
 
@@ -205,6 +268,8 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
     if (row === undefined) return yield* unavailable();
     const snapshot = yield* readCopy(row);
     const journals = yield* readJournal(sql, row.enrollment_id).pipe(Effect.mapError(storageError));
+    if (journals.length > 0) notePendingJournal(row.enrollment_id);
+    watchCopy(enrollment(row), false);
     const contact = getContact(row.enrollment_id);
     const permission = yield* requireLinks.pipe(
       Effect.match({ onSuccess: () => null, onFailure: (error) => error.message }),
@@ -237,11 +302,26 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
   });
 
   const checkHome = Effect.fn("StandbyChat.checkHome")(function* (pair: Enrollment) {
+    const startedAt = monotonicNow();
+    expireWatch(pair.enrollmentId, startedAt);
     const before = getContact(pair.enrollmentId);
+    const lastChecked = lastContactChecks.get(pair.enrollmentId);
+    const stale =
+      before.state !== "rejected" &&
+      (lastChecked === undefined || startedAt - lastChecked > IDLE_CONTACT_GAP_MS);
+    const baseline = stale
+      ? { ...initialContact(startedAt), revision: before.revision + 1 }
+      : before;
+    if (stale) {
+      contacts.set(pair.enrollmentId, baseline);
+      lastContactChecks.set(pair.enrollmentId, startedAt);
+    }
     const probe = yield* probeHome(pair).pipe(Effect.provideContext(context));
+    const finishedAt = monotonicNow();
     const current = getContact(pair.enrollmentId);
-    const contact = applyProbe(current, before.revision, probe, monotonicNow());
+    const contact = applyProbe(current, baseline.revision, probe, finishedAt);
     contacts.set(pair.enrollmentId, contact);
+    lastContactChecks.set(pair.enrollmentId, finishedAt);
     return contact;
   });
 
@@ -272,6 +352,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
           );
           yield* clearReturnedJournal(sql, pair, handBackId).pipe(Effect.mapError(storageError));
         }
+        pendingJournalIds.delete(pair.enrollmentId);
       }),
     ),
   );
@@ -314,8 +395,10 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
           const waiting = () =>
             standbyError("Standby is waiting to confirm that home is unavailable.");
           const contact = getContact(pair.enrollmentId);
-          if (!canAnswerFromStandby(contact, monotonicNow()))
+          if (!canAnswerFromStandby(contact, monotonicNow())) {
+            watchCopy(pair, false);
             return yield* standbyError(contact.reason ?? waiting().message);
+          }
           if (history.some(({ status }) => status === "pending"))
             return yield* standbyError("Wait for the previous standby reply before sending again.");
           const open = journal.filter((entry) => !entry.sealed);
@@ -341,8 +424,10 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
             status: "pending",
             memoryUnavailable: false,
           };
-          if (!canAnswerFromStandby(getContact(pair.enrollmentId), monotonicNow()))
+          if (!canAnswerFromStandby(getContact(pair.enrollmentId), monotonicNow())) {
+            watchCopy(pair, false);
             return yield* waiting();
+          }
           yield* Effect.uninterruptible(
             addExchange(
               sql,
@@ -352,6 +437,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
               localThread,
               exchange,
             ).pipe(
+              Effect.tap(() => Effect.sync(() => notePendingJournal(pair.enrollmentId))),
               Effect.andThen(
                 generateStandbyReply(copy, history, input.text).pipe(
                   Effect.provideContext(context),
@@ -369,6 +455,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
                     }),
                   }),
                   Effect.flatMap((result) => finishExchange(sql, pair.enrollmentId, result)),
+                  Effect.tap(() => Effect.sync(wakePoll)),
                   Effect.catch(() => Effect.logWarning("A standby reply could not be saved.")),
                   Effect.interruptible,
                   Effect.forkIn(scope),
@@ -384,26 +471,91 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
 
   const poll = Effect.fn("StandbyChat.poll")(function* () {
     const enabled = yield* requireLinks.pipe(Effect.isSuccess);
-    if (!enabled) return;
-    const rows = yield* probeCopies;
+    if (!enabled) {
+      oneShotProbes.clear();
+      activeWatches.clear();
+      return false;
+    }
+    const epoch = journalEpoch;
+    const journalRows = hasPendingJournals ? yield* journalCopies : [];
+    const journalIds = new Set<string>();
+    const targets = new Map<string, Enrollment>();
+    for (const row of journalRows) {
+      const pair = enrollment(row);
+      journalIds.add(pair.enrollmentId);
+      pendingJournalIds.add(pair.enrollmentId);
+      targets.set(pair.enrollmentId, pair);
+    }
+    const now = monotonicNow();
+    for (const [id, watch] of activeWatches) {
+      if (watch.until <= now) {
+        expireWatch(id, now);
+        continue;
+      }
+      targets.set(id, watch.pair);
+    }
+    const oneShotIds: string[] = [];
+    for (const [id, pair] of oneShotProbes) {
+      oneShotProbes.delete(id);
+      oneShotIds.push(id);
+      targets.set(id, pair);
+    }
+    let stillPending = false;
     yield* Effect.forEach(
-      rows,
-      (row) => {
-        const pair = enrollment(row);
-        return checkHome(pair).pipe(
-          Effect.flatMap((contact) =>
-            contact.state === "reachable" ? returnPending(pair).pipe(Effect.ignore) : Effect.void,
-          ),
-        );
-      },
+      targets.values(),
+      (pair) =>
+        checkHome(pair).pipe(
+          Effect.flatMap((contact) => {
+            if (!journalIds.has(pair.enrollmentId)) return Effect.void;
+            if (contact.state !== "reachable") {
+              stillPending = true;
+              return Effect.void;
+            }
+            return returnPending(pair).pipe(
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  stillPending = true;
+                }),
+              ),
+            );
+          }),
+        ),
       { concurrency: 4, discard: true },
     );
+    if (!stillPending && journalEpoch === epoch) {
+      hasPendingJournals = false;
+      pendingJournalIds.clear();
+    }
+    const after = monotonicNow();
+    for (const id of activeWatches.keys()) {
+      expireWatch(id, after);
+    }
+    for (const id of oneShotIds) {
+      resetIdleContact(id, after);
+    }
+    return hasPendingJournals || activeWatches.size > 0 || oneShotProbes.size > 0;
   });
 
   yield* forkParked(
-    poll().pipe(
-      Effect.catch(() => Effect.logWarning("Could not check home for standby chat.")),
-      Effect.repeat(Schedule.spaced("5 seconds")),
+    Effect.forever(
+      Effect.gen(function* () {
+        const nextWake = Deferred.makeUnsafe<void>();
+        wakeDeferred = nextWake;
+        wakeRequested = false;
+        const keepPolling = yield* poll().pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Could not check home for standby chat.").pipe(Effect.as(true)),
+          ),
+        );
+        if (wakeRequested) return;
+        if (!keepPolling) {
+          yield* Deferred.await(nextWake);
+        } else {
+          yield* Deferred.await(nextWake).pipe(
+            Effect.timeoutOrElse({ duration: POLL_INTERVAL, orElse: () => Effect.void }),
+          );
+        }
+      }),
     ),
   );
 
@@ -421,6 +573,16 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
               ...initialContact(monotonicNow()),
               revision: before.revision + 1,
             });
+            lastContactChecks.delete(input.enrollmentId);
+            const pair: Enrollment = {
+              home: input.homeEnvironmentId,
+              standby: local,
+              bot: input.botThreadId,
+              enrollmentId: input.enrollmentId,
+            };
+            if (!input.approved) activeWatches.delete(input.enrollmentId);
+            oneShotProbes.set(input.enrollmentId, pair);
+            wakePoll();
           });
         }),
       ),
