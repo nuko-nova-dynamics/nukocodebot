@@ -88,6 +88,7 @@ function pointer(type: string, values: PointerEventInit = {}) {
 function Harness(props: {
   readonly roster: NukoRoster<EnvironmentThreadShell>;
   readonly whole?: NukoRoster<EnvironmentThreadShell>;
+  readonly leading?: ReadonlyArray<EnvironmentThreadShell>;
   readonly canEdit?: boolean;
   readonly speaking?: ReadonlySet<string>;
   readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
@@ -103,6 +104,7 @@ function Harness(props: {
         <NukoBotRoster
           roster={props.roster}
           {...(props.whole === undefined ? {} : { whole: props.whole })}
+          {...(props.leading === undefined ? {} : { leading: props.leading })}
           canEdit={props.canEdit ?? true}
           {...(props.speaking === undefined ? {} : { speaking: props.speaking })}
           render={{
@@ -280,6 +282,35 @@ describe("NukoBotRoster thread context drag", () => {
       [scopeThreadRef(pinnedBot.environmentId, pinnedBot.id)],
       [scopeThreadRef(hiddenBot.environmentId, hiddenBot.id)],
     ]);
+  });
+
+  it("drags a Bot that leads the list for now into a chat", async () => {
+    const leading = makeBot("bot-waits", "Waiting Ada");
+    const rest = { pinned: [], sections: [], unassigned: [], hidden: [] };
+    const dropped: Array<ReadonlyArray<ThreadContextDropRef>> = [];
+    await using screen = await render(
+      <Harness
+        roster={rest}
+        whole={{ ...rest, unassigned: [makeEntry(leading)] }}
+        leading={[leading]}
+        onDrop={(refs) => dropped.push(refs)}
+      />,
+    );
+    const box = screen.getByTestId("composer-drop").element().getBoundingClientRect();
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    await dragElementTo(screen.getByRole("button", { name: "Waiting Ada" }).element(), point);
+    await releaseAt(point);
+    expect(dropped).toEqual([[scopeThreadRef(leading.environmentId, leading.id)]]);
+
+    mocks.pinThread.mockClear();
+    mocks.moveBotThenUnpin.mockClear();
+    const row = screen.getByRole("button", { name: "Waiting Ada" }).element();
+    const { left, top, height } = row.getBoundingClientRect();
+    const beside = { x: left + 30, y: top + height / 2 };
+    await dragElementTo(row, beside);
+    await releaseAt(beside);
+    expect(mocks.pinThread).not.toHaveBeenCalled();
+    expect(mocks.moveBotThenUnpin).not.toHaveBeenCalled();
   });
 
   it("still drags a Bot into the composer when roster editing is disabled", async () => {

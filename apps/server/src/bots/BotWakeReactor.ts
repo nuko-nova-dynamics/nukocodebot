@@ -113,7 +113,15 @@ const make = Effect.gen(function* () {
     },
   });
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
-  const nukoChatLine = makeNukoBotChatLine(engine, projections); // nuko: the list's latest line
+  // nuko: the owner's answers to question cards reach their Bots, and the list's latest line says
+  // them. Optional, for the same tests.
+  const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
+  const nukoChatLine = makeNukoBotChatLine(engine, projections, (questionId) =>
+    Option.match(nukoQuestions, {
+      onNone: () => Effect.undefined,
+      onSome: (questions) => questions.card(questionId),
+    }),
+  );
   const nukoUserDelivery = Option.isSome(sql)
     ? makeNukoUserDeliveryProcessor({ sql: sql.value, engine, projections })
     : null; // nuko: durable delivery outbox for Bot replies to the owner
@@ -124,9 +132,6 @@ const make = Effect.gen(function* () {
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
   const workflows = yield* Effect.serviceOption(Workflows.Workflows);
-
-  // nuko: the owner's answers to question cards reach their Bots. Optional, for the same tests.
-  const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine);
