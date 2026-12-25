@@ -41,6 +41,7 @@ import {
   ownerWrites,
   reaches,
   setTries,
+  othersTurnRuns,
   starts,
   story,
   theTurnStops,
@@ -293,6 +294,45 @@ describe("a message whose turn ended before it opened, and that nobody put back 
       crashes,
       reaches(poster),
       assertAllRead(POSTER),
+    ]),
+  );
+});
+
+// Regression for c596b6fa5e3
+describe("a line whose places the older path numbered per kind of message", () => {
+  it.effect("c596b6fa5e3 starts with the oldest one when the core begins to decide", () =>
+    whileItRuns("numbered-per-kind", false, (turns) => [
+      othersTurnRuns,
+      Story.when(
+        Thread.queue(bot, "The build is red", {
+          messageId: "message:oldest",
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { source: { kind: "system" }, outcome: "completed", summary: "Red" },
+        }),
+      ),
+      later,
+      messagesBot(other, bot, "TWO", QUEUE, false),
+      later,
+      Story.perform(
+        "the notice is numbered behind the message",
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            UPDATE orchestration_v2_projection_runs
+            SET payload_json = json_set(payload_json, '$.queuePosition', 9)
+            WHERE json_extract(payload_json, '$.userMessageId') = 'message:oldest'
+          `,
+        ),
+      ),
+      turns(true),
+      done,
+      starts(/The build is red/),
+      done,
+      starts(/TWO/),
+      Story.projection(bot, ({ runs }) =>
+        assert.isFalse(runs.some(({ status }) => status === "queued")),
+      ),
     ]),
   );
 });
