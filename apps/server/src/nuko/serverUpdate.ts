@@ -1,13 +1,13 @@
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   ServerSelfUpdateError,
-  type ExecutionEnvironmentDescriptor,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerSelfUpdateOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import * as Stream from "effect/Stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";

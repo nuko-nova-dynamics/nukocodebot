@@ -1,11 +1,8 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  NUKO_BOT_CHAT_WS_METHODS,
-  type OrchestrationV2ProviderThread,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderThreadId,
-} from "@t3tools/contracts";
+import { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_BOT_CHAT_WS_METHODS } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import type * as Context from "effect/Context";

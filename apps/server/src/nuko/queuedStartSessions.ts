@@ -1,9 +1,9 @@
+import type { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ProviderSession,
   OrchestrationV2Run,
-  ProviderSessionId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 

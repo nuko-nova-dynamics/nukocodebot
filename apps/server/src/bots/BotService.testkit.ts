@@ -1,23 +1,26 @@
 /** Shared fixtures for BotService.test.ts and its moved regression tests. */
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { EventId, NodeId, RuntimeRequestId } from "@t3tools/contracts";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as Layer from "effect/Layer";
 import {
+  EventId,
+  NodeId,
+  RuntimeRequestId,
   MessageId,
-  type MilestoneEvent,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Subagent,
-  ProviderDriverKind,
-  type OrchestrationV2Run,
-  MilestoneId,
   ProjectId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Subagent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as ServerConfig from "../config.ts";
@@ -86,7 +89,7 @@ const stageCompletion = Effect.fnUntraced(function* (
   event: Extract<MilestoneEvent, { type: "thread.run_settled" }>,
   run: OrchestrationV2Run,
 ) {
-  yield* nukoStageWorkerEnds(yield* SqlClient, [
+  yield* nukoStageWorkerEnds(yield* SqlClient.SqlClient, [
     {
       sequence: run.ordinal,
       commandId: null,

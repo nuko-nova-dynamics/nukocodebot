@@ -1,4 +1,4 @@
-import type { DesktopWindowMaterial } from "@t3tools/contracts";
+import type { DesktopWindowMaterial } from "@t3tools/contracts/ipc";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createGlassWindowMaterialSync, subscribeNativeVibrancy } from "./glassWindowMaterial";

@@ -1,5 +1,6 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import { CommandId, EnvironmentId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { CommandId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

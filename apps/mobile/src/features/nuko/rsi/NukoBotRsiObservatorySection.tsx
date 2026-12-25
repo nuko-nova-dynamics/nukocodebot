@@ -6,14 +6,14 @@ import {
   summarizeRsiEfficiency,
   summarizeRsiSnapshot,
 } from "@t3tools/client-runtime/nuko/rsi";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   RsiAvoidedWorkKind,
   RsiEvalSplit,
   RsiEvalSuite,
   RsiRecipeStatus,
   RsiTelemetryTriggerKind,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { T, useGT, useLocale } from "gt-react-native";
 import type { ReactNode } from "react";

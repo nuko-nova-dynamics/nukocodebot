@@ -1,8 +1,8 @@
+import { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import {
-  AssistantCitation,
   ComposerContextId,
   type OrchestrationMessageContext,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 

@@ -2,7 +2,7 @@ import { nukoArrangeTeams, type NukoTeamRoster } from "@t3tools/client-runtime/n
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
-import type { NukoSidebarLayout } from "@t3tools/contracts";
+import type { NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
 
 import { chatsLeadBot, isPinnedBot, sortChatsPinned } from "~/nuko/layout/navModel.logic";
 import { botKeyOf } from "~/nuko/layout/useNeedsYou";

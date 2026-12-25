@@ -3,18 +3,17 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import {
-  botChatRunIds,
   CommandId,
   EnvironmentId,
-  type NukoBotChainUpdate,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
-  type OrchestrationV2Notification,
   RunId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -59,9 +58,14 @@ export const QUEUE = "queue" satisfies SendMode;
 
 const home = EnvironmentId.make("env:owner-chat");
 
+const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  prefix: "nuko-owner-chat-",
+}).pipe(Layer.provide(NodeServices.layer));
+
 const layerMcpService = OrchestratorMcpService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerServerConfig,
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -134,9 +138,7 @@ export const layerBots = BotService.layer.pipe(
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(home),
       }),
-      ServerConfig.layerTest(process.cwd(), { prefix: "nuko-owner-chat-" }).pipe(
-        Layer.provide(NodeServices.layer),
-      ),
+      layerServerConfig,
       NodeServices.layer,
       NodeCrypto.layer,
     ),

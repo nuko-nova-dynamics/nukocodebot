@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useLocation, type useNavigate } from "@tanstack/react-router";
 
 import { useNukoConversations } from "./nukoLayout";

@@ -2,12 +2,12 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
-  type MilestoneEvent,
-  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
