@@ -114,7 +114,7 @@ const MergeCheckParameters = Schema.Struct({
     ),
   ).annotate({
     description:
-      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, or {{they}} refused what this pull request does, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), orders (it asked for the very work in this pull request), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about this pull request). A yes on a card ends a wait only for the pull requests the card names. Unsure in any other way: holds.",
+      "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, or {{they}} refused what this pull request does, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), orders (it asked for the very work in this pull request), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about this pull request). A yes on a card ends a wait only for the pull requests the card names. A message with after is older than this work, and after is what the Bot in that chat had written just before it: read the message as the answer to that. A wait in it holds if it is about this work or about everything, also when this work was ordered later. If it is about something else, it is nothing. Unsure in any other way: holds.",
   }),
   bugFix: Schema.optional(
     Schema.Struct({
@@ -134,7 +134,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No. ownerSaid lists what {{owner}} wrote since the job: answer for each in ownerMeant.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No. ownerSaid lists what {{owner}} wrote since the job, and older words to wait: answer for each in ownerMeant.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -165,6 +165,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
           chat: Schema.optional(Schema.String),
           private: Schema.optional(Schema.Boolean),
           text: Schema.optional(Schema.String),
+          after: Schema.optional(Schema.String),
         }),
       ),
     ),
@@ -767,9 +768,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           openedAtMs,
           includeAllBots: callerIsChief,
           restsOnPassedWords,
-          namedOrders: (input.ownerMeant ?? []).flatMap(({ messageId, means }) =>
-            means === "orders" ? [messageId] : [],
-          ),
+          answers: input.ownerMeant ?? [],
         });
   if (ofJob === null) {
     return yield* new OrchestratorMcpFailure({
@@ -793,12 +792,14 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           ? (taskGrant.holds ?? []).filter((hold) => !isAnswered(hold))
           : [],
     };
-  const isByWords = isByPassedWords(taskGrant) && said.allows === undefined;
+  const newYes = said.allows?.isOnlyAsked === true ? undefined : said.allows;
+  const isByWords = isByPassedWords(taskGrant) && newYes === undefined;
   const named =
     !isByWords || !ofJob.isEveryChatRead
       ? []
       : ofJob.messages.filter(
-          ({ id, sentAtMs }) =>
+          ({ id, sentAtMs, isOnlyAsked }) =>
+            isOnlyAsked !== true &&
             (openedAtMs === undefined || sentAtMs < openedAtMs) &&
             input.ownerMeant?.some(
               ({ messageId, means }) => messageId === id && means === "orders",
@@ -844,7 +845,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : ofJob.orderedIn.filter(
           (message) => !said.elsewhere.includes(message) && !said.ordersOthers.includes(message),
         );
-  const restsOn = said.allows !== undefined ? [said.allows] : named.length > 0 ? named : orderedIn;
+  const restsOn = newYes !== undefined ? [newYes] : named.length > 0 ? named : orderedIn;
   const hasNoOrderLeft =
     taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
   const isOrderForOthers =
