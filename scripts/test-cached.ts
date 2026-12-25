@@ -157,6 +157,11 @@ async function runCachedTests(requestFile: string) {
     const verification: Array<{ task: string; exitCode: number; durationMs: number }> = [];
     if (status === 0) {
       for (const task of verify) {
+        // nuko: an interrupted run starts no more checks and does not pass.
+        if (cutOff) {
+          process.exitCode ||= 1;
+          break;
+        }
         console.log(`Verifying cached result without cache: ${task.task_name}`);
         const start = performance.now();
         // nuko: a cached pass that fails here counts as failed in the last line.
@@ -168,7 +173,7 @@ async function runCachedTests(requestFile: string) {
         });
         if (exitCode !== 0) {
           process.exitCode = exitCode;
-          passed.set(task.task_name, false);
+          if (!cutOff) passed.set(task.task_name, false);
         }
       }
     }
