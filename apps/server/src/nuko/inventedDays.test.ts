@@ -258,6 +258,14 @@ it("finds the days that fail now and did not before, and those it cannot compare
   );
 });
 
+it("reads files from before a day had a kind", () => {
+  const saved = [false, true].map((stops) => JSON.stringify({ seed: 1, stops, found: [] }));
+  assert.deepStrictEqual(
+    saved.map((line) => savedDaysIn(line)?.[0]?.days),
+    ["normal", "stops"],
+  );
+});
+
 it("refuses to compare days that were not played the same way", () => {
   const day = (seed: number, stops: boolean) => ({
     seed,

@@ -7,6 +7,14 @@ export interface SavedDay {
   readonly found: ReadonlyArray<Pick<Failure, "check" | "way">>;
 }
 
+/** Files from before a day had a kind only say whether it had stops. */
+const withItsKind = (line: unknown): unknown => {
+  const { days, stops, ...day } = (line ?? {}) as { days?: unknown; stops?: unknown };
+  return days === undefined && typeof stops === "boolean"
+    ? { ...day, days: stops ? "stops" : "normal" }
+    : line;
+};
+
 const isSavedDay = (line: unknown): line is SavedDay => {
   const { days, found, seed, unplayed } = (line ?? {}) as Partial<SavedDay>;
   return (
@@ -24,7 +32,7 @@ export const savedDaysIn = (text: string): ReadonlyArray<SavedDay> | undefined =
     const lines: ReadonlyArray<unknown> = text
       .split("\n")
       .filter((line) => line !== "")
-      .map((line) => JSON.parse(line));
+      .map((line) => withItsKind(JSON.parse(line)));
     return lines.every(isSavedDay) ? lines : undefined;
   } catch {
     return undefined;

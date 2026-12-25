@@ -75,6 +75,8 @@ const CHIEF_REVIEWS = ["answer", "answer", "pass it on", "leave it"];
 const MOST_TURNS_AT_THE_END = 240;
 const TOLD_BY_ITS_MESSAGE_MS = 31_000;
 const LATE_MS = 5 * 60_000;
+const HELD_AT_MOST_MS = 9 * 60_000;
+const toldAgainAfter = (tries: number) => Math.min(2 * 2 ** tries, 240) * 60_000;
 const REJECTIONS = [
   "CommandRejected",
   "CommandPreviouslyRejected",
@@ -98,7 +100,10 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
   const backgroundWork: Array<Work> = [];
   const heldQueues = new Set<ThreadId>();
   const jobs = new Map<string, Job>();
-  const lastTook = new Map<string, number>();
+  const wroteIn = new Map<string, string>();
+  const lastTook = new Map<string, { readonly at: number; readonly run: string | undefined }>();
+  const looks: Array<number> = [];
+  const failedTries = new Map<string, number>();
   const sharedWaits: Array<SharedWait> = [];
   const mayArriveFrom = new Map<string, number>();
   const idleSince = new Map<string, number>();
@@ -162,13 +167,14 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       const from = mayArriveFrom.get(mark);
       if (from === undefined || arrivals.get(mark) !== thread) continue;
       mayArriveFrom.delete(mark);
-      const waited = now - Math.max(from, idleSince.get(thread) ?? 0);
+      const free = Math.max(from, idleSince.get(thread) ?? 0);
+      const waited = now - (looks.find((at) => at >= free) ?? now);
       if (waited > LATE_MS)
         day.lateNews.push(`${mark} to ${thread}, ${Math.round(waited / 60_000)} minutes late`);
     }
     for (const mark of marksIn(text)) {
       const writer = ledger.writers.get(mark);
-      if (writer !== undefined) lastTook.set(writer, now);
+      if (writer !== undefined) lastTook.set(writer, { at: now, run: wroteIn.get(mark) });
     }
   });
 
@@ -287,12 +293,14 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       ? Effect.void
       : play(Server.withCards("the server looks at the cards", () => Effect.void)),
   );
-  const timers = Effect.suspend(() =>
-    play(
+  const timers = Effect.gen(function* () {
+    looks.push(yield* Clock.currentTimeMillis);
+    yield* play(
       ...Server.timersRun,
       ...(jobs.size === 0 ? [] : [Server.botsHearOfWorkers("stale"), Server.openWorkReminds]),
-    ),
-  ).pipe(Effect.andThen(lookAtCards));
+    );
+    yield* lookAtCards;
+  });
 
   const sendsMissingAnswers = Effect.fnUntraced(function* (turn: Turn) {
     const from = { at: "here", thread: ThreadId.make(turn.thread), bot: true } as const;
@@ -400,34 +408,38 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     play(Server.compacts(bot, (kind) => note(`${bot}: the server starts a ${kind}`)));
 
   const letsGo = (wait: SharedWait, now: number, atOnce: boolean) => {
-    const over = atOnce || wait.open.size === 0;
-    for (const mark of wait.held)
-      if (over) mayArriveFrom.set(mark, now);
-      else mayArriveFrom.delete(mark);
-    if (over) wait.held.splice(0);
+    if (!atOnce && wait.open.size > 0) return;
+    for (const mark of wait.held.splice(0))
+      if (mayArriveFrom.has(mark)) mayArriveFrom.set(mark, now);
   };
 
   const botHears = Effect.fnUntraced(function* (
-    thread: ThreadId,
+    { id: run, ...turn }: Turn,
     reply: number,
     end: "completed" | "asks" | "failed" | "stopped",
   ) {
+    const thread = ThreadId.make(turn.thread);
     const job = jobs.get(thread);
     if (job === undefined) return;
     const mark = `RE${reply}`;
     const now = yield* Clock.currentTimeMillis;
-    const justWrote =
-      now - (lastTook.get(thread) ?? -TOLD_BY_ITS_MESSAGE_MS) < TOLD_BY_ITS_MESSAGE_MS;
+    const took = lastTook.get(thread);
+    const justWrote = took?.run === run && now - took.at < TOLD_BY_ITS_MESSAGE_MS;
     const toldAlready = end === "completed" && job.how === "launched" && justWrote;
     if (!toldAlready) {
       arrivals.set(mark, job.bot);
       mayArriveFrom.set(mark, now);
       if (end === "completed") ledger.quietEnds.add(mark);
     }
+    if (end === "asks" && job.how === "launched")
+      for (const wait of sharedWaits) if (wait.bot === job.bot) letsGo(wait, now, true);
     const wait = sharedWaits.find(({ open }) => open.has(thread));
     if (wait === undefined) return;
     wait.open.delete(thread);
-    if (!toldAlready) wait.held.push(mark);
+    if (!toldAlready) {
+      wait.held.push(mark);
+      if (wait.open.size > 0) mayArriveFrom.set(mark, now + HELD_AT_MOST_MS);
+    }
     letsGo(wait, now, end !== "completed");
   });
 
@@ -444,7 +456,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const reply = ledger.closes(turn);
     const text = `Closing words RE${reply}X.`;
     note(`${thread} ends its turn: "${text}"`);
-    yield* botHears(thread, reply, "completed");
+    yield* botHears(turn, reply, "completed");
     const launchedBefore = listedWork(thread).some((work) => work.turn !== turn);
     if (launchedBefore) yield* listsBackgroundWork(thread, listedWork(thread));
     yield* play(...OwnerChat.answers(thread, text));
@@ -552,11 +564,12 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
       for (const { event } of stored) {
         if (event.type !== "subagent.updated" || event.payload.childThreadId === null) continue;
         ledger.delegates(turn, event.payload.childThreadId);
-        jobs.set(event.payload.childThreadId, {
-          thread: event.payload.childThreadId,
-          bot: ThreadId.make(turn.thread),
-          how: "delegated",
-        });
+        if (days === "workers")
+          jobs.set(event.payload.childThreadId, {
+            thread: event.payload.childThreadId,
+            bot: ThreadId.make(turn.thread),
+            how: "delegated",
+          });
         return { alias: Thread.ref(`child-${id}`), threadId: event.payload.childThreadId };
       }
       return undefined;
@@ -584,6 +597,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
     const needsAnswer = asks ? true : undefined;
     const writes = (how: "steer" | "queue" | "auto") =>
       accepted("worker writes", ...Server.sends(sender, bot, text, how, needsAnswer));
+    const run = working.get(thread)?.id;
+    if (run !== undefined) wroteIn.set(mark, run);
     if (!((yield* writes(mode)) || (mode === "steer" && (yield* writes("auto"))))) return;
     arrivals.set(mark, bot);
     ledger.writers.set(mark, thread);
@@ -663,7 +678,11 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         if (!(yield* accepted("delegate", Story.when(delegates(turn, id))))) return;
         const child = [...jobs.values()].at(-1);
         if (days === "workers" && child !== undefined)
-          yield* play(Server.jobGoesOnTheList(child.bot, child.thread, `DE${id}X`, () => {}));
+          yield* play(
+            Server.jobGoesOnTheList(child.bot, child.thread, `DE${id}X`, () =>
+              unlisted(`DE${id}`, child.thread),
+            ),
+          );
       });
     },
     bgLaunch: (who, listedDie) => {
@@ -911,7 +930,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         turn.ended = true;
         note(`${job.thread} ${end}: "${text}"`);
         yield* botHears(
-          job.thread,
+          turn,
           reply,
           end === "asks" ? "asks" : end === "fails" ? "failed" : "stopped",
         );
@@ -983,6 +1002,13 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         const turn = turnOf(bot);
         if (bot === undefined || turn === undefined) return;
         turn.failed = true;
+        const now = yield* Clock.currentTimeMillis;
+        for (const mark of marksOf(turn)) {
+          if (!mark.startsWith("RE") || arrivals.get(mark) !== bot) continue;
+          const tries = failedTries.get(mark) ?? 0;
+          failedTries.set(mark, tries + 1);
+          mayArriveFrom.set(mark, now + toldAgainAfter(tries));
+        }
         note(`the turn of ${bot} fails`);
         yield* stopsWorking(bot);
         yield* play(Story.emit(Provider.turnFailed(bot, { message: "the provider broke" })));
@@ -1008,10 +1034,11 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>, day
         const turn = ledger.starts(start.view.runId, bot, start.view.text);
         turn.kind = yield* kindOf(turn, start);
         received += 1;
-        const reply = ledger.closes(working.get(job.thread)!);
+        const its = working.get(job.thread)!;
+        const reply = ledger.closes(its);
         const text = `Closing words RE${reply}X.`;
         note(`${job.thread} ends its turn meanwhile: "${text}"`);
-        yield* botHears(job.thread, reply, "completed");
+        yield* botHears(its, reply, "completed");
         yield* stopsWorking(job.thread);
         yield* play(...OwnerChat.answers(job.thread, text));
         if (job.how === "launched") yield* play(Server.seesTurnEnd(job.thread));
