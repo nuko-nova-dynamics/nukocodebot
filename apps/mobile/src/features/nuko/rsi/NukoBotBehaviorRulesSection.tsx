@@ -11,14 +11,14 @@ import {
   summarizeRsiBehaviorRules,
   type RsiBehaviorRuleStep,
 } from "@t3tools/client-runtime/nuko/rsi";
-import {
-  AuthOrchestrationOperateScope,
-  type RsiBehaviorStrategy,
-  type RsiBehaviorStrategyArea,
-  type RsiImprovement,
-  type RsiPolicyCheckpoint,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  RsiBehaviorStrategy,
+  RsiBehaviorStrategyArea,
+  RsiImprovement,
+  RsiPolicyCheckpoint,
+} from "@t3tools/contracts/nuko/rsi";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";

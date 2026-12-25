@@ -1,11 +1,6 @@
-import {
-  DEFAULT_RSI_BEHAVIOR_POLICY,
-  MessageId,
-  NodeId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RSI_BEHAVIOR_POLICY } from "@t3tools/contracts/nuko/rsi";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it } from "@effect/vitest";

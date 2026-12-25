@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { routineAwayPauseWelcomeBack } from "@t3tools/client-runtime/nuko/routines";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { PauseCircleIcon, PlayIcon } from "lucide-react";
 import { useState } from "react";

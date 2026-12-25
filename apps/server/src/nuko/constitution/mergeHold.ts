@@ -1,4 +1,5 @@
-import { type OrchestrationV2ConversationMessage, RunId, type ThreadId } from "@t3tools/contracts";
+import { RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

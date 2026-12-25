@@ -3,16 +3,15 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthSettingsWriteScope,
-  type NukoApprovalLapse,
-  type NukoApprovalRule,
-  type NukoApprovalRuleKind,
-  type NukoBotChainUpdate,
-  nukoIsBot,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { type NukoBotChainUpdate, nukoIsBot } from "@t3tools/contracts/nuko";
+import type {
+  NukoApprovalLapse,
+  NukoApprovalRule,
+  NukoApprovalRuleKind,
+} from "@t3tools/contracts/nuko/approvalRules";
 import { useGT, useMessages } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";

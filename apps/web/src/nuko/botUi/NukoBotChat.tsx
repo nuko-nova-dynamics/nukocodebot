@@ -1,4 +1,4 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import { useGT } from "gt-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 

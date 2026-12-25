@@ -1,13 +1,19 @@
 import { deskChatShowsItem } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { nukoIsBot, type NukoBotChatEvent, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent";
 import { useGT } from "gt-react";
 
 import { nukoShowRoutine } from "~/nuko/botUi/botPanelFocus";
 import { useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
 import { RoutineApprovalCard } from "~/nuko/routines/RoutineApprovalCard";
-import { useQuietThreadShellSelector, useQuietThreadVisibleTurnItems } from "~/state/entities";
+import {
+  useQuietThreadShellSelector,
+  type useQuietThreadVisibleTurnItems,
+  useQuietThreadVisibleTurnItemsValue,
+} from "~/state/entities";
 
 import { useDeskConfirmations } from "./deskDecisions";
 import type { DeskCardItem } from "./deskParts";
@@ -51,21 +57,26 @@ const matchesChatDesk = (
 ): boolean =>
   item.bot.id === threadId && item.bot.environmentId === environmentId && !deskChatShowsItem(item);
 
+const selectCardsInTimeline = (
+  rows: ReturnType<typeof useQuietThreadVisibleTurnItems>,
+): ReadonlyArray<string> =>
+  rows.flatMap(({ item }) => {
+    if (item.type !== "dynamic_tool") return [];
+    const action = nukoBotActionOf(item);
+    if (action?.kind === "instructions") return [action.proposalId];
+    return action?.kind === "routine" && action.action === "waiting" ? [routineKey(action)] : [];
+  });
+
 function useChatDeskTimelineKeys(
   chat: ScopedThreadRef | null,
   enabled: boolean,
 ): ReadonlySet<string> {
-  const visibleTurnItems = useQuietThreadVisibleTurnItems(enabled ? chat : null);
-  if (!enabled || visibleTurnItems.length === 0) return EMPTY_TIMELINE_KEYS;
-  const inTimeline = new Set<string>();
-  for (const { item } of visibleTurnItems) {
-    if (item.type !== "dynamic_tool") continue;
-    const action = nukoBotActionOf(item);
-    if (action?.kind === "instructions") inTimeline.add(action.proposalId);
-    if (action?.kind === "routine" && action.action === "waiting")
-      inTimeline.add(routineKey(action));
-  }
-  return inTimeline;
+  const inTimelineKeys = useQuietThreadVisibleTurnItemsValue(
+    enabled ? chat : null,
+    selectCardsInTimeline,
+  );
+  if (!enabled || inTimelineKeys.length === 0) return EMPTY_TIMELINE_KEYS;
+  return new Set(inTimelineKeys);
 }
 
 function useChatDeskState(chat: ScopedThreadRef | null) {

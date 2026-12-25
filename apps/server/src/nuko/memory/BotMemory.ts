@@ -1,6 +1,7 @@
 import { nukoBotRoster } from "../botRoster.ts";
-import { nukoIsBot } from "@t3tools/contracts";
-import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

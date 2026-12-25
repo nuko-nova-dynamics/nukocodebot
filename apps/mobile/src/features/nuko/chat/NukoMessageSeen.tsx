@@ -1,7 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import { createNukoMessageSeenReporter } from "@t3tools/client-runtime/nuko/bot-chat";
-import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import Constants from "expo-constants";
 import { use, useEffect } from "react";
 import { Platform } from "react-native";

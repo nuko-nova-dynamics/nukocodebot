@@ -1,13 +1,10 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  MessageId,
-  NUKO_BOT_CHAT_WS_METHODS,
-  type NukoBotChatState,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  RunId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_BOT_CHAT_WS_METHODS, type NukoBotChatState } from "@t3tools/contracts/nuko/botChat";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -6,12 +6,10 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-roster";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  compareNukoSidebarLayouts,
-  type EnvironmentId,
-  type NukoSidebarLayout,
-} from "@t3tools/contracts";
-import { Atom, AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { compareNukoSidebarLayouts, type NukoSidebarLayout } from "@t3tools/contracts/nuko/botChat";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 

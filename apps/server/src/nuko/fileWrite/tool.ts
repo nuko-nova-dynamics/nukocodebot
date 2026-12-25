@@ -1,10 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Resolve paths according to the receiving host.
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  type ThreadBotConfig,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+import { EnvironmentId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -12,7 +9,8 @@ import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";

@@ -1,15 +1,12 @@
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   botChatRunIds,
   botFinalAnswerOnlyRunIds,
   nukoPrivateUntilJoined,
-  EnvironmentId,
   isBotChatMessage,
   isBotPeerMessage,
-  nukoBotGroupKey,
-  nukoBotGroupMemberKey,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import { nukoBotGroupKey, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

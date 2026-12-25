@@ -1,5 +1,5 @@
 import type { NukoPeerConversation } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";

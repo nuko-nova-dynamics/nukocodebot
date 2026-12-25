@@ -5,17 +5,19 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -131,7 +133,7 @@ it.effect(
     Effect.gen(function* () {
       const worker = yield* startWorker();
       const { threadId, run } = worker;
-      const store = makeWorkerHeldEnds(yield* SqlClient);
+      const store = makeWorkerHeldEnds(yield* SqlClient.SqlClient);
       yield* completeWorker(worker, "completed");
       expect(yield* store.get(threadId)).toMatchObject({ runId: run.id, held: 0 });
       yield* store.remove(threadId, run.id);
@@ -146,7 +148,7 @@ it.effect(
     Effect.gen(function* () {
       const worker = yield* startWorker();
       const { sink, run, threadId, now } = worker;
-      const store = makeWorkerHeldEnds(yield* SqlClient);
+      const store = makeWorkerHeldEnds(yield* SqlClient.SqlClient);
       yield* completeWorker(worker, "completed");
       yield* store.hold(threadId, run.id);
       const next = { ...run, id: RunId.make("next"), ordinal: 2 };
@@ -187,7 +189,7 @@ it.effect(
   "a staging insert failure preserves the core commit and the next completion stages normally",
   () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const store = makeWorkerHeldEnds(sql);
       const worker = yield* startWorker();

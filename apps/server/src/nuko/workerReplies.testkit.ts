@@ -1,11 +1,7 @@
 /** Shared fixtures for workerReplies.test.ts and its moved regression tests. */
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestratorMcpThreadRun,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpThreadRun } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 
 export const TS = "2026-12-09T22:14:02.096Z";

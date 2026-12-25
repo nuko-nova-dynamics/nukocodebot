@@ -1,6 +1,7 @@
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -68,7 +69,7 @@ function createTestRouter(renderBody: () => ReturnType<typeof CountAndDesk>) {
 
 it("skips waiting scans, timeline scans, and bot-chat subscriptions on ordinary threads even while Bots wait", async () => {
   resetDeskDecisionsForTests();
-  using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsAtom");
+  using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsValueAtom");
   using botLiveSpy = vi.spyOn(botChatEnvironment, "live");
 
   const otherItems: ReadonlyArray<DeskItem<EnvironmentThreadShell>> = [
@@ -117,7 +118,7 @@ it("skips waiting scans, timeline scans, and bot-chat subscriptions on ordinary 
 
 it("scopes bot-chat subscriptions to the viewed Bot only when it has an open proposal", async () => {
   resetDeskDecisionsForTests();
-  using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsAtom");
+  using turnItemsSpy = vi.spyOn(environmentThreadDetails, "quietVisibleTurnItemsValueAtom");
   using botLiveSpy = vi.spyOn(botChatEnvironment, "live");
 
   const workerQuestionForA: DeskItem<EnvironmentThreadShell> = {

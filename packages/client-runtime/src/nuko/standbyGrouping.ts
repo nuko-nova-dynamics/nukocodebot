@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import type { BotGroups, GroupableThread, GroupedThreads } from "../state/threadGrouping.ts";
 

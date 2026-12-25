@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { type EnvironmentId, type NukoBotIdentity, nukoSenderBot } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type NukoBotIdentity, nukoSenderBot } from "@t3tools/contracts/bots";
+import * as Atom from "effect/reactivity/Atom";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";

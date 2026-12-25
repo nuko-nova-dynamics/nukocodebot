@@ -3,8 +3,8 @@ import {
   createNukoMessageSeenReporter,
   type NukoSeenMessage,
 } from "@t3tools/client-runtime/nuko/bot-chat";
-import { TurnItemId } from "@t3tools/contracts";
-import type { AtomRegistry } from "effect/reactivity";
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { use, useEffect, useRef } from "react";
 
 import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
