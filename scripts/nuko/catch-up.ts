@@ -209,7 +209,7 @@ const lockWaitMs = Number(process.env.NUKO_CATCH_UP_LOCK_WAIT_MS ?? 10 * 60_000)
 const stepOfAgentWithoutFailedCommand = "Run the catch-up routine";
 
 const nobodyCould = (refused: string, github: string) =>
-  `No Mac, instabox box or GitHub could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself. ${refused} GitHub: ${github}.`;
+  `No Mac, instabox box or GitHub could run the checks, and this host runs Bots (NUKO_BUILD_HOSTS is set), so it does not run them itself. ${refused} GitHub: ${github.replace(/\.$/, "")}.`;
 
 const stoppedReason = (tries: number, needs: string) =>
   `Stopped after ${tries} ${tries === 1 ? "try" : "tries"} tonight. What it needs: ${needs}`;
@@ -218,6 +218,7 @@ const causeOf = (step: string | null, reason: string | null) =>
   `${step}: ${reason}`.replace(/\b[0-9a-f]{7,40}\b|(?<=\/(?:regenerate|tmp)-)\w+|\d+/g, "#");
 
 class TestedOnGitHub extends Skip {}
+class NobodyCould extends Skip {}
 
 let terminal = false;
 let handoff = false;
@@ -298,7 +299,7 @@ await job(
       if (hosts.length > 0) {
         if (mac?.failed) throw new Error(`${mac.failed} No instabox box could check it again.`);
         const refused = `Mac: ${said.mac}. Boxes: ${said.boxes}.`;
-        const nobody = (github: string) => new Skip(nobodyCould(refused, github));
+        const nobody = (github: string) => new NobodyCould(nobodyCould(refused, github));
         if (
           git(cwd, "rev-parse", "HEAD") !== options.commit ||
           git(cwd, "status", "--porcelain") !== ""
@@ -739,6 +740,12 @@ await job(
         );
       }
       finish();
+      if (outcome === "undecided" && values.scheduled === true && tries >= maxTriesPerCycle)
+        throw giveUp(new Error(), nobodyCould(asked.refused, detail));
+      if (action === "fallback" && !trying) {
+        trying = true;
+        if (outcome === "undecided") countTry();
+      }
       if (outcome === "failed") {
         prepared.failedOnGitHub = detail;
         save(prepared);
@@ -747,7 +754,6 @@ await job(
       if (outcome === "undecided") {
         prepared.githubUndecided = [...(prepared.githubUndecided ?? []), detail];
         save(prepared);
-        if (action === "fallback" && !trying) countTry();
         return false;
       }
       prepared.verdict = {
@@ -1218,6 +1224,9 @@ await job(
       if (error instanceof TestedOnGitHub) throw error;
       const noTimerRunLeft =
         (tried?.cycle === cycle && tried.last === true) || afterLastTimerStart();
+      const isNightsAgent = agentWork && threadId !== undefined;
+      if (isNightsAgent && error instanceof NobodyCould && noTimerRunLeft)
+        throw giveUp(new Error(), error.message);
       if (agentWork && terminal && !(error instanceof Skip) && noTimerRunLeft) result.gaveUp = true;
       if (!trying || !isLastTry(tries) || !(error instanceof Error)) throw error;
       const known = error.constructor === Error || error instanceof Skip;

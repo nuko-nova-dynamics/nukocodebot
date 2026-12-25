@@ -280,8 +280,9 @@ registerHooks({
     refsForGitHub: () => git(at("origin.git"), "for-each-ref", "refs/nuko-catch-up"),
     record: () =>
       JSON.parse(git(at("origin.git"), "show", "-s", "--format=%B", "nuko-catch-up-accepted")),
-    moveMain: () => {
-      const tip = git(work, "commit-tree", `${mainTip}^{tree}`, "-p", mainTip, "-m", "newer main");
+    moveMain: (message = "newer main") => {
+      const parent = git(at("origin.git"), "rev-parse", "refs/heads/main");
+      const tip = git(work, "commit-tree", `${mainTip}^{tree}`, "-p", parent, "-m", message);
       git(work, "push", at("origin.git"), `${tip}:refs/heads/main`);
       return tip;
     },
@@ -633,19 +634,76 @@ NodeTest.test(
   },
 );
 
+async function lateAgent(t, says, hour) {
+  const box = await night(t, hour);
+  write(box.online, "");
+  box.onlyGitHub(says);
+  await box.timer();
+  await box.agent("agent-1", "prepare");
+  const { cwd } = json(NodePath.join(box.folder, "prepared.json"));
+  write(NodePath.join(cwd, "shared.txt"), "nuko and upstream\n");
+  git(cwd, "add", "shared.txt");
+  return { box, verified: await box.agent("agent-1", "verify") };
+}
+
+NodeTest.test(
+  "an agent that no place can help after the last timer run ends the night with a notice",
+  posix,
+  async (t) => {
+    const { box } = await lateAgent(t, "undecided", 7);
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /Mac: .*Boxes: .*GitHub: GitHub says undecided/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a sixth try that ends undecided on GitHub starts no seventh",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting");
+    await box.timer();
+    const triesFile = NodePath.join(box.folder, "tries.json");
+    write(triesFile, JSON.stringify({ ...json(triesFile), tries: 6 }));
+    box.onlyGitHub("undecided");
+    const asked = NodeFS.readFileSync(box.at("checks.log"), "utf8").length;
+    await box.timer();
+    NodeAssert.equal(NodeFS.readFileSync(box.at("checks.log"), "utf8").length, asked);
+    NodeAssert.equal(box.tries(), 6);
+    NodeAssert.equal(box.last().gaveUp, true);
+    NodeAssert.match(box.last().reason, /^Stopped after 6 tries tonight.*GitHub says undecided/);
+  },
+);
+
+NodeTest.test(
+  "a green merge that main overtook at 7:00 AM, with no place left, ends with a notice",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("passed");
+    await box.timer();
+    await approveReview(box, "agent-2");
+    box.moveMain();
+    box.onlyGitHub("waiting");
+    await box.agent("agent-2", "publish");
+    box.moveMain("again");
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    await box.timer();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /GitHub: after 5:00 AM a run would end too late/);
+    NodeAssert.equal(box.shared(), "nuko");
+  },
+);
+
 NodeTest.test(
   "an agent whose verify starts too late for the timer waits for GitHub itself",
   posix,
   async (t) => {
-    const box = await night(t, 6);
-    write(box.online, "");
-    box.onlyGitHub("passed");
-    await box.timer();
-    await box.agent("agent-1", "prepare");
-    const { cwd } = json(NodePath.join(box.folder, "prepared.json"));
-    write(NodePath.join(cwd, "shared.txt"), "nuko and upstream\n");
-    git(cwd, "add", "shared.txt");
-    const verified = await box.agent("agent-1", "verify");
+    const { box, verified } = await lateAgent(t, "passed", 6);
     NodeAssert.match(verified.stdout, /Verified tree/);
     NodeAssert.equal(box.refsForGitHub(), "");
     const { verdict } = json(NodePath.join(box.folder, "prepared.json"));

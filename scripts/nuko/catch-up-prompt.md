@@ -1,6 +1,6 @@
 Run `~/.nuko/maintenance/catch-up.ts prepare` with the Node version pinned in `package.json`, and run `verify` and `publish` the same way. That installed copy matches the running Nuko build. Use the reported worktree for all edits.
 
-`prepare` also continues a merge an earlier agent left tonight. When its JSON says `"verified":true`, that merge already passed `verify` as it stands: go on with `review`. When its JSON has `failedOnGitHub`, GitHub tested that merge and it failed: the text names each failed test with its error. Fix that first; no log of it is on this host.
+`prepare` also continues a merge an earlier agent left tonight. When its JSON says `"verified":true`, that merge already passed `verify` as it stands: go on with `review`. When its JSON has `failedOnGitHub`, GitHub tested that merge and it failed: the text names the failed tests with their errors, at most 20 files for each job. Fix that first; no log of it is on this host.
 
 Run every command in the foreground and wait for it to finish before you reply. Your reply ends this run, and a run that ends before `publish` finishes is recorded as failed.
 

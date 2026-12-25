@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   decide,
   failureLines,
+  isOldRef,
   judge,
   partsOf,
   ranOutOfTime,
@@ -94,16 +95,26 @@ describe("a catch-up's verdict from GitHub", () => {
     expect(judge(asked, seen, { ...verdict, commit: id("c") }).state).toBe("undecided");
     expect(judge(asked, seen, { ...verdict, tree: id("c") }).state).toBe("undecided");
     expect(judge(asked, { ...seen, conclusion: "cancelled" }, verdict).state).toBe("undecided");
+    const red = { ...verdict, outcome: "failed" as const };
+    expect(judge(asked, { ...seen, conclusion: "failure" }, red).state).toBe("failed");
+    expect(judge(asked, { ...seen, conclusion: "cancelled" }, red).state).toBe("undecided");
     expect(judge(asked, { ...seen, path: ".github/workflows/ci.yml" }, verdict).state).toBe(
       "undecided",
     );
+  });
+
+  it("sweeps a ref by the time in its name, whatever the age of its commit", () => {
+    const now = 1_798_182_000_000;
+    const madeAt = (time: number) => `refs/nuko-catch-up/night/${id("a")}-${time}abcd`;
+    expect(isOldRef(madeAt(now - 60_000), now)).toBe(false);
+    expect(isOldRef(madeAt(now - 25 * 3_600_000), now)).toBe(true);
   });
 
   it("takes only full commit IDs and the merge's own ref", () => {
     const env = {
       COMMIT: id("a"),
       TREE: id("b"),
-      REF: `refs/nuko-catch-up/night/${id("a")}-0123abcd`,
+      REF: `refs/nuko-catch-up/night/${id("a")}-1798182000000abcd`,
       BASE: id("c"),
       ROLLBACK: "",
       UPSTREAM: id("d"),

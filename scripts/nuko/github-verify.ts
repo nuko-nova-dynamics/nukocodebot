@@ -127,26 +127,15 @@ function dropRef(cwd: string, ref: string) {
   return dropped.status === 0 || /remote ref does not exist/.test(dropped.stderr);
 }
 
-function dropOldRefs(cwd: string, repository: string) {
-  const held = git(cwd, "ls-remote", "origin", `${refs}/*`).split("\n").filter(Boolean);
-  if (held.length === 0) return;
-  const { workflow_runs: runs } = JSON.parse(
-    gh(
-      cwd,
-      "api",
-      `repos/${repository}/actions/workflows/${testWorkflow}/runs?per_page=100&event=workflow_dispatch`,
-    ),
-  ) as { workflow_runs: Array<{ display_title: string; status: string }> };
-  for (const line of held) {
-    const [commit = "", ref = ""] = line.split("\t");
-    const isTested = runs.some(
-      (seen) => seen.status !== "completed" && seen.display_title.includes(commit),
-    );
-    const { committer } = JSON.parse(
-      gh(cwd, "api", `repos/${repository}/git/commits/${commit}`),
-    ) as { committer: { date: string } };
-    const hours = (Date.now() - Date.parse(committer.date)) / 3_600_000;
-    if (!isTested && hours > hoursUntilRefIsOld) dropRef(cwd, ref);
+export const isOldRef = (ref: string, now = Date.now()) => {
+  const madeAt = Number(/-(\d{13})[0-9a-f]{4}$/.exec(ref)?.[1] ?? 0);
+  return now - madeAt > hoursUntilRefIsOld * 3_600_000;
+};
+
+function dropOldRefs(cwd: string) {
+  for (const line of git(cwd, "ls-remote", "origin", `${refs}/*`).split("\n")) {
+    const ref = line.split("\t")[1];
+    if (ref && isOldRef(ref)) dropRef(cwd, ref);
   }
 }
 
@@ -162,10 +151,10 @@ export function startOnGitHub(options: {
   const { cwd, commit, base, rollback, upstreamMain, nukoMain, dryRun } = options;
   const repository = repositoryOf(cwd);
   const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
-  const own = NodeCrypto.randomBytes(4).toString("hex");
+  const own = `${Date.now()}${NodeCrypto.randomBytes(2).toString("hex")}`;
   const ref = `${refs}/${dryRun ? "dry" : "night"}/${commit}-${own}`;
   try {
-    dropOldRefs(cwd, repository);
+    dropOldRefs(cwd);
   } catch (error) {
     console.log(`Could not look for old test refs on GitHub: ${reasonOf(error)}`);
   }
@@ -256,8 +245,9 @@ export function judge(
   if (verdict.commit !== asked.commit || verdict.tree !== asked.tree)
     return undecided(`tested ${verdict.commit}, not ${asked.commit}`);
   const detail = `${verdict.detail}\n${asked.url}`;
-  if (verdict.outcome === "failed") return { state: "failed", detail };
-  if (verdict.outcome !== "passed") return { state: "undecided", detail };
+  if (verdict.outcome === "failed" && seen.conclusion === "failure")
+    return { state: "failed", detail };
+  if (verdict.outcome === "undecided") return { state: "undecided", detail };
   if (seen.conclusion !== "success") return undecided(`ended as ${seen.conclusion ?? "unknown"}`);
   return { state: "passed", detail };
 }
@@ -349,7 +339,7 @@ export function requestFrom(env: NodeJS.ProcessEnv): Request {
   };
   const commit = read("COMMIT");
   const ref = env.REF ?? "";
-  if (!new RegExp(`^${refs}/(?:night|dry)/${commit}-[0-9a-f]{8}$`).test(ref))
+  if (!new RegExp(`^${refs}/(?:night|dry)/${commit}-[0-9]{13}[0-9a-f]{4}$`).test(ref))
     throw new Error("REF must be the catch-up ref of COMMIT.");
   return {
     commit,

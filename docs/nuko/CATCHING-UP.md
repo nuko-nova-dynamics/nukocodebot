@@ -8,7 +8,7 @@ The nightly run starts the catch-up routine's agent when the merge has unresolve
 
 A failed cycle stays open to the timer. Each later run that night continues the prepared merge from the step that failed, without a model: it verifies again, or goes straight to `publish` when `verify` already passed. It starts an agent only when that step passes and the merge still needs one (a Codex review, for example), or when the cause changed, and at most 4 agents work on one cycle. After 6 tries, or at the 7:00 AM run, the cycle stops: `last.json` gets `"gaveUp": true` and a reason that says what it needs, and the chief gets a second notice. Once that is fixed, `~/.nuko/maintenance/nightly.sh` on the catch-up host continues the same merge. The next night's first run deletes it and starts a new one.
 
-- When no Mac and no instabox box can run the checks, GitHub tests the merge ("Checks on GitHub" in `scripts/nuko/README.md`). The run ends as `skipped` with a link, later runs read the result, and none of them counts as a try. `prepared.json` holds the run as `github`.
+- When no Mac and no instabox box can run the checks, GitHub tests the merge ("Checks on GitHub" in `scripts/nuko/README.md`). The run ends as `skipped` with a link, later runs look for the result, and waiting for it doesn't count as a try. `prepared.json` holds the run as `github`.
 - A run that finds the maintenance lock taken waits up to 10 minutes for it.
 - A run that does nothing ends as `skipped` with its reason, in its log, in `last-skip.json`, and in `t3_bot_nuko_status` as `catchUpSkip`.
 - `tries.json` counts the cycle's tries, and `agents.json` lists its agents and what each was started for.
