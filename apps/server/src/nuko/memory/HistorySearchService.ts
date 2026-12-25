@@ -373,7 +373,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
         'id', trigger_msg.message_id,
         'text', CASE WHEN json_valid(trigger_msg.payload_json)
           THEN json_extract(trigger_msg.payload_json, '$.text') END,
-        'waits', json_valid(trigger_msg.payload_json) AND ${keepsItsAnswerOut(sql, "trigger_msg")}
+        'waits', json_valid(trigger_msg.payload_json) AND ${keepsItsAnswerOut(sql, "trigger_msg", "messages.run_id")}
       ))
       FROM orchestration_v2_projection_messages AS trigger_msg
       WHERE trigger_msg.thread_id = messages.thread_id

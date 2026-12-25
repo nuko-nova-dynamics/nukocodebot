@@ -65,11 +65,15 @@ const turnsWithOwnersWords = (
     ) WHERE said <> '[]'
   `;
 
-const learnTurn = (runId: RunId, threadId: ThreadId, because: string) => ({
-  id: `effect:nuko-learn-turn:${because}`,
-  commandId: CommandId.make(`command:nuko-learn-turn:${because}`),
+const learnTurn = (runId: RunId, threadId: ThreadId, readLate?: MessageId) => ({
+  id: `effect:nuko-learn-turn:${readLate ?? runId}`,
+  commandId: CommandId.make(`command:nuko-learn-turn:${readLate ?? runId}`),
   threadId,
-  request: { type: "nuko.learn-turn" as const, runId },
+  request: {
+    type: "nuko.learn-turn" as const,
+    runId,
+    ...(readLate === undefined ? {} : { readLate }),
+  },
 });
 
 const settleTurns = Effect.fnUntraced(function* (
@@ -106,7 +110,7 @@ const settleTurns = Effect.fnUntraced(function* (
     if (undecided.length === messages.length || isBot !== 1) continue;
     const nothingToDo = learners().engines().length === 0 && !messages.some(({ id }) => isHeld(id));
     if (nothingToDo) continue;
-    yield* outbox.enqueue([learnTurn(runId, threadId, runId)]);
+    yield* outbox.enqueue([learnTurn(runId, threadId)]);
   }
 });
 

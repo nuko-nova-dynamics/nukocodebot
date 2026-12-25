@@ -230,6 +230,29 @@ it.effect("a recall test case that quotes a private message is never recorded", 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.live("a correction saved before saves were recorded is taken out, or named as still known", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const settings = { graphiti: graphiti.config };
+    const engines = memoryEngines(settings);
+    swapLearners({ settings, engines: () => engines });
+    const text = "Use Railway instead of Fly.io.";
+    const sql = yield* chat(text);
+    yield* ensureRsiTables(sql);
+    const saveId = ownerCorrectionSaveId(asked);
+    yield* engines[0]!.save!(botId, "own", text, "Guide", saveId);
+    yield* Effect.promise(() => expect.poll(() => graphiti.episodes.length).toBe(1));
+    assert.deepEqual(yield* takeOutOfMemory(sql, botId, [{ id: asked, text }]), []);
+    assert.lengthOf(graphiti.episodes, 0);
+    yield* sql`DROP TABLE nuko_memory_saves`;
+    yield* sql`ALTER TABLE nuko_rsi_live_eval_cases RENAME COLUMN bot_thread_id TO gone`;
+    assert.deepEqual(yield* takeOutOfMemory(sql, botId, [{ id: asked, text }]), [
+      "a saved correction: it could not be confirmed as deleted",
+      "a recall test case: it could not be confirmed as deleted",
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a recall test case goes with its message, also when its search was shortened", () =>
   Effect.gen(function* () {
     const text = `Compare [the cabin papers](https://example.com/cabin) with ${"the offer and ".repeat(20)}the map.`;
@@ -257,7 +280,7 @@ it.effect("a recall test case goes with its message, also when its search was sh
       });
     yield* record("private", turnRecallQuery(text));
     yield* record("other", turnRecallQuery("When does the workshop open?"));
-    yield* takeOutOfMemory(sql, botId, [{ id: asked, text, runId: run }]);
+    yield* takeOutOfMemory(sql, botId, [{ id: asked, text }]);
     assert.deepEqual(yield* sql`SELECT id FROM nuko_rsi_live_eval_cases`, [{ id: "other" }]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

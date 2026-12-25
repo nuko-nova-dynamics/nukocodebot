@@ -901,7 +901,12 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           case "nuko.learn-turn": // nuko:
-            return nukoLearnTurn(nukoSql, effect.threadId, effect.request.runId).pipe(
+            return nukoLearnTurn(
+              nukoSql,
+              effect.threadId,
+              effect.request.runId,
+              effect.request.readLate,
+            ).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({

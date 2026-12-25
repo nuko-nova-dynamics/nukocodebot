@@ -80,7 +80,7 @@ const askedInTurn = (sql: SqlClient.SqlClient) => sql`(
     ) THEN NULL ELSE (
       SELECT json_group_array(json_object(
         'id', a.message_id, 'text', json_extract(a.payload_json, '$.text'),
-        'waits', ${keepsItsAnswerOut(sql, "a")}))
+        'waits', ${keepsItsAnswerOut(sql, "a", "m.run_id")}))
       FROM orchestration_v2_projection_messages a
       WHERE a.role = 'user' AND (
         a.run_id IN (SELECT run_id FROM turn)

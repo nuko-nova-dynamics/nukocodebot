@@ -611,24 +611,26 @@ interface LocalRunMessage {
   readonly role: string;
   readonly text: string;
   readonly keeps_answer_out: number;
+  readonly not_read: number;
 }
 
 const readLocalTurnMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
   sql<LocalRunMessage>`
     SELECT
-      message_id AS id,
-      run_id,
-      role,
-      ${keepsItsAnswerOut(sql, "orchestration_v2_projection_messages")} AS keeps_answer_out,
-      COALESCE(json_extract(payload_json, '$.text'), '') AS text
-    FROM orchestration_v2_projection_messages
-    WHERE thread_id = ${threadId}
-      AND run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
-      AND streaming = 0
-      AND json_valid(payload_json)
-      AND role IN ('user', 'assistant')
-      AND NOT ${sql.literal(wasNotRead("orchestration_v2_projection_messages"))}
-    ORDER BY created_at ASC, rowid ASC
+      asked.message_id AS id,
+      asked.run_id,
+      asked.role,
+      ${keepsItsAnswerOut(sql, "asked", "ending.run_id")} AS keeps_answer_out,
+      ${sql.literal(wasNotRead("asked"))} AS not_read,
+      COALESCE(json_extract(asked.payload_json, '$.text'), '') AS text
+    FROM orchestration_v2_projection_messages asked
+    CROSS JOIN orchestration_v2_projection_runs ending ON ending.run_id = ${runId}
+    WHERE asked.thread_id = ${threadId}
+      AND asked.run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
+      AND asked.streaming = 0
+      AND json_valid(asked.payload_json)
+      AND asked.role IN ('user', 'assistant')
+    ORDER BY asked.created_at ASC, asked.rowid ASC
   `.pipe(
     Effect.map((rows): ReadonlyArray<LocalRunMessage> | null => rows),
     Effect.orElseSucceed((): ReadonlyArray<LocalRunMessage> | null => null),
@@ -1000,7 +1002,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           ordinal: runRow.ordinal,
           completedAt: runRow.completed_at,
           userMessages: msgs
-            .filter((m) => m.role === "user" && m.text.trim() !== "")
+            .filter((m) => m.role === "user" && m.not_read === 0 && m.text.trim() !== "")
             .map((m) => m.text),
           offTheRecord: turn.some(
             ({ id, role, text, keeps_answer_out }) =>

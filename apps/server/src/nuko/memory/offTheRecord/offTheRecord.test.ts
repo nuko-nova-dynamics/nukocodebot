@@ -310,6 +310,23 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
       ),
     );
 
+    it.effect("a message marked before its receipt keeps the answer out, now and later", () =>
+      story("marked-before-its-receipt")(
+        ...createsBot,
+        Story.when(Thread.send(bot, ORDINARY, { modelSelection: onClaude })),
+        ...Story.turnStarts(bot),
+        Story.when(Thread.send(bot, CABIN, { deliveryIntent: "auto" })),
+        Story.call(claude.steerTurn, { threadId: bot }),
+        decides("message", ["Off the record: I'm"]),
+        answers("The small one. And sell the cabin in spring."),
+        checks("the ordinary one", () => assert.deepEqual(learned, [`owner: ${ORDINARY}`])),
+        Story.succeed(claude.steerTurn),
+        checks("nothing more, and nothing twice", () =>
+          assert.deepEqual(learned, [`owner: ${ORDINARY}`]),
+        ),
+      ),
+    );
+
     it.effect("a message whose receipt comes after the turn has ended is learned then", () =>
       story("read-late")(
         ...createsBot,
@@ -320,7 +337,13 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
         answers("The small one, and Monday."),
         checks("not yet", () => assert.notInclude(learned, `owner: ${TUNER}`)),
         Story.succeed(claude.steerTurn),
-        checks("now", () => assert.include(learned, `owner: ${TUNER}`)),
+        checks("now, and the first one not again", () => {
+          assert.include(learned, `owner: ${TUNER}`);
+          assert.lengthOf(
+            learned.filter((line) => line === `owner: ${ORDINARY}`),
+            1,
+          );
+        }),
       ),
     );
 
@@ -517,6 +540,7 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
       story("stopped-then-fresh")(
         ...createsBot,
         starts(ORDINARY),
+        Story.emit(Provider.assistantMessage(bot, "The workshop plan begins at nine dollars.")),
         stops,
         Story.when(Thread.send(bot, TUNER, { freshContext: true })),
         ...Story.turnStarts(bot),
@@ -527,6 +551,19 @@ describe.each([true, false])("with the core deciding a Bot's turns: %s", (coreDe
           "the answer, which knew nothing of it, is there",
           Effect.map(nightReadsAnswers, (said) => assert.deepEqual(said, ["Monday."])),
         ),
+        does(
+          "what the stopped turn had begun to say is not found",
+          Effect.gen(function* () {
+            assert.equal(yield* searchFinds("workshop plan begins"), 0);
+            assert.equal(yield* searchFinds("Monday"), 1);
+          }),
+        ),
+        starts("Keep my question about the workshop plan off the record."),
+        decides("message", ["Which plan is cheaper"]),
+        checks("it goes with what its own turn said; the answer that knew nothing of it stays", () =>
+          assert.lengthOf(unlearned, 2),
+        ),
+        answers("Done."),
         starts(PRICE),
         answers("That sounds fair."),
         staysOut(ORDINARY),

@@ -470,7 +470,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     readonly keeps_answer_out: number;
   }>`
     SELECT answered.run_id AS answered_run_id, asked.run_id, asked.payload_json,
-      ${keepsItsAnswerOut(sql, "asked")} AS keeps_answer_out
+      ${keepsItsAnswerOut(sql, "asked", "answered.run_id")} AS keeps_answer_out
     FROM orchestration_v2_projection_runs answered
     CROSS JOIN orchestration_v2_projection_messages asked
       ON asked.run_id IN ${runsOfTheTurn(sql, sql.literal("answered.run_id"))}

@@ -160,6 +160,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("nuko.learn-turn"),
     runId: RunId,
+    readLate: Schema.optional(MessageId),
   }),
   // nuko: a session took this thread's background work with it; the thread that delegated it hears.
   Schema.Struct({

@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ThreadBotConfig } from "@t3tools/contracts/bots";
 import {
   type OrchestrationV2ConversationMessage,
@@ -39,16 +39,14 @@ export const ownerCorrectionSaveId = (messageId: string) => `owner-correction-${
 
 const messagesOfTheTurn = (sql: SqlClient.SqlClient, runId: RunId) => sql<{
   readonly payload_json: string;
+  readonly not_read: number;
 }>`
   WITH turn AS (
     SELECT * FROM orchestration_v2_projection_messages
     WHERE run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
   )
-  SELECT payload_json FROM turn
-  WHERE (
-    role = 'user' AND NOT ${sql.literal(wasLeftUndecided("turn"))}
-    AND NOT ${sql.literal(wasNotRead("turn"))}
-  ) OR message_id = (
+  SELECT payload_json, ${sql.literal(wasNotRead("turn"))} AS not_read FROM turn
+  WHERE (role = 'user' AND NOT ${sql.literal(wasLeftUndecided("turn"))}) OR message_id = (
     SELECT message_id FROM turn WHERE role = 'assistant' AND streaming = 0
     ORDER BY created_at DESC, message_id DESC LIMIT 1
   )
@@ -70,7 +68,7 @@ const replyBefore = Effect.fn("Nuko.replyBefore")(function* (
       (SELECT json_group_array(asked.message_id) FROM orchestration_v2_projection_messages asked
         WHERE asked.run_id IN ${turn} AND asked.role = 'user') AS asked,
       EXISTS (SELECT 1 FROM orchestration_v2_projection_messages asked
-        WHERE asked.run_id IN ${turn} AND ${keepsItsAnswerOut(sql, "asked")}) AS undecided
+        WHERE asked.run_id IN ${turn} AND ${keepsItsAnswerOut(sql, "asked", "reply.run_id")}) AS undecided
     FROM orchestration_v2_projection_messages reply
     WHERE reply.thread_id = ${threadId} AND reply.role = 'assistant' AND reply.streaming = 0
       AND reply.created_at < ${DateTime.formatIso(message.createdAt)}
@@ -138,15 +136,24 @@ export const nukoLearnTurn = Effect.fn("Nuko.learnTurn")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   runId: RunId,
+  readLate?: MessageId | undefined,
 ) {
   const { settings, engines } = learners();
   const engineList = engines();
-  const turn = yield* Effect.forEach(yield* messagesOfTheTurn(sql, runId), ({ payload_json }) =>
-    decodeMessage(payload_json),
+  const ofTheTurn = yield* Effect.forEach(
+    yield* messagesOfTheTurn(sql, runId),
+    ({ payload_json, not_read }) =>
+      Effect.map(decodeMessage(payload_json), (message) => ({ message, notRead: not_read === 1 })),
+  );
+  const turn = ofTheTurn.flatMap(({ message, notRead }) =>
+    notRead && !isOffTheRecord(message.id) ? [] : [message],
   );
   const fromOwner = turn.filter(typedByOwner);
   const mayLearn = fromOwner.filter(
-    (message) => !isOffTheRecord(message.id) && !isNeverLearned(message),
+    (message) =>
+      !isOffTheRecord(message.id) &&
+      !isNeverLearned(message) &&
+      (readLate === undefined || message.id === readLate),
   );
   for (const message of fromOwner) {
     const record = takeHeld(message.id);
