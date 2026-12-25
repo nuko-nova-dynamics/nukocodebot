@@ -288,13 +288,16 @@ export const makeLedger = () => {
 
     answersItself: (turn: Turn, to: string) => {
       const id = nextId();
-      const launchedBy = launchersIfAllOwed(openQuestions(to, turn.thread));
-      const read = [...questions].flatMap(([question, asked]) =>
-        asked.from === to && asked.to === turn.thread && reached.has(`QU${question}`)
-          ? [question]
-          : [],
+      const read = [...questions].filter(
+        ([question, asked]) =>
+          asked.from === to && asked.to === turn.thread && reached.has(`QU${question}`),
       );
-      results.set(`AN${id}`, { from: turn.thread, launchedBy, answers: read });
+      const open = read.flatMap(([, asked]) => (asked.heard ? [] : [asked]));
+      results.set(`AN${id}`, {
+        from: turn.thread,
+        launchedBy: launchersIfAllOwed(open),
+        answers: read.map(([question]) => question),
+      });
       return id;
     },
     closes: (turn: Turn) => {

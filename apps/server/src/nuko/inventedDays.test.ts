@@ -63,10 +63,12 @@ describe("what the owner is owed", () => {
 describe("what reaches a turn", () => {
   it("counts a question as answered only when the answering Bot had read it", () => {
     const ledger = makeLedger();
-    const asking = ledger.starts("run-1", BOT, "Routine RT9X");
-    const [read, waiting] = [ledger.asks(asking, OTHER), ledger.asks(asking, OTHER)];
-    const answering = ledger.starts("run-2", OTHER, `Question QU${read}X?`);
-    ledger.starts("run-3", BOT, `Own answer AN${ledger.answersItself(answering, BOT)}X.`);
+    ledger.ownerWrote.set("OW1", BOT);
+    const read = ledger.asks(ledger.starts("run-1", BOT, "Owner asks OW1X"), OTHER);
+    const waiting = ledger.asks(ledger.starts("run-2", BOT, "Routine RT2X"), OTHER);
+    const answering = ledger.starts("run-3", OTHER, `Question QU${read}X?`);
+    const answer = ledger.answersItself(answering, BOT);
+    assert.isTrue(ledger.isOwed(ledger.starts("run-4", BOT, `Own answer AN${answer}X.`).id));
     assert.isTrue(ledger.questions.get(read)!.heard);
     assert.isFalse(ledger.questions.get(waiting)!.heard);
   });
