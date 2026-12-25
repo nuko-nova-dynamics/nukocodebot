@@ -9133,9 +9133,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const awaitingReceipt =
           messageInput.providerTurnId !== null &&
           message.delegatedCompletion === undefined &&
-          (input.nukoCore === true || // nuko: only the agent, or the hand-over returning, says it was read
-            (session.reportsSteerAcceptance &&
-              (message.notification === undefined || isLaunchCompletion(message))));
+          (input.nukoCore === true || // nuko: there every notice too
+            message.notification === undefined ||
+            isLaunchCompletion(message));
         const turnItem: OrchestrationV2TurnItem = {
           createdBy: input.createdBy,
           creationSource: input.creationSource,
