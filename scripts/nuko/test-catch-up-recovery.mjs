@@ -24,14 +24,16 @@ function write(file, content, mode = 0o644) {
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
   NodeFS.writeFileSync(file, content, { mode });
 }
-function zoneWhereItIs(hour) {
-  const behind = new Date().getUTCHours() - hour;
-  const offset = behind > 12 ? behind - 24 : behind;
-  return `Etc/GMT${offset < 0 ? "" : "+"}${offset < -14 ? offset + 24 : offset}`;
+const startedAt = new Date();
+// Zones end at UTC-12 and UTC+14. All of 4 to 7 AM must take the same side: a test that moves
+// its clock from 4 to 7 AM must stay in one night.
+function zoneWhereItIs(hour, utcHour = startedAt.getUTCHours()) {
+  const offset = utcHour - hour - (utcHour > 12 + Math.min(hour, 4) ? 24 : 0);
+  return `Etc/GMT${offset < 0 ? "" : "+"}${offset}`;
 }
 const clockAt = (hour) => ({
   TZ: zoneWhereItIs(hour),
-  CLOCK_SHIFT_MS: String((5 - new Date().getMinutes()) * 60_000),
+  CLOCK_SHIFT_MS: String((5 - startedAt.getMinutes()) * 60_000),
 });
 async function waitUntil(what, isTrue, run) {
   let ended;
@@ -359,6 +361,18 @@ async function approveReview(box, thread) {
   );
   NodeAssert.equal(recorded.status, 0, recorded.stderr);
 }
+
+NodeTest.test("4 to 7 AM fall in one night, whatever the time is now", () => {
+  for (let utcHour = 0; utcHour < 24; utcHour += 1) {
+    const now = new Date(Date.UTC(2026, 11, 25, utcHour, 30));
+    const read = (hour) =>
+      now.toLocaleString("sv-SE", { timeZone: zoneWhereItIs(hour, utcHour) }).split(" ");
+    const [night] = read(4);
+    for (const hour of [4, 5, 6, 7])
+      NodeAssert.deepEqual(read(hour), [night, `0${hour}:30:00`], `at ${utcHour}:30 UTC`);
+    NodeAssert.equal(read(3)[1], "03:30:00", `at ${utcHour}:30 UTC`);
+  }
+});
 
 NodeTest.test(
   "Dec 23: a night that failed on a missing Node is continued by the timer and published",
