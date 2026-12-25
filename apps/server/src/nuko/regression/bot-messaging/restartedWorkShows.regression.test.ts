@@ -1,8 +1,13 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
+import { EventId } from "@t3tools/contracts/baseSchemas";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
 import { backgroundWorkEnds } from "../../../../testkit/days/server.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
 import {
   answers,
@@ -29,7 +34,7 @@ const story = (name: string, turnsAreResumed: boolean, ...steps: ReadonlyArray<N
     ...flat([createsBots(bot, otherBot), ...steps]),
   );
 
-const worksFor = (...turns: ReadonlyArray<number | undefined>) =>
+const worksFor = (...turns: ReadonlyArray<number>) =>
   Story.emit(
     Provider.backgroundTasks(
       bot,
@@ -38,11 +43,37 @@ const worksFor = (...turns: ReadonlyArray<number | undefined>) =>
         kind: "command",
         description: JOB,
         awaited: true,
-        ...(turn === undefined ? {} : { runId: derive.run({ threadId: bot, ordinal: turn }) }),
+        runId: derive.run({ threadId: bot, ordinal: turn }),
       })),
     ),
   );
 const startsWork = (turn: number) => worksFor(turn);
+const serverFindsACommandBetweenTurns = Story.perform(
+  "the server finds a detached command between turns",
+  Effect.gen(function* () {
+    const { providerThreads } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+      bot,
+    );
+    const providerThread = providerThreads[0]!;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("event:detached-command"),
+          type: "provider-thread.updated",
+          threadId: bot,
+          occurredAt: yield* DateTime.now,
+          payload: {
+            ...providerThread,
+            pendingBackgroundTasks: [
+              ...(providerThread.pendingBackgroundTasks ?? []),
+              { taskId: "detached:41", kind: "command", description: "clean the calendar" },
+            ],
+          },
+        },
+      ],
+    });
+  }),
+);
 const restarts = [
   Story.reconcile("startup", { abortInFlightCalls: true }),
   Story.advance("5 seconds"),
@@ -128,30 +159,38 @@ describe("the result of the owner's work that a Bot started again after a restar
   );
 
   it.effect.each([
-    { whose: "a routine's work", routines: 2 },
-    { whose: "work that names no turn", routines: undefined },
-  ])("d28a96b920 shows only the closing text when $whose was stopped too", ({ whose, routines }) =>
-    story(
-      `the owner's work and ${whose}`,
-      true,
-      ownersWorkRuns,
-      routineStarts(bot, "Clean the calendar"),
-      worksFor(1, routines),
-      answers(bot, "I clean it."),
-      restarts,
-      Story.turnStarts(bot, NOTE),
-      worksFor(3, 3),
-      restarts,
-      Story.turnStarts(bot, NOTE),
-      worksFor(4, 4),
-      answers(bot, "I started both again."),
-      assertStaysPrivate(bot, "I started both again."),
-      itsResultComes(4),
-      assertOwnerSees(bot, "The price list is ready."),
-      Story.projection(bot, ({ runs }) =>
-        assert.strictEqual(runs.at(-1)!.nukoVisibility, "owner_final_only"),
+    {
+      whose: "a routine's work",
+      other: [
+        routineStarts(bot, "Clean the calendar"),
+        worksFor(1, 2),
+        answers(bot, "I clean it."),
+      ],
+      turn: 3,
+    },
+    { whose: "work that names no turn", other: serverFindsACommandBetweenTurns, turn: 2 },
+  ])(
+    "d28a96b920 shows only the closing text when $whose was stopped too",
+    ({ whose, other, turn }) =>
+      story(
+        `the owner's work and ${whose}`,
+        true,
+        ownersWorkRuns,
+        other,
+        restarts,
+        Story.turnStarts(bot, NOTE),
+        worksFor(turn, turn),
+        restarts,
+        Story.turnStarts(bot, NOTE),
+        worksFor(turn + 1, turn + 1),
+        answers(bot, "I started both again."),
+        assertStaysPrivate(bot, "I started both again."),
+        itsResultComes(turn + 1),
+        assertOwnerSees(bot, "The price list is ready."),
+        Story.projection(bot, ({ runs }) =>
+          assert.strictEqual(runs.at(-1)!.nukoVisibility, "owner_final_only"),
+        ),
       ),
-    ),
   );
 
   it.effect.each([
