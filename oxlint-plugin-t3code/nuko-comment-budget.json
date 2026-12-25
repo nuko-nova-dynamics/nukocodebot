@@ -317,7 +317,7 @@
   "apps/server/src/nuko/boxes/registry.ts": 14,
   "apps/server/src/nuko/boxes/repository.ts": 6,
   "apps/server/src/nuko/boxes/requests.ts": 9,
-  "apps/server/src/nuko/boxes/runtime.ts": 12,
+  "apps/server/src/nuko/boxes/runtime.ts": 11,
   "apps/server/src/nuko/boxes/service.ts": 42,
   "apps/server/src/nuko/boxes/store.ts": 7,
   "apps/server/src/nuko/boxes/switches.test.ts": 1,
