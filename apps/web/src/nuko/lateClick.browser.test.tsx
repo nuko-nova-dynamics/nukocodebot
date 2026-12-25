@@ -30,10 +30,7 @@ const pass = (ms: number) => {
   return act(() => vi.advanceTimersByTimeAsync(ms));
 };
 
-const pageIsBusyFor = (ms: number) => {
-  time.now += ms;
-  vi.advanceTimersByTime(ms);
-};
+const pageIsBusyFor = (ms: number) => void (time.now += ms);
 
 function guard(): Disposable & { stops: number } {
   const stopTelling = onLateClickStopped(() => {
@@ -186,14 +183,15 @@ it("stops a late press of Space that a busy page is slow to handle", async () =>
   const answered: Array<string> = [];
   using _clock = clockOnlyTheTestMoves();
   using _guard = guard();
-  await using _view = await render(<Requests answered={answered} />);
+  await using _view = await render(<Requests answered={answered} sendMs={10_000} />);
   const press = async (request: string) => {
     (approve(request).element() as HTMLElement).focus();
     await userEvent.keyboard(" ");
   };
   await press("migrate");
+  await pass(10_000);
   await pass(300);
-  time.clicksMadeAt = time.now;
+  await pass(4_900);
   document.addEventListener("keyup", () => pageIsBusyFor(120), { once: true });
   await press("refund");
   expect(answered).toEqual(["migrate"]);
