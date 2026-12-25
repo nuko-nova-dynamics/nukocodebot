@@ -819,7 +819,7 @@ describe("PR 3 deterministic recipes, adaptive routing, telemetry, and observabi
               }),
             ),
           );
-          const table = loadCachedUsageRateTable(tmpDir);
+          const table = yield* loadCachedUsageRateTable(tmpDir);
           expect(table).toBeDefined();
           const priced = estimateTurnPricing({
             model: "claude-opus-5-5",

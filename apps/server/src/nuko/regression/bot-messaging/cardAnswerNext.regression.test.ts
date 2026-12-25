@@ -8,7 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { deriveThreadQueueWorkflowState } from "../../../../../../packages/client-runtime/src/state/threadWorkflows.ts";
 import type { Step } from "../../../../testkit/story/Step.ts";
-import { Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
+import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
@@ -147,8 +147,8 @@ describe("the owner's answer to a card", () => {
       },
       /Look at the tests first/,
       answered,
-      /ONE/,
       /And then rest/,
+      /ONE/,
     ),
   );
 
@@ -189,7 +189,7 @@ describe("the owner's answer to a card", () => {
     ),
   );
 
-  it.effect("#271 comes right after a message the owner stopped the turn for", () =>
+  it.effect("#271 comes right before a later message the owner stopped the turn for", () =>
     Story.make({
       name: "owner-restarts",
       openEnded: true,
@@ -208,9 +208,9 @@ describe("the owner's answer to a card", () => {
         Story.when(Thread.restart(asks, "Do the header now")),
         assertAppsShowTheOrder,
         Story.turnInterrupts(asks),
-        Story.turnStarts(asks, /Do the header now/),
-        answers(asks, "Done."),
         answerIsNext(asks),
+        Story.call(Provider.steerTurn, { threadId: asks, text: /Do the header now/ }),
+        Story.succeed(Provider.steerTurn),
         answers(asks, "Merged."),
         Story.turnStarts(asks, /ONE/),
         Story.projection(asks, ({ runs }) =>

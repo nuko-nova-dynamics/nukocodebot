@@ -8,6 +8,7 @@ import {
   firstAccepted,
   newestPassed,
   readAcceptance,
+  reportRedCatchUp,
   upstreamUrl,
   verifyUpdate,
 } from "./acceptance.ts";
@@ -463,6 +464,13 @@ await job(
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+    if (action === "update" && !dryRun && !sandbox) {
+      try {
+        reportRedCatchUp(root, repo, result);
+      } catch (error) {
+        note(`Could not read GitHub's result for the last catch-up: ${String(error)}`);
+      }
+    }
     let tip = git(repo, "rev-parse", "origin/main");
     // The checks below also require it to follow the installed build and hold accepted upstream.
     if (

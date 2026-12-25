@@ -243,6 +243,14 @@ const WAITS = {
   other: "The running turn is about something else, so this gets a turn of its own after it.",
   turn: "The agent takes no messages in this turn. This runs after it.",
 } as const satisfies Record<NonNullable<OrchestrationV2Run["nukoWaitsFor"]>, string>;
+const WAITS_IN_ONE_LINE: Record<keyof typeof WAITS, string> = {
+  ...WAITS,
+  resuming: "A restart cut the current turn. That turn goes on first, and this joins it.",
+  owner:
+    "The running turn is the user's or waits on their answer. This waits in line, and the agent reads it as soon as it can take it.",
+  other:
+    "The running turn is about something else. This waits in line, and the agent reads it as soon as it can take it.",
+};
 
 export const NUKO_ALREADY_SENT =
   "It was already sent with this `clientRequestId`, so nothing was sent again.";
@@ -252,7 +260,7 @@ export const NUKO_OLDER_MACHINE =
 
 export const nukoDeliveryNote = (
   delivery: OrchestratorMcpThreadSendResult["delivery"],
-  run: Pick<OrchestrationV2Run, "nukoWaitsFor" | "queueHeld">,
+  run: Pick<OrchestrationV2Run, "nukoWaitsFor" | "queueHeld" | "nukoInLine">,
 ) => {
   switch (delivery) {
     case "steered":
@@ -267,7 +275,7 @@ export const nukoDeliveryNote = (
           ? "The queue is on hold, for example after a stop. This runs once the queue goes on."
           : run.nukoWaitsFor === undefined
             ? "It runs after the current turn, together with what other threads queued by then."
-            : WAITS[run.nukoWaitsFor]
+            : (run.nukoInLine === true ? WAITS_IN_ONE_LINE : WAITS)[run.nukoWaitsFor]
       }`;
   }
 };

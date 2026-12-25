@@ -488,6 +488,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-run.reorder",
               runId,
               beforeRunId,
+              nukoBy: "agent", // nuko:
             }));
           }
           case "promote_to_steer": {
@@ -497,6 +498,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-message.promote-to-steer",
               queuedRunId: runId,
               targetRunId,
+              nukoBy: "agent", // nuko:
             }));
           }
           default:

@@ -61,7 +61,10 @@ import {
   nukoBotReplyEffect,
   nukoEndedUnfinished,
   type nukoLookAgain,
+  nukoLookWhenWorkIsOver,
+  nukoTurnsAfter,
   nukoWhyUnanswered,
+  nukoWorkerIsToldBy,
 } from "./unfinishedTurn.ts";
 
 const REPLY_TEXT_MAX = 20_000;
@@ -595,9 +598,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     );
     if (senders.length === 0 && owedNote === undefined && waiting.size === 0) return;
     const why = unfinished
-      ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, look)
+      ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, late ? undefined : look)
       : undefined;
     if (unfinished && why === undefined) return;
+    const looksForWorkersOnly = !unfinished && look?.isFirst === false;
+    const workersToldBy: Array<DateTime.Utc> = [];
     const noAnswer =
       why === undefined
         ? `${bot.title} has not answered your message.`
@@ -1019,9 +1024,34 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       recipient: Effect.Success<ReturnType<typeof openThread>>,
       question: MessageId,
     ) {
-      const goesOn = unfinished ? backgroundGoesOn : stillWorking;
       const sinceItsQuestion = sinceAsked(asker, turnItems, saysItNeedsAnAnswer);
-      if (goesOn || sendsIn(sinceItsQuestion)(asker).length > 0) return;
+      if (sendsIn(sinceItsQuestion)(asker).length > 0) return;
+      const askedIn = messages.find(({ id }) => id === question)?.runId;
+      const turnThatRead = chain.find(({ id }) => id === askedIn) ?? run;
+      const turnsSince = yield* nukoTurnsAfter(threads, turnThatRead);
+      const goesOnIn = turnsSince.find((later) => nukoContinues(later) === run.id);
+      if (goesOnIn !== undefined && goesOnIn.completedAt !== null) return;
+      const otherTurns = turnsSince.flatMap(({ id }) => (inChain.has(id) ? [] : [id]));
+      if (otherTurns.length > 0) {
+        const { turnItems: sentSince } = yield* threads.getThreadRecords(bot.id, ["turnItems"], {
+          turnItemRunIds: otherTurns,
+          turnItemTypes: ["dynamic_tool"],
+        });
+        if (sendsIn(sentSince)(asker).length > 0) return;
+      }
+      const isLaterLook = late || look?.isFirst === false;
+      const goesOn =
+        goesOnIn !== undefined || (unfinished || isLaterLook ? backgroundGoesOn : stillWorking);
+      if (goesOn || (isLaterLook && bot.activeRunId !== null)) {
+        const itsEnd = chain
+          .slice(0, chain.indexOf(turnThatRead) + 1)
+          .findLast((part) => runOutcome(part) === "completed");
+        const toldAtTheLatest = nukoWorkerIsToldBy(itsEnd ?? run);
+        if (DateTime.isLessThan(yield* DateTime.now, toldAtTheLatest)) {
+          workersToldBy.push(toldAtTheLatest);
+          return;
+        }
+      }
       if (asker.environmentId !== undefined) return yield* sendLinked(asker, noAnswer, question);
       if (recipient !== undefined) yield* sendHere(recipient, [], false, noAnswer, false, question);
     });
@@ -1039,7 +1069,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       withheld: cut,
     }: Request) {
       if (toldHowToAnswer && question === undefined) return;
-      if (!stillWorking && quiet !== undefined)
+      if (!stillWorking && quiet !== undefined && !looksForWorkersOnly)
         yield* quiet.forgetUnread(
           bot.id,
           [undefined, ...askingRuns.map(({ originRunId }) => originRunId)].map(
@@ -1069,6 +1099,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
             (yield* linked.ownsLinkedWorker(bot.id, asker.environmentId, asker.threadId)));
       if (ownWorker && question !== undefined)
         return yield* tellOwnWorker(asker, recipient, question);
+      if (looksForWorkersOnly) return;
       if (reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply)))
         return;
       if (unfinished) {
@@ -1136,7 +1167,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       to: request.asker.key,
       send: deliver(request),
     }));
-    if (owedNote?.nukoOwedTo !== undefined && (unfinished || !stillWorking)) {
+    if (
+      owedNote?.nukoOwedTo !== undefined &&
+      (unfinished || !stillWorking) &&
+      !looksForWorkersOnly
+    ) {
       const { threadId, environmentId, askedIn } = owedNote.nukoOwedTo;
       const key = nukoAskerKey(threadId, environmentId);
       const asker: NukoAsker =
@@ -1165,6 +1200,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       );
     if (failed.length > 0)
       return yield* new NukoBotReplyNotDeliveredError({ recipients: failed, reasons });
+    if (workersToldBy.length > 0)
+      yield* nukoLookWhenWorkIsOver(look, run, workersToldBy.reduce(DateTime.min));
     // A running effect holds back the Bot thread's later effects, so a stuck send gives up and retries.
   },
   (effect) => Effect.timeout(effect, "30 seconds"),

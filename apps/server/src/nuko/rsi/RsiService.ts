@@ -1536,7 +1536,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           COALESCE(SUM(usd_cost), 0) AS usd
         FROM nuko_rsi_telemetry
         WHERE created_at >= ${daySince}
-        GROUP BY bot_thread_id
+        GROUP BY +bot_thread_id
       `,
       sql<{
         readonly bot_thread_id: string;
@@ -1555,7 +1555,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           COALESCE(SUM(cache_savings_usd), 0) AS cache_savings_usd
         FROM nuko_rsi_telemetry
         WHERE created_at >= ${weekSince}
-        GROUP BY bot_thread_id
+        GROUP BY +bot_thread_id
       `,
       sql<{ readonly bot_thread_id: string; readonly autonomous_enabled: number }>`
         SELECT bot_thread_id, autonomous_enabled
@@ -4614,10 +4614,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         sql,
         projections: projectionsOpt.value,
         onUpdated: notify,
-        resolveRateTable: () =>
-          Option.isSome(serverConfigOpt)
-            ? loadCachedUsageRateTable(serverConfigOpt.value.stateDir)
-            : undefined,
+        resolveRateTable: Option.isSome(serverConfigOpt)
+          ? () => loadCachedUsageRateTable(serverConfigOpt.value.stateDir)
+          : undefined,
         resolvePriceOverrides: Option.isSome(settingsOpt)
           ? () =>
               settingsOpt.value.getSettings.pipe(

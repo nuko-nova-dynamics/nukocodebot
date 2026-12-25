@@ -74,6 +74,11 @@ export const NukoOwedTo = Schema.Struct({
 });
 export type NukoOwedTo = typeof NukoOwedTo.Type;
 
+export const NukoShows = Schema.Literals(["answer", "also", "bot", "kept"]);
+export type NukoShows = typeof NukoShows.Type;
+
+export const nukoTextFields = { nukoShows: Schema.optional(NukoShows) };
+
 export const nukoRunVisibilityFields = {
   nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
   nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
@@ -94,6 +99,7 @@ export const nukoBotTurnFields = {
   nukoNeedsAnswer: Schema.optional(Schema.Boolean),
   nukoOwedTo: Schema.optional(NukoOwedTo),
   nukoAskingRuns: Schema.optional(Schema.Array(NukoAskingRun)),
+  nukoStoppedWorkOf: Schema.optional(Schema.Array(Schema.NullOr(RunId))),
   /** Server-stamped label of the client/device that sent the owner's message. */
   nukoSenderDevice: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 };

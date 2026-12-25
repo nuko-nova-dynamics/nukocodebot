@@ -320,9 +320,36 @@ const ensureTableColumn = (
     }),
   );
 
+const ensuredRsiClients = new WeakSet<SqlClient.SqlClient>();
+
+const migrateLegacyOwnerBudget = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly one: number }>`
+    SELECT 1 AS one FROM nuko_rsi_policy_versions
+    WHERE json_valid(policy_json) AND json_type(policy_json, '$.aboutJulioBudgetChars') IS NOT NULL
+    LIMIT 1
+  `.pipe(
+    Effect.flatMap((rows) =>
+      rows.length === 0
+        ? Effect.void
+        : sql`
+            UPDATE nuko_rsi_policy_versions
+            SET policy_json = json_set(
+              json_remove(policy_json, '$.aboutJulioBudgetChars'),
+              '$.aboutOwnerBudgetChars',
+              json_extract(policy_json, '$.aboutJulioBudgetChars')
+            )
+            WHERE json_valid(policy_json) AND json_type(policy_json, '$.aboutJulioBudgetChars') IS NOT NULL
+          `.pipe(Effect.asVoid),
+    ),
+  );
+
 export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   sql: SqlClient.SqlClient,
 ) {
+  if (ensuredRsiClients.has(sql)) {
+    yield* migrateLegacyOwnerBudget(sql);
+    return;
+  }
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_telemetry (
       id TEXT PRIMARY KEY,
@@ -350,6 +377,10 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_rsi_telemetry_bot_time_idx
     ON nuko_rsi_telemetry (bot_thread_id, created_at)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_telemetry_created_bot
+    ON nuko_rsi_telemetry (created_at, bot_thread_id)
   `;
   const telemetryCols = new Set(
     (yield* sql<{ readonly name: string }>`PRAGMA table_info(nuko_rsi_telemetry)`).map(
@@ -897,6 +928,21 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_scope_project_idx
     ON nuko_rsi_knowledge (scope, project_id, status)
   `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_private_idx
+    ON nuko_rsi_knowledge (bot_thread_id, scope, status, expires_at)
+    WHERE scope = 'private' AND status = 'active'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_shared_idx
+    ON nuko_rsi_knowledge (scope, status, expires_at)
+    WHERE scope = 'shared' AND status = 'active'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_rsi_knowledge_active_project_idx
+    ON nuko_rsi_knowledge (scope, project_id, status, expires_at)
+    WHERE scope = 'project' AND status = 'active'
+  `;
   yield* ensureTableColumn(
     sql,
     "nuko_rsi_knowledge",
@@ -964,16 +1010,13 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE UNIQUE INDEX IF NOT EXISTS nuko_rsi_policy_versions_unique_idx
     ON nuko_rsi_policy_versions (bot_thread_id, policy_kind, version)
   `;
-  // Memory policies from before the owner setting name the owner's budget after the first owner.
   yield* sql`
-    UPDATE nuko_rsi_policy_versions
-    SET policy_json = json_set(
-      json_remove(policy_json, '$.aboutJulioBudgetChars'),
-      '$.aboutOwnerBudgetChars',
-      json_extract(policy_json, '$.aboutJulioBudgetChars')
-    )
+    CREATE INDEX IF NOT EXISTS nuko_rsi_policy_versions_legacy_owner_budget_idx
+    ON nuko_rsi_policy_versions (id)
     WHERE json_valid(policy_json) AND json_type(policy_json, '$.aboutJulioBudgetChars') IS NOT NULL
   `;
+  // Memory policies from before the owner setting name the owner's budget after the first owner.
+  yield* migrateLegacyOwnerBudget(sql);
 
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_rsi_dream_reports (
@@ -1058,6 +1101,7 @@ export const ensureRsiTables = Effect.fn("NukoRsi.ensureTables")(function* (
     CREATE INDEX IF NOT EXISTS nuko_rsi_live_eval_cases_bot_domain_split_idx
     ON nuko_rsi_live_eval_cases (bot_thread_id, domain, split, updated_at DESC)
   `;
+  ensuredRsiClients.add(sql);
 });
 
 interface BudgetRow {
