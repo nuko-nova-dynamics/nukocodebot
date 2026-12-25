@@ -284,7 +284,15 @@ interface JobOfBot
   extends
     OrderedRow,
     PullRequestJob,
-    Pick<OpenWorkRow, "id" | "bot_thread_id" | "thread_id" | "came_from_json" | "ordered_run_id"> {
+    Pick<
+      OpenWorkRow,
+      | "id"
+      | "bot_thread_id"
+      | "thread_id"
+      | "assignment_generation"
+      | "came_from_json"
+      | "ordered_run_id"
+    > {
   readonly url: string | null;
 }
 
@@ -914,7 +922,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
       sql<JobOfBot>`
-        SELECT w.id, w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json,
+        SELECT w.id, w.bot_thread_id, w.thread_id, w.assignment_generation, w.started_at,
+          w.by_owner, w.merge_grant_json,
           w.came_from_json, w.ordered_run_id, w.job_by_owner, w.job_grant_json, w.origin_since,
           w.job_since, w.words_since_ms, pr.later_job_by_owner, pr.later_job_grant_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url

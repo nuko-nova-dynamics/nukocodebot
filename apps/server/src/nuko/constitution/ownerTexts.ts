@@ -14,6 +14,21 @@ export const ensureOwnerMessagesIndex = (sql: SqlClient.SqlClient) => sql`
   WHERE ${sql.literal(FROM_THE_OWNER)}
 `;
 
+export const ownerMessagesAmong = (
+  sql: SqlClient.SqlClient,
+  messageIds: ReadonlyArray<string>,
+  botThreadIds: ReadonlyArray<string>,
+  sinceMs: number,
+) =>
+  messageIds.length === 0 || !Number.isFinite(sinceMs)
+    ? Effect.succeed([])
+    : sql<{ readonly id: string }>`
+        SELECT message_id AS id FROM orchestration_v2_projection_messages
+        WHERE ${sql.in("message_id", messageIds)} AND ${sql.in("thread_id", botThreadIds)}
+          AND ${sql.literal(FROM_THE_OWNER)}
+          AND created_at >= ${DateTime.formatIso(DateTime.makeUnsafe(sinceMs))}
+      `.pipe(Effect.map((rows) => rows.map(({ id }) => id)));
+
 export const readBotWordsBefore = Effect.fn("NukoOwnerTexts.readBotWordsBefore")(function* (
   sql: SqlClient.SqlClient,
   messageIds: ReadonlyArray<MessageId>,
