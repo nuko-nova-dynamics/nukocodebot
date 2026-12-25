@@ -103,6 +103,7 @@ interface SyncedStatus {
   readonly revision: number;
   readonly syncedAt: number;
   readonly peerState: string | undefined;
+  readonly approval: string | null;
 }
 
 const make = Effect.gen(function* () {
@@ -123,7 +124,9 @@ const make = Effect.gen(function* () {
   const staging = new Map<string, StagedCopy>();
   const syncedStatus = new Map<string, SyncedStatus>();
   const forcedStatusSync = new Set<string>();
-  const inFlightSync = new Set<string>();
+  const inFlightExpectedConfirms = new Map<string, number>();
+  const pendingResync = new Set<string>();
+  const lastConfirmAt = new Map<string, number>();
   const activeStatusChecks = new Set<string>();
   yield* ensureCopyTables(sql).pipe(Effect.mapError(storageFailed));
 
@@ -186,15 +189,20 @@ const make = Effect.gen(function* () {
       );
     }).pipe(Effect.catchCause(() => Effect.undefined));
 
-  const withInFlightSync = <A, E, R>(enrollmentId: string, effect: Effect.Effect<A, E, R>) =>
+  const withInFlightSync = <A, E, R>(
+    enrollmentId: string,
+    expectedConfirms: number,
+    effect: Effect.Effect<A, E, R>,
+  ) =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
-        inFlightSync.add(enrollmentId);
+        inFlightExpectedConfirms.set(enrollmentId, expectedConfirms);
+        pendingResync.delete(enrollmentId);
       }),
       () => effect,
       () =>
         Effect.sync(() => {
-          inFlightSync.delete(enrollmentId);
+          inFlightExpectedConfirms.delete(enrollmentId);
         }),
     );
 
@@ -316,17 +324,21 @@ const make = Effect.gen(function* () {
     const request = enrollmentOf(row);
     const answer = yield* withInFlightSync(
       request.enrollmentId,
+      1,
       tell(request.standby, { ...request, op: "status", revision }),
     );
     const now = yield* DateTime.now;
     yield* saveAnswer(request.enrollmentId, answer, DateTime.formatIso(now));
     yield* sql`UPDATE nuko_standby_home SET reason = NULL WHERE enrollment_id = ${request.enrollmentId}`;
-    forcedStatusSync.delete(request.enrollmentId);
+    const needsResync = pendingResync.delete(request.enrollmentId);
+    if (!needsResync) forcedStatusSync.delete(request.enrollmentId);
     syncedStatus.set(request.enrollmentId, {
       revision,
       syncedAt: now.epochMilliseconds,
       peerState,
+      approval: answer.approval ?? null,
     });
+    return needsResync;
   });
 
   const recordSyncFailure = (enrollmentId: string, error: unknown) =>
@@ -352,19 +364,24 @@ const make = Effect.gen(function* () {
               .withPermit(
                 Effect.gen(function* () {
                   yield* requireLinks;
-                  const row = yield* find(bot);
-                  if (
-                    row === undefined ||
-                    row.enrollment_id !== enrollmentId ||
-                    row.acknowledged_revision !== row.revision
-                  ) {
-                    return;
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    const row = yield* find(bot);
+                    if (
+                      row === undefined ||
+                      row.enrollment_id !== enrollmentId ||
+                      row.acknowledged_revision !== row.revision
+                    ) {
+                      return;
+                    }
+                    const nowMs = (yield* DateTime.now).epochMilliseconds;
+                    const peerState = yield* readPeerState(EnvironmentId.make(row.standby), nowMs);
+                    const needsResync = yield* syncStatus(row, row.revision, peerState).pipe(
+                      Effect.catch((error) =>
+                        recordSyncFailure(row.enrollment_id, error).pipe(Effect.as(false)),
+                      ),
+                    );
+                    if (!needsResync) return;
                   }
-                  const nowMs = (yield* DateTime.now).epochMilliseconds;
-                  const peerState = yield* readPeerState(EnvironmentId.make(row.standby), nowMs);
-                  yield* syncStatus(row, row.revision, peerState).pipe(
-                    Effect.catch((error) => recordSyncFailure(row.enrollment_id, error)),
-                  );
                 }),
               )
               .pipe(
@@ -394,6 +411,8 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(storageFailed));
           syncedStatus.delete(old.enrollment_id);
           forcedStatusSync.delete(old.enrollment_id);
+          pendingResync.delete(old.enrollment_id);
+          lastConfirmAt.delete(old.enrollment_id);
           yield* retire(target).pipe(Effect.ignore);
           return statusOf(undefined);
         }
@@ -418,7 +437,7 @@ const make = Effect.gen(function* () {
           if (claim.reverseSessionId === null) return yield* wrongEnrollment();
           const nowBeforePush = (yield* DateTime.now).epochMilliseconds;
           const peerState = yield* readPeerState(request.standby, nowBeforePush);
-          const answer = yield* withInFlightSync(enrollmentId, push(request, json, 1));
+          const answer = yield* withInFlightSync(enrollmentId, 1, push(request, json, 1));
           const nowDt = yield* DateTime.now;
           const now = DateTime.formatIso(nowDt);
           return yield* sql
@@ -450,11 +469,14 @@ const make = Effect.gen(function* () {
                   if (old !== undefined) {
                     syncedStatus.delete(old.enrollment_id);
                     forcedStatusSync.delete(old.enrollment_id);
+                    pendingResync.delete(old.enrollment_id);
+                    lastConfirmAt.delete(old.enrollment_id);
                   }
                   syncedStatus.set(enrollmentId, {
                     revision: 1,
                     syncedAt: nowDt.epochMilliseconds,
                     peerState,
+                    approval: answer.approval ?? null,
                   });
                 }),
               ),
@@ -581,9 +603,31 @@ const make = Effect.gen(function* () {
       const claim = pending.get(request.enrollmentId);
       if (claim === undefined) {
         if (yield* mayReturn(request, sessionId, digest)) {
-          if (!inFlightSync.has(request.enrollmentId)) {
-            forcedStatusSync.add(request.enrollmentId);
-            yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
+          const expected = inFlightExpectedConfirms.get(request.enrollmentId);
+          if (expected !== undefined) {
+            if (expected > 0) {
+              inFlightExpectedConfirms.set(request.enrollmentId, expected - 1);
+            } else {
+              pendingResync.add(request.enrollmentId);
+              forcedStatusSync.add(request.enrollmentId);
+            }
+          } else {
+            const nowMs = (yield* DateTime.now).epochMilliseconds;
+            const prevConfirm = lastConfirmAt.get(request.enrollmentId);
+            const confirmBurst = prevConfirm !== undefined && nowMs - prevConfirm < 3_000;
+            const synced = syncedStatus.get(request.enrollmentId);
+            if (
+              confirmBurst ||
+              forcedStatusSync.has(request.enrollmentId) ||
+              synced === undefined ||
+              synced.approval !== "approved"
+            ) {
+              lastConfirmAt.delete(request.enrollmentId);
+              forcedStatusSync.add(request.enrollmentId);
+              yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
+            } else {
+              lastConfirmAt.set(request.enrollmentId, nowMs);
+            }
           }
           return;
         }
@@ -724,22 +768,32 @@ const make = Effect.gen(function* () {
           synced.revision !== revision ||
           synced.peerState !== peerState ||
           nowMs - synced.syncedAt >= STANDBY_STATUS_HEARTBEAT_MS;
-        if (mustSync) yield* syncStatus(row, revision, peerState);
+        if (mustSync) {
+          const needsResync = yield* syncStatus(row, revision, peerState);
+          if (needsResync) yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
+        }
       } else {
         const nowBeforePush = (yield* DateTime.now).epochMilliseconds;
         const peerState = yield* readPeerState(request.standby, nowBeforePush);
-        const answer = yield* withInFlightSync(request.enrollmentId, push(request, json, revision));
+        const answer = yield* withInFlightSync(
+          request.enrollmentId,
+          1,
+          push(request, json, revision),
+        );
         const nowDt = yield* DateTime.now;
         const now = DateTime.formatIso(nowDt);
         yield* saveAnswer(request.enrollmentId, answer, now);
         yield* sql`UPDATE nuko_standby_home SET acknowledged_revision = ${revision},
           last_copied_at = ${now}, reason = NULL WHERE enrollment_id = ${request.enrollmentId}`;
-        forcedStatusSync.delete(request.enrollmentId);
+        const needsResync = pendingResync.delete(request.enrollmentId);
+        if (!needsResync) forcedStatusSync.delete(request.enrollmentId);
         syncedStatus.set(request.enrollmentId, {
           revision,
           syncedAt: nowDt.epochMilliseconds,
           peerState,
+          approval: answer.approval ?? null,
         });
+        if (needsResync) yield* triggerImmediateStatusSync(request.bot, request.enrollmentId);
       }
     }).pipe(Effect.catch((error) => recordSyncFailure(row.enrollment_id, error)));
   });
