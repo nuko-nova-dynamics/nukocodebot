@@ -452,7 +452,7 @@ export const layer: Layer.Layer<
             message,
             nukoPrompt.text,
             Option.getOrUndefined(sqlOption),
-            nukoOffTheRecordLine(eventSink, projections, nukoThread, run), // nuko:
+            nukoOffTheRecordLine(eventSink, nukoThread, run), // nuko:
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
