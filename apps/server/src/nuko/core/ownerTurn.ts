@@ -781,6 +781,8 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
         const run = runOf(id);
         if (target === undefined || run === undefined) continue;
         if (yield* join(threadId, run, target)) return true;
+        yield* lookLater(threadId, "again", LOOK_AGAIN_MS);
+        return false;
       }
       if (kind === "OwnerStillWaits" && openRunId !== undefined)
         yield* tellOwnerStillWaits(threadId, openRunId);
