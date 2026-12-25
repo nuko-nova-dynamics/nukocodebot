@@ -696,21 +696,23 @@ const make = Effect.gen(function* () {
 
   const grantFromRow = (
     row: OpenWorkRow,
-    job: PullRequestJob | undefined,
+    recorded: PullRequestJob | undefined,
     isSettled: (hold: LineageHold) => boolean = () => false,
   ): MergeTaskGrant | null => {
     const stored = parseStoredGrant(row.merge_grant_json);
     if (stored?.mergeWithheld === true && !holdsOfGrant(stored).every(isSettled))
       return { kind: "withheld", grantedAtMs: stored.grantedAtMs, holds: holdsOfGrant(stored) };
-    const { origin } = pullRequestOrder(row, job);
-    if (origin === OPEN_WORK_BY_OWNER)
+    const { job, origin, grantJson } = pullRequestOrder(row, recorded);
+    if (origin === OPEN_WORK_BY_OWNER) {
+      const order = job === "unknown" ? undefined : parseStoredGrant(grantJson);
       return stored === undefined || stored.mergeWithheld
         ? { kind: "owner", allowedBaseBranches: [] }
         : {
             kind: "owner",
-            allowedBaseBranches: stored.allowedBaseBranches,
+            allowedBaseBranches: order?.allowedBaseBranches ?? [],
             grantedAtMs: stored.grantedAtMs,
           };
+    }
     if (origin === OPEN_WORK_NOT_OWNER) {
       return row.task_body === null
         ? { kind: "unrequested", botStarted: true }
@@ -831,6 +833,16 @@ const make = Effect.gen(function* () {
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
+        ...(derivedGrant === undefined
+          ? {}
+          : {
+              reconcileJobGrant: (existingJson: string | null) => {
+                const order = parseStoredGrant(existingJson);
+                const merged = mergeTaskGrants(order, derivedGrant) ?? derivedGrant;
+                const { originRunId } = order ?? derivedGrant;
+                return serializeStoredGrant({ ...merged, originRunId });
+              },
+            }),
         at: iso(now),
       },
       kind,
@@ -838,9 +850,12 @@ const make = Effect.gen(function* () {
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
     const isSettledAndPruned = row === undefined;
     const isNextJob = kind === "followUp" && (isSettledAndPruned || row.job_by_owner !== null);
-    const nextJobBy = isSettledAndPruned ? byOwner : jobOrigin(row);
-    if (isNextJob && input.environmentId === HOME && nextJobBy !== OPEN_WORK_BY_OWNER)
-      yield* activeConstitutionStore().endTaskApproval(input.threadId, input.botThreadId);
+    if (isNextJob && input.environmentId === HOME)
+      yield* activeConstitutionStore().replaceTaskApproval(
+        input.threadId,
+        input.botThreadId,
+        isSettledAndPruned ? derivedGrant : parseStoredGrant(row.job_grant_json),
+      );
     if (!opened) return;
     if (row !== undefined) yield* reconcileLocal(row);
     yield* changed([input.botThreadId]);
@@ -1943,11 +1958,15 @@ const make = Effect.gen(function* () {
         .toSorted((left, right) => startOf(left.job) - startOf(right.job));
       const orderedInTurn = ({ job, order }: (typeof orderedJobs)[number]) => {
         const inChat = messages.filter(({ threadId }) => threadId === job.bot_thread_id);
+        const orderRunIds = [
+          order.job === "later" ? undefined : job.ordered_run_id,
+          order.job === "first" ? undefined : parseStoredGrant(order.grantJson)?.originRunId,
+        ];
         const named = inChat.filter(({ turnRunIds }) =>
-          turnRunIds.some((id) => order.runIds.includes(id)),
+          turnRunIds.some((id) => orderRunIds.includes(id)),
         );
         const found =
-          named.length > 0 || !order.isFirstJob
+          named.length > 0 || order.job !== "first"
             ? named
             : inChat.filter(({ sentAtMs }) => sentAtMs <= startOf(job)).slice(0, 1);
         const turn = new Set(found.flatMap(({ turnRunIds }) => turnRunIds));

@@ -40,7 +40,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["ordered_run_id", "TEXT"],
   ["origin_since", "TEXT"],
   ["job_by_owner", "INTEGER"],
-  ["job_ordered_run_id", "TEXT"],
+  ["job_grant_json", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -252,46 +252,43 @@ export interface OpenWorkRow {
    * so they never say that the owner asked for this one: read `jobOrigin`.
    */
   readonly job_by_owner: OpenWorkOrigin | null;
-  readonly job_ordered_run_id: string | null;
+  readonly job_grant_json: string | null;
   readonly origin_since: string | null;
 }
 
 export interface PullRequestJob {
   readonly later_job_by_owner: OpenWorkOrigin | typeof ON_CURRENT_LATER_JOB | null;
-  readonly later_job_ordered_run_id: string | null;
+  readonly later_job_grant_json: string | null;
 }
 
 export const jobOrigin = (row: Pick<OpenWorkRow, "by_owner" | "job_by_owner">): OpenWorkOrigin =>
   row.job_by_owner ?? row.by_owner;
 
 export const pullRequestOrder = (
-  row: Pick<
-    OpenWorkRow,
-    | "by_owner"
-    | "ordered_run_id"
-    | "job_by_owner"
-    | "job_ordered_run_id"
-    | "origin_since"
-    | "started_at"
-  >,
+  row: OpenWorkRow,
   recorded: PullRequestJob | undefined,
 ): {
+  readonly job: "first" | "later" | "unknown";
   readonly origin: OpenWorkOrigin;
-  readonly runIds: ReadonlyArray<string | null>;
-  readonly isFirstJob?: true;
+  readonly grantJson: string | null;
 } => {
-  const isFirstJob = row.job_by_owner === null || recorded?.later_job_by_owner === null;
-  if (isFirstJob) return { origin: row.by_owner, runIds: [row.ordered_run_id], isFirstJob };
+  if (row.job_by_owner === null || recorded?.later_job_by_owner === null)
+    return { job: "first", origin: row.by_owner, grantJson: row.merge_grant_json };
   if (recorded === undefined) {
     const allJobsHaveOneOrigin = row.origin_since === row.started_at;
     return {
-      origin: allJobsHaveOneOrigin ? jobOrigin(row) : OPEN_WORK_NOT_OWNER,
-      runIds: [row.ordered_run_id, row.job_ordered_run_id],
+      job: "unknown",
+      origin: allJobsHaveOneOrigin ? jobOrigin(row) : OPEN_WORK_ORIGIN_UNKNOWN,
+      grantJson: row.job_grant_json,
     };
   }
   return recorded.later_job_by_owner === ON_CURRENT_LATER_JOB
-    ? { origin: jobOrigin(row), runIds: [row.job_ordered_run_id] }
-    : { origin: recorded.later_job_by_owner, runIds: [recorded.later_job_ordered_run_id] };
+    ? { job: "later", origin: jobOrigin(row), grantJson: row.job_grant_json }
+    : {
+        job: "later",
+        origin: recorded.later_job_by_owner,
+        grantJson: recorded.later_job_grant_json,
+      };
 };
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
@@ -529,7 +526,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly byOwner: OpenWorkOrigin | null;
       readonly orderedRunId?: string | undefined;
       readonly jobByOwner?: OpenWorkOrigin | null | undefined;
-      readonly jobOrderedRunId?: string | null | undefined;
+      readonly jobGrantJson?: string | null | undefined;
       readonly startsJob?: boolean | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
@@ -555,7 +552,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             OR (origin_since IS NULL AND ${input.startsJob === true ? 1 : 0} = 1)
           THEN ${input.at} ELSE origin_since END,
         job_by_owner = ${input.jobByOwner ?? null},
-        job_ordered_run_id = ${input.jobOrderedRunId ?? null},
+        job_grant_json = ${input.jobGrantJson ?? null},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
@@ -574,6 +571,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
   const updateSameRunGrant = Effect.fn("OpenWorkStore.updateSameRunGrant")(function* (
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
+    nextJobGrantJson: string | null,
     byOwner: OpenWorkOrigin | null,
     orderedRunId: string | null,
     at: string,
@@ -587,9 +585,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         by_owner = COALESCE(${byOwner}, by_owner),
         origin_since = CASE WHEN ${byOwner} <> COALESCE(job_by_owner, by_owner)
           THEN ${at} ELSE origin_since END,
-        job_ordered_run_id = CASE
-          WHEN ${byOwner} = ${OPEN_WORK_BY_OWNER} AND job_by_owner <> ${OPEN_WORK_BY_OWNER}
-          THEN ${orderedRunId} ELSE job_ordered_run_id END,
+        job_grant_json = CASE WHEN job_by_owner IS NULL THEN NULL ELSE ${nextJobGrantJson} END,
         job_by_owner = CASE WHEN job_by_owner IS NULL THEN NULL
           ELSE COALESCE(${byOwner}, job_by_owner) END
       WHERE id = ${existing.id} AND round = ${existing.round}
@@ -607,7 +603,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       yield* sql`
         UPDATE nuko_open_work_pull_requests
         SET later_job_by_owner = ${existing.job_by_owner},
-          later_job_ordered_run_id = ${existing.job_ordered_run_id}
+          later_job_grant_json = ${existing.job_grant_json}
         WHERE item_id = ${existing.id} AND later_job_by_owner = ${ON_CURRENT_LATER_JOB}
       `;
     // The Bot still hears when a pull request of a reported job is merged or closed.
@@ -643,6 +639,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly reconcileGrant?:
         | ((existingJson: string | null) => string | null | undefined)
         | undefined;
+      readonly reconcileJobGrant?: ((existingJson: string | null) => string) | undefined;
       readonly at: string;
     },
     kind: "assignment" | "followUp",
@@ -679,7 +676,19 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
             const byOwner = makesItTheOwners ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, orderedRunId, input.at))
+            const nextJobGrant = makesItTheOwners
+              ? (input.reconcileJobGrant?.(existing.job_grant_json) ?? null)
+              : existing.job_grant_json;
+            if (
+              yield* updateSameRunGrant(
+                existing,
+                nextGrant,
+                nextJobGrant,
+                byOwner,
+                orderedRunId,
+                input.at,
+              )
+            )
               return false;
             continue;
           }
@@ -708,16 +717,15 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         : startsNextJob || makesItTheOwners
           ? input.byOwner
           : existing.job_by_owner;
-      const keepsOrder = !startsNextJob && existing.job_by_owner === jobByOwner;
+      const currentJobGrant = startsNextJob ? null : existing.job_grant_json;
       const reopened = reopen(existing, {
         ...input,
         byOwner,
         jobByOwner,
-        jobOrderedRunId: keepsOrder
-          ? existing.job_ordered_run_id
-          : jobByOwner === OPEN_WORK_BY_OWNER
-            ? orderedRunId
-            : null,
+        jobGrantJson:
+          input.byOwner === OPEN_WORK_BY_OWNER && jobByOwner === OPEN_WORK_BY_OWNER
+            ? (input.reconcileJobGrant?.(currentJobGrant) ?? currentJobGrant)
+            : currentJobGrant,
         mergeGrantJson,
         startsJob: kind === "assignment" || startsNextJob,
         nextGeneration: kind === "assignment",
@@ -819,7 +827,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     byBotAndPullRequestUrl: (botThreadId: string, pullRequestUrl: string) =>
       sql<OpenWorkRow & PullRequestJob & { readonly pr_generation_matches: number }>`
-        SELECT w.*, pr.later_job_by_owner, pr.later_job_ordered_run_id,
+        SELECT w.*, pr.later_job_by_owner, pr.later_job_grant_json,
           CASE WHEN pr.assignment_generation IS NOT NULL
                 AND pr.assignment_generation = w.assignment_generation THEN 1 ELSE 0 END AS pr_generation_matches
         FROM nuko_open_work w
@@ -831,7 +839,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     byPullRequestUrl: (pullRequestUrl: string) =>
       sql<OpenWorkRow & PullRequestJob & { readonly pr_generation_matches: number }>`
-        SELECT w.*, pr.later_job_by_owner, pr.later_job_ordered_run_id,
+        SELECT w.*, pr.later_job_by_owner, pr.later_job_grant_json,
           CASE WHEN pr.assignment_generation IS NOT NULL
                 AND pr.assignment_generation = w.assignment_generation THEN 1 ELSE 0 END AS pr_generation_matches
         FROM nuko_open_work w
@@ -842,7 +850,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
       sql<OpenWorkRow & PullRequestJob & { readonly url: string | null }>`
-        SELECT w.*, pr.later_job_by_owner, pr.later_job_ordered_run_id,
+        SELECT w.*, pr.later_job_by_owner, pr.later_job_grant_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id

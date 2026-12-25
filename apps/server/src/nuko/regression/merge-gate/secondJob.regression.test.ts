@@ -9,6 +9,7 @@ import type * as ThreadManagementService from "../../../orchestration-v2/ThreadM
 import { threadPullRequestKeyOf } from "../../../sourceControl/threadPullRequests.ts";
 import { nukoPropagateRuleBundleAroundLaunch } from "../../constitution/propagate.ts";
 import {
+  activeConstitutionStore,
   createHydratedConstitutionStore,
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
@@ -29,6 +30,7 @@ type World = ReturnType<typeof makeHoldWorld>;
 type By = "owner" | "nobody";
 
 const CHECKED = 88;
+const PULL_REQUEST = `https://github.com/acme/web/pull/${CHECKED}`;
 
 const play = <A, E>(
   story: (
@@ -46,9 +48,14 @@ const play = <A, E>(
     return yield* world.play(story(world).pipe(Effect.provideService(SqlClient.SqlClient, sql)));
   }).pipe(Effect.ensuring(Effect.sync(resetConstitutionStoreForTest)), provideSql);
 
-const job = Effect.fnUntraced(function* (world: World, hour: number, by: By) {
+const job = Effect.fnUntraced(function* (
+  world: World,
+  hour: number,
+  by: By,
+  words = `Do job ${hour}.`,
+) {
   yield* by === "owner"
-    ? world.says("owner", harbor, `turn-${hour}`, `Do job ${hour}.`, pm(hour))
+    ? world.says("owner", harbor, `turn-${hour}`, words, pm(hour))
     : world.says("report", harbor, `turn-${hour}`, "Time for the daily look.", pm(hour));
   yield* world.messages(checkout, `Job ${hour}`, pm(hour, 1));
   yield* world.endTurn;
@@ -60,7 +67,7 @@ const opens = Effect.fnUntraced(function* (hour: number) {
     host: "github.com",
     repository: "acme/web",
     number: CHECKED,
-    url: `https://github.com/acme/web/pull/${CHECKED}`,
+    url: PULL_REQUEST,
     linkedAt: DateTime.formatIso(DateTime.makeUnsafe(pm(hour, 2))),
     source: "created" as const,
     snapshot: null,
@@ -170,6 +177,52 @@ describe("a worker's second job", () => {
         assert.strictEqual(verdict(yield* checkAfter(jobs)), ASKS, jobs.join());
       assert.strictEqual(verdict(yield* checkAfter(["owner", "owner"])), MERGES);
     }),
+  );
+
+  // Regression for #458
+  it.effect("#458 does not call it the Bot's own work when nothing tells which job made it", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* job(world, 3, "owner");
+        yield* settles;
+        yield* job(world, 4, "nobody");
+        const service = yield* OpenWork;
+        const asked = { botThreadId: harbor, workerThreadId: checkout };
+        const { grant } = yield* service.resolveMergeGrant!(asked);
+        assert.deepStrictEqual(grant, { kind: "unrequested" });
+      }),
+    ),
+  );
+
+  // Regression for #458
+  it.effect("#458 keeps a release branch to the one job the owner named it for", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const service = yield* OpenWork;
+        const branches = Effect.map(
+          service.resolveMergeGrant!({ botThreadId: harbor, pullRequestUrl: PULL_REQUEST }),
+          ({ grant }) => (grant?.kind === "owner" ? grant.allowedBaseBranches : undefined),
+        );
+        const carried = (worker: ThreadId) =>
+          activeConstitutionStore().getVerifiedThreadBundle(worker)?.payload.taskGrant
+            ?.allowedBaseBranches;
+        yield* job(world, 3, "owner", "Port this into release/1.0.");
+        yield* settles;
+        yield* job(world, 4, "owner", "Port this into release/2.0.");
+        yield* opens(4);
+        assert.deepStrictEqual(yield* branches, ["release/2.0"]);
+        assert.deepStrictEqual(carried(checkout), ["release/2.0"]);
+        yield* settles;
+        yield* job(world, 5, "owner");
+        assert.deepStrictEqual(yield* branches, ["release/2.0"]);
+        assert.deepStrictEqual(carried(checkout), []);
+        yield* world.says("bot", harbor, "turn-6", "Found one.", pm(6), {
+          senderThreadId: checkout,
+        });
+        yield* world.messages(menu, "Fix the finding", pm(6, 1));
+        assert.deepStrictEqual(carried(menu), []);
+      }),
+    ),
   );
 
   // Regression for #458

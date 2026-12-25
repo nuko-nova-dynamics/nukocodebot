@@ -47,7 +47,7 @@ export const ON_CURRENT_LATER_JOB = -1;
 const LATER_COLUMNS = [
   ["reported_at", "TEXT"],
   ["later_job_by_owner", "INTEGER"],
-  ["later_job_ordered_run_id", "TEXT"],
+  ["later_job_grant_json", "TEXT"],
 ] as const;
 
 export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
@@ -68,7 +68,7 @@ export const ensureReportedPullRequests = (sql: SqlClient.SqlClient) =>
     assignment_generation INTEGER,
     reported_at TEXT,
     later_job_by_owner INTEGER,
-    later_job_ordered_run_id TEXT,
+    later_job_grant_json TEXT,
     PRIMARY KEY (thread_id, pr_key, linked_at)
   )
 `.pipe(
