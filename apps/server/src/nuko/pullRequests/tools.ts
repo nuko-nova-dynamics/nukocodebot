@@ -30,11 +30,13 @@ import { holdReason, type MergeTaskGrant, nukoMergeGate, OWNER_ONLY_EFFECTS } fr
 import {
   decideByOwnerAnswers,
   isRefusalOf,
+  listAnswers,
   listForBot,
   OWNER_MEANINGS,
   type OwnerMessage,
   showOwnerMessage,
 } from "./ownerAnswers.ts";
+import { joinAnswers } from "./rememberedAnswers.ts";
 import { mergeRecheck } from "./recheck.ts";
 import { ownerWords, renderOwnerText } from "../owner.ts";
 
@@ -116,6 +118,10 @@ const MergeCheckParameters = Schema.Struct({
     description:
       "Your reading of every message in ownerSaid, for this pull request: holds (it must wait, or {{they}} refused what this pull request does, in any words), allows (it says to merge or ship this; praise or thanks alone is nothing), orders (it asked for the very work in this pull request), otherJob (it is about another job: give that worker's threadId or pull request URL as job), unclear (it asks to wait, and you cannot tell for which job: say in seemsAbout, in a few words, what it seems to be about; it holds until {{owner}} answers) or nothing (not about this pull request). A yes on a card ends a wait only for the pull requests the card names. A message with after is older than this work, and after is what the Bot in that chat had written just before it: read the message as the answer to that. A wait in it holds if it is about this work or about everything, also when this work was ordered later. If it is about something else, it is nothing. Unsure in any other way: holds.",
   }),
+  showAnswers: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "True lists the answers on record from your earlier checks of this pull request, with the messages. Pass ownerMeant to correct one.",
+  }),
   bugFix: Schema.optional(
     Schema.Struct({
       source: Schema.Literals(["client", "user", "sentry"]),
@@ -134,7 +140,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No. ownerSaid lists what {{owner}} wrote since the job, and older words to wait: answer for each in ownerMeant.`,
+  description: `Before a worker's pull request merges: whether {{owner's}} standing approval covers it. It may merge without {{them}} only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, money or giving, DNS, database schema or production config. In work {{owner}} asked for, those merge too, except what ownerOnlyEffects names, key files, CI workflows, Nuko's safety files, .github/nuko-merge.json and a convex/schema.ts change that does more than add. Test files and TLA+ models never count as auth or money. Work {{owner}} did not ask for also waits, except your own worker's fix for a reported bug (pass bugFix) while {{their}} bug-fix setting is on. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. What you or the worker can fix (a missing screenshot, a failed check, an open finding) comes back in toFix: fix it and check again, never ask {{owner}} about it. Otherwise it waits for {{owner's}} Yes / No. ownerSaid lists what {{owner}} wrote since the job, and older words to wait: answer for each in ownerMeant. Nuko keeps your answers for this pull request, so a later check asks only about new messages, unclear ones and a no or wait.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -166,6 +172,21 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
           private: Schema.optional(Schema.Boolean),
           text: Schema.optional(Schema.String),
           after: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+    answersOnRecord: Schema.optional(Schema.Int),
+    recordedAnswers: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          messageId: Schema.String,
+          at: Schema.String,
+          chat: Schema.optional(Schema.String),
+          private: Schema.optional(Schema.Boolean),
+          text: Schema.optional(Schema.String),
+          means: Schema.Literals(OWNER_MEANINGS),
+          job: Schema.optional(Schema.String),
+          seemsAbout: Schema.optional(Schema.String),
         }),
       ),
     ),
@@ -675,14 +696,19 @@ const unreadChat = () =>
     "Another Bot also wrote to this worker, and Nuko cannot read what {{owner}} told that Bot. It may have been to wait.",
   );
 
-const answerFirst = () =>
-  renderOwnerText(
-    "Read every message in ownerSaid and pass ownerMeant for all of them, with any you answered for before.",
-  );
+const answerFirst = (missing: ReadonlyArray<OwnerMessage>, hasAnswers: boolean) =>
+  `Read every message in ownerSaid and pass ownerMeant for all of them.${
+    hasAnswers
+      ? ` Still without an answer: ${missing.map(({ answerId }) => answerId).join(", ")}.`
+      : ""
+  }`;
+
+const notOnTheList = (ids: ReadonlyArray<string>) =>
+  `Ignored, because these messages are not on this pull request's list: ${ids.join(", ")}.`;
 
 const orderedElsewhere = () =>
   renderOwnerText(
-    "You marked every message in which {{owner}} ordered this job as another job's. Read them again and pass ownerMeant for all messages.",
+    "You marked every message in which {{owner}} ordered this job as another job's. Read them again and correct your answers in ownerMeant.",
   );
 
 const normalizePrUrlKey = (url: string) => url.trim().replace(/\/+$/u, "").toLowerCase();
@@ -754,6 +780,8 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           isOtherJob: () => false,
           isJobKnown: true,
           isEveryChatRead: true,
+          jobKey: "",
+          remembered: [],
           orderedIn: [],
         }
       : yield* openWork.ownerMessagesOfJob({
@@ -778,7 +806,20 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       ),
     });
   }
-  const said = decideByOwnerAnswers(ofJob, input.ownerMeant ?? [], urls);
+  const meant = joinAnswers(ofJob.messages, input.ownerMeant ?? [], ofJob.remembered);
+  const isKept =
+    callerId === undefined || meant.now.length === 0 || openWork?.keepAnswers === undefined
+      ? true
+      : yield* openWork.keepAnswers(
+          { botThreadId: callerId, pullRequest: urls.at(-1)!, jobKey: ofJob.jobKey },
+          meant.now,
+        );
+  if (!isKept)
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `Nuko could not keep your answers. Do not merge it. Run this check again and pass ownerMeant for every message it lists and for these again: ${meant.now.map(({ messageId }) => messageId).join(", ")}.`,
+    });
+  const said = decideByOwnerAnswers(ofJob, meant.all, urls);
   const isAnswered = (hold: LineageHold) =>
     said.unanswered.length === 0 && ofJob.messages.some((message) => isRefusalOf(hold, message));
   if (taskGrant?.kind === "withheld" && said.holds.length === 0)
@@ -798,12 +839,10 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     !isByWords || !ofJob.isEveryChatRead
       ? []
       : ofJob.messages.filter(
-          ({ id, sentAtMs, isOnlyAsked }) =>
+          ({ answerId, sentAtMs, isOnlyAsked }) =>
             isOnlyAsked !== true &&
             (openedAtMs === undefined || sentAtMs < openedAtMs) &&
-            input.ownerMeant?.some(
-              ({ messageId, means }) => messageId === id && means === "orders",
-            ),
+            meant.all.some(({ messageId, means }) => messageId === answerId && means === "orders"),
         );
   const isChiefsCall = isByWords && named.length === 0 && callerIsChief && ofJob.isEveryChatRead;
   if (isChiefsCall) taskGrant = { kind: "chief" };
@@ -851,7 +890,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   const isOrderForOthers =
     hasNoOrderLeft && ofJob.orderedIn.some((message) => said.ordersOthers.includes(message));
   const answer = [
-    ...(said.unanswered.length === 0 ? [] : [answerFirst()]),
+    ...(said.unanswered.length === 0 ? [] : [answerFirst(said.unanswered, meant.now.length > 0)]),
     ...(hasNoOrderLeft && !isOrderForOthers ? [orderedElsewhere()] : []),
   ];
   const isOrderUnnamed = mustBeNamed && answer.length === 0 && named.length === 0;
@@ -869,7 +908,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     messages.map((message) => holdReason(showOwnerMessage(message))).join(" ");
   const refusedElsewhere = said.elsewhere.filter(({ text }) => ownerMessageWithholdsMerge(text));
   const jobOf = (message: OwnerMessage) => {
-    const answer = input.ownerMeant?.find(({ messageId }) => messageId === message.id);
+    const answer = meant.all.find(({ messageId }) => messageId === message.answerId);
     return answer?.means === "otherJob" ? answer.job : undefined;
   };
   const ofOtherJobs = refusedElsewhere.filter((message) => jobOf(message) !== undefined);
@@ -885,7 +924,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       : [`You set this aside, because its card is about something else: ${quoted(ofOtherCards)}`]),
   ];
   const setAside = refusedElsewhere.map((message) => ({
-    messageId: message.id,
+    messageId: message.answerId,
     quote: holdReason(showOwnerMessage(message)),
     job: jobOf(message) ?? "",
   }));
@@ -906,6 +945,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     grantStatus: isOrderUnnamed ? "unrequested" : grantStatus,
     reasons: [
       ...answer,
+      ...(meant.notListed.length === 0 ? [] : [notOnTheList(meant.notListed)]),
       ...(isOrderUnnamed ? [ofJob.isEveryChatRead ? whichOrder() : unreadChat()] : []),
       ...jobUnknown,
       ...gate.reasons,
@@ -924,6 +964,12 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
               : said.unanswered,
           ),
         }),
+    ...(meant.kept.length === 0 ? {} : { answersOnRecord: meant.kept.length }),
+    ...(input.showAnswers === true
+      ? {
+          recordedAnswers: listAnswers(ofJob.messages, meant.kept),
+        }
+      : {}),
     ...(setAside.length === 0 ? {} : { setAside }),
     proof: input.proof,
     next: autoMerge

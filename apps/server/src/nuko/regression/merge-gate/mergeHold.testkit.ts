@@ -69,6 +69,7 @@ interface Said {
   readonly role: "user";
   readonly text: string;
   readonly createdAt: DateTime.Utc;
+  readonly updatedAt: DateTime.Utc;
   readonly createdBy: "user" | "agent";
   readonly creationSource: "web" | "server" | "mcp";
   readonly senderThreadId?: ThreadId;
@@ -166,6 +167,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       role: "user",
       text,
       createdAt: DateTime.makeUnsafe(atMs),
+      updatedAt: DateTime.makeUnsafe(atMs),
       createdBy: by === "owner" ? "user" : "agent",
       creationSource: by === "owner" ? "web" : by === "bot" ? "mcp" : "server",
       ...(by === "bot" ? { senderThreadId: harbor } : {}),
@@ -183,6 +185,18 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       `.pipe(Effect.orDie);
     shells.get(chat)!.activeRunId = message.runId;
     return message.id;
+  });
+
+  const edits = Effect.fn("HoldWorld.edits")(function* (from: string, to: string) {
+    const index = said.findIndex(({ text }) => text === from);
+    said[index] = { ...said[index]!, text: to, updatedAt: yield* DateTime.now };
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    if (sql !== undefined)
+      yield* sql`
+        UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.text', ${to})
+        WHERE message_id = ${said[index]!.id}
+      `.pipe(Effect.orDie);
   });
 
   const asBot = (bot: ThreadId) =>
@@ -403,6 +417,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       ...input,
       ...(isLinked ? { environmentId: box } : {}),
       ...(worker === undefined ? {} : { workerThreadId: worker }),
+      showAnswers: true,
       ...(ownerMeant === undefined ? {} : { ownerMeant }),
     }).pipe(
       withGh(openedAt(answers(path), openedAtMs)).provide,
@@ -428,7 +443,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
         isLinked,
         openedAtMs,
       );
-      const asked = (checked.ownerSaid ?? []).filter(
+      const asked = [...(checked.ownerSaid ?? []), ...(checked.recordedAnswers ?? [])].filter(
         ({ messageId }) => !listed.includes(messageId),
       );
       if (asked.length === 0)
@@ -494,6 +509,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
 
   return {
     says,
+    edits,
     taps,
     messages,
     messagesLinked,
