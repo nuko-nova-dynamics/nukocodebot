@@ -11,7 +11,7 @@ import {
   checkoutSetupScript,
   Boxes,
   extractVitePlusPin,
-  forkBoxes,
+  copySeed,
   formatBasePins,
   formatCheckoutPins,
   hasUnhandledError,
@@ -382,202 +382,88 @@ describe("shard-tests", () => {
     expect(checkoutSetupScript).toContain('checkout -q --force --detach "$COMMIT"');
   });
 
-  /**
-   * A fake instabox on a full seed host: like the real CLI it cannot fork natively, and its
-   * snapshot fallback makes two boxes (`states.json`) before `no_capacity`, or all of them with
-   * `fallback-works`. Boxes and deletes are files of their own; forks, creates and saves are logged.
-   */
-  const fakeForkInstabox = (dir: string, boxes: unknown[]) => {
-    NodeFS.mkdirSync(NodePath.join(dir, "boxes"));
-    for (const box of boxes as Array<{ id: string }>)
-      NodeFS.writeFileSync(NodePath.join(dir, "boxes", box.id), JSON.stringify(box));
-    NodeFS.mkdirSync(NodePath.join(dir, "removed"));
-    const fake = NodePath.join(dir, "instabox");
+  /** A fake instabox that logs each call; `fails` holds the names of boxes and saves it refuses. */
+  const withFakeInstabox = async (
+    fails: readonly string[],
+    body: (calls: () => string[]) => Promise<void>,
+  ) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-copy-"));
+    const log = NodePath.join(dir, "calls.log");
     NodeFS.writeFileSync(
-      fake,
+      NodePath.join(dir, "instabox"),
       `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const dir = ${JSON.stringify(dir)};
-const boxesDir = path.join(dir, "boxes");
-const removed = () => new Set(fs.readdirSync(path.join(dir, "removed")));
-const live = () => fs.readdirSync(boxesDir).map((id) => JSON.parse(fs.readFileSync(path.join(boxesDir, id), "utf8"))).filter((box) => !removed().has(box.id));
-const record = (file, line) => fs.appendFileSync(path.join(dir, file), line + "\\n");
 const args = process.argv.slice(2);
-const meta = { "nuko-test-shards": "1", "nuko-test-run": "run" };
 const flag = (name) => args[args.indexOf(name) + 1];
-if (args[0] === "fork") {
-  const name = flag("--name");
-  record("forks.log", name);
-  const count = Number(args.includes("--count") ? flag("--count") : 1);
-  const statesFile = path.join(dir, "states.json");
-  const states = fs.existsSync(statesFile) ? JSON.parse(fs.readFileSync(statesFile, "utf8")) : ["running", "running"];
-  const left = states.slice(0, count).map((state, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1), state, metadata: meta }));
-  process.stderr.write("The server cannot fork seed natively (source_host_full); using a snapshot\\n");
-  if (fs.existsSync(path.join(dir, "fallback-works"))) {
-    const machines = Array.from({ length: count }, (_, i) => ({ id: name + "-id-" + (i + 1), name: name + "-" + (i + 1) }));
-    for (const box of machines) record("starts.log", box.name);
-    process.stdout.write(JSON.stringify({ machines, native: false }));
-    process.exit(0);
-  }
-  for (const box of left) {
-    record("starts.log", box.name);
-    fs.writeFileSync(path.join(boxesDir, box.id), JSON.stringify(box));
-  }
+const name = flag("--name");
+const from = args.includes("--snapshot") ? " from " + flag("--snapshot") : "";
+const org = args.includes("--org") ? " in " + flag("--org") : "";
+const failFast = args.includes("--fail-fast") ? " fail-fast" : "";
+require("node:fs").appendFileSync(${JSON.stringify(log)}, args[0] + " " + name + from + org + failFast + "\\n");
+if (${JSON.stringify(fails)}.includes(name)) {
   process.stderr.write("instabox: error no_capacity: no host has room right now\\n");
-  process.exit(75);
-} else if (args[0] === "snapshot" && args[1] === "save") {
-  record("snapshots.log", flag("--name"));
-  process.stdout.write("{}");
-} else if (args[0] === "create") {
-  if (!args.includes("--fail-fast")) process.exit(2);
-  const name = flag("--name");
-  record("creates.log", flag("--snapshot") + " " + name);
-  record("starts.log", name);
-  process.stdout.write(JSON.stringify({ id: name + "-id", name }));
-} else if (args[0] === "ls") {
-  if (fs.existsSync(path.join(dir, "ls-fails"))) {
-    process.stderr.write("instabox: error the server is busy\\n");
-    process.exit(1);
-  }
-  const wanted = args.flatMap((arg, i) => (args[i - 1] === "--meta" ? [arg.split("=")] : []));
-  process.stdout.write(JSON.stringify(live().filter((box) => wanted.every(([key, value]) => (box.metadata ?? {})[key] === value))));
-} else if (args[0] === "rm") {
-  const id = args[args.length - 1];
-  if (fs.existsSync(path.join(dir, "rm-fails-" + id))) {
-    process.stderr.write("instabox: error the box is busy\\n");
-    process.exit(1);
-  }
-  fs.writeFileSync(path.join(dir, "removed", id), "");
+  process.exit(1);
 }
+process.stdout.write(JSON.stringify({ id: name + "-id", name }));
 `,
       { mode: 0o755 },
     );
-  };
-
-  const withFakeInstabox = async (
-    boxes: unknown[],
-    body: (dir: string, lines: string[]) => Promise<void>,
-  ) => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-fork-"));
-    fakeForkInstabox(dir, boxes);
     const path = process.env.PATH;
     process.env.PATH = `${dir}${NodePath.delimiter}${path ?? ""}`;
     try {
-      await body(dir, []);
+      await body(() => NodeFS.readFileSync(log, "utf8").trim().split("\n").sort());
     } finally {
       process.env.PATH = path;
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   };
+  const copy = (boxes: InstanceType<typeof Boxes>, count: number, prefix = "run") =>
+    copySeed(
+      boxes,
+      { id: "seed", name: "seed" },
+      count,
+      { NUKO_TEST_SHARDS_ORG: "tests" },
+      "1h",
+      prefix,
+    );
 
-  const logged = (dir: string, file: string) =>
-    NodeFS.existsSync(NodePath.join(dir, file))
-      ? NodeFS.readFileSync(NodePath.join(dir, file), "utf8").trim().split("\n").sort()
-      : [];
-  const removedIds = (dir: string) => NodeFS.readdirSync(NodePath.join(dir, "removed")).sort();
-  const fork = (boxes: InstanceType<typeof Boxes>, count: number, prefix = "run") =>
-    forkBoxes(boxes, { id: "seed", name: "seed" }, count, "1h", boxes.log, prefix);
-  const runBoxes = (lines: string[], maxStarts?: number) =>
-    new Boxes("run", (line) => lines.push(line), maxStarts);
-
-  it("uses the boxes a refused fork made and creates the rest from one snapshot of the seed", async () => {
-    await withFakeInstabox([], async (dir, lines) => {
-      const boxes = runBoxes(lines);
-      // Two batches (5 and 2): each fork is refused once and never tried again.
-      const made = await fork(boxes, 7);
-      expect(made).toHaveLength(7);
-      expect(logged(dir, "forks.log")).toEqual(["run-a", "run-b"]);
-      expect(logged(dir, "snapshots.log")).toEqual(["run-fork"]);
-      expect(logged(dir, "creates.log")).toEqual([
-        "run-fork run-a-s1",
-        "run-fork run-a-s2",
-        "run-fork run-a-s3",
+  it("starts every box from one snapshot of the seed, never as a fork on its host", async () => {
+    await withFakeInstabox([], async (calls) => {
+      const boxes = new Boxes("run", () => {});
+      expect((await copy(boxes, 7)).map((box) => box.name)).toHaveLength(7);
+      expect((await copy(boxes, 1, "run-r1")).map((box) => box.name)).toEqual(["run-r1-1"]);
+      expect(calls()).toEqual([
+        ...[1, 2, 3, 4, 5, 6, 7].map(
+          (index) => `create run-${index} from run-seed-copy in tests fail-fast`,
+        ),
+        "create run-r1-1 from run-seed-copy in tests fail-fast",
+        "snapshot run-seed-copy",
       ]);
-      // Every box started is one the run uses; none is deleted unrun.
-      expect(removedIds(dir)).toEqual([]);
-      expect(logged(dir, "starts.log")).toHaveLength(7);
-      expect(boxes.starts).toBe(7);
-      // A replacement later in the run skips the refused host and the saved snapshot.
-      const [extra] = await fork(boxes, 1, "run-r1");
-      expect(extra?.name).toBe("run-r1-a-s1");
-      expect(logged(dir, "forks.log")).toEqual(["run-a", "run-b"]);
-      expect(logged(dir, "snapshots.log")).toEqual(["run-fork"]);
       expect(boxes.starts).toBe(8);
     });
   });
 
-  it("creates later boxes from the run's snapshot once the CLI's own fallback made a batch", async () => {
-    await withFakeInstabox([], async (dir, lines) => {
-      NodeFS.writeFileSync(NodePath.join(dir, "fallback-works"), "");
-      const boxes = runBoxes(lines);
-      expect(await fork(boxes, 2)).toHaveLength(2);
-      const [extra] = await fork(boxes, 1, "run-r1");
-      expect(extra?.name).toBe("run-r1-a-s1");
-      expect(logged(dir, "forks.log")).toEqual(["run-a"]);
-      expect(boxes.starts).toBe(3);
-    });
-  });
-
   it("starts no more boxes than the run's cap", async () => {
-    await withFakeInstabox([], async (dir, lines) => {
-      const boxes = runBoxes(lines, 4);
-      const made = await fork(boxes, 5);
-      // The fork asks for 4 (the cap); its 2 boxes and 2 from the snapshot fill it.
-      expect(made).toHaveLength(4);
-      expect(logged(dir, "starts.log")).toHaveLength(4);
-      expect(await fork(boxes, 1, "run-r1")).toEqual([]);
-      expect(logged(dir, "starts.log")).toHaveLength(4);
+    await withFakeInstabox([], async (calls) => {
+      const lines: string[] = [];
+      expect(await copy(new Boxes("run", (line) => lines.push(line), 4), 5)).toHaveLength(4);
+      expect(calls()).toHaveLength(5);
       expect(lines.join("\n")).toContain("box start cap 4 reached");
     });
   });
 
-  it("deletes only this run's boxes of the refused group that do not run", async () => {
-    // Another run's box with a group name, and this run's box that is not of the group.
-    const decoys = [
-      {
-        id: "other-run",
-        name: "run-a-1",
-        metadata: { "nuko-test-shards": "1", "nuko-test-run": "other" },
-      },
-      {
-        id: "not-group",
-        name: "run-a-extra",
-        metadata: { "nuko-test-shards": "1", "nuko-test-run": "run" },
-      },
-    ];
-    await withFakeInstabox(decoys, async (dir, lines) => {
-      NodeFS.writeFileSync(NodePath.join(dir, "states.json"), '["running", "failed"]');
-      const made = await fork(runBoxes(lines), 3);
-      expect(made.map((box) => box.name).sort()).toEqual(["run-a-1", "run-a-s1", "run-a-s2"]);
-      expect(removedIds(dir)).toEqual(["run-a-id-2"]);
+  it("keeps the boxes that started when a host has no room for another", async () => {
+    await withFakeInstabox(["run-2"], async () => {
+      const lines: string[] = [];
+      const made = await copy(new Boxes("run", (line) => lines.push(line)), 3);
+      expect(made.map((box) => box.name)).toEqual(["run-1", "run-3"]);
+      expect(lines.join("\n")).toContain("no_capacity");
     });
   });
 
-  it("starts no more boxes while a box the refused fork left may still run", async () => {
-    await withFakeInstabox([], async (dir, lines) => {
-      NodeFS.writeFileSync(NodePath.join(dir, "states.json"), '["running", "failed"]');
-      NodeFS.writeFileSync(NodePath.join(dir, "rm-fails-run-a-id-2"), "");
-      const made = await fork(runBoxes(lines), 3);
-      expect(made.map((box) => box.name)).toEqual(["run-a-1"]);
-      expect(logged(dir, "creates.log")).toEqual([]);
-      expect(lines.join("\n")).toContain(
-        "no more boxes while boxes of the refused fork may remain",
-      );
-    });
-  });
-
-  it("starts no more boxes when the refused group's boxes cannot be listed", async () => {
-    await withFakeInstabox([], async (dir, lines) => {
-      NodeFS.writeFileSync(NodePath.join(dir, "ls-fails"), "");
-      const boxes = runBoxes(lines);
-      const made = await fork(boxes, 3);
-      expect(made).toEqual([]);
-      // The fork may have started all 3, so they stay counted against the cap.
-      expect(boxes.starts).toBe(3);
-      expect(logged(dir, "forks.log")).toEqual(["run-a"]);
-      expect(logged(dir, "snapshots.log")).toEqual([]);
-      expect(logged(dir, "creates.log")).toEqual([]);
+  it("starts no box when the seed cannot be saved", async () => {
+    await withFakeInstabox(["run-seed-copy"], async (calls) => {
+      expect(await copy(new Boxes("run", () => {}), 3)).toEqual([]);
+      expect(calls()).toEqual(["snapshot run-seed-copy"]);
     });
   });
 });
