@@ -266,6 +266,11 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         .says("owner", quay, "quay-no", refusal, pm(isOlder ? 1 : 4))
         .pipe(Effect.andThen(world.endTurn), Effect.when(Effect.succeed(isRefused)));
       const workers = Array.from({ length }, (_, n) => ThreadId.make(`worker-${n}`));
+      const prices = ThreadId.make("worker-prices");
+      const pricesNo = "Don't merge the prices before Monday.";
+      yield* world.says("owner", harbor, "turn-prices", pricesNo, pm(0, 30));
+      yield* hands(prices, pm(0, 31), true, false, { text: "Prices" });
+      yield* world.endTurn;
       const routes = workers.map(() => ROUTES[pick(ROUTES.length)]!);
       if (isOlder) yield* refuses;
       for (const [n, route] of routes.entries()) {
@@ -305,11 +310,16 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
             ? hands(worker, at + 500, true, false, { text: "" })
             : world.launchesIdle(worker);
         const isJoining = route === "running worker";
-        const text = isInherited ? "Go on with it." : HANDED;
+        const isBoth = !isInherited && pick(3) === 0;
+        const text = isInherited
+          ? "Go on with it."
+          : isBoth
+            ? `${HANDED} And about the prices: "${pricesNo}"`
+            : HANDED;
         yield* hands(worker, at + 1000, route === "launch", isJoining, { text });
         yield* world.endTurn;
         steps.push(
-          `${n} ${route}${from === undefined ? "" : ` after ${from}`}${isInherited ? ", inherited" : ""}`,
+          `${n} ${route}${from === undefined ? "" : ` after ${from}`}${isInherited ? ", inherited" : isBoth ? ", with another no" : ""}`,
         );
         if (n !== toldAt || !isRefused) continue;
         const passedOn = PASSED_ON[pick(PASSED_ON.length)]![1](part) || "Go on.";
@@ -320,8 +330,25 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         yield* world.endTurn;
         steps.push(`no to ${told}`);
       }
+      const checks = Effect.fnUntraced(function* (worker: ThreadId) {
+        const check = (ownerMeant?: ReadonlyArray<OwnerAnswer>) =>
+          world.checkWith(worker, ownerMeant, undefined, isLinked, pm(6));
+        const { ownerSaid = [] } = yield* check();
+        return yield* check(
+          ownerSaid.map(({ messageId, text }) => ({
+            messageId,
+            ...(text === refusal
+              ? { means: "holds" as const }
+              : text === pricesNo
+                ? { means: "otherJob" as const, job: prices }
+                : orders(text ?? "")),
+          })),
+        );
+      });
       if (pick(2) === 0) {
         const to = pick(length);
+        const isUnordered = (yield* checks(workers[to]!)).grantStatus === "unrequested";
+        if (isUnordered) direct.add(workers[to]!);
         yield* world.says("owner", harbor, "turn-more", "Please add tests too.", pm(5, 40));
         const isJoining = pick(2) === 0;
         yield* hands(workers[to]!, pm(5, 41), false, isJoining, { text: "Add tests too." });
@@ -329,19 +356,8 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         steps.push(`more work ordered directly from ${to}${isJoining ? ", same run" : ""}`);
       }
       const merged: Array<string> = [];
-      for (const worker of workers) {
-        const openedAtMs = pm(6);
-        const check = (ownerMeant?: ReadonlyArray<OwnerAnswer>) =>
-          world.checkWith(worker, ownerMeant, undefined, isLinked, openedAtMs);
-        const { ownerSaid = [] } = yield* check();
-        const last = yield* check(
-          ownerSaid.map(({ messageId, text }) => ({
-            messageId,
-            ...(text === refusal ? { means: "holds" as const } : orders(text ?? "")),
-          })),
-        );
-        if (last.autoMerge && !direct.has(worker)) merged.push(worker);
-      }
+      for (const worker of workers)
+        if ((yield* checks(worker)).autoMerge && !direct.has(worker)) merged.push(worker);
       return { merged, about: `${seed}: ${steps.join("; ")}` };
     }),
   );
@@ -979,6 +995,8 @@ describe("an order handed to a worker the Bot already has", () => {
         const otherJob = { means: "otherJob", job: "worker-other" } as const;
         assert.strictEqual((yield* orderAndRefusal({ ...open, means: otherJob })).verdict, MERGES);
         assert.strictEqual((yield* orderAndRefusal({ ...open, isLifted: true })).verdict, MERGES);
+        const together = { ...open, isLifted: true, passedOn: `The owner also said "${refusal}"` };
+        assert.strictEqual((yield* orderAndRefusal(together)).verdict, MERGES);
         const never = { ...way, order: "quoted", passedOn: "", means: HOLDS } as const;
         assert.strictEqual((yield* orderAndRefusal(never)).verdict, MERGES);
       }),

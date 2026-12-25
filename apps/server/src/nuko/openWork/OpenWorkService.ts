@@ -52,6 +52,7 @@ import {
 } from "../botTurnNote.ts";
 import { workersBehindMessages } from "../constitution/carriedOrder.ts";
 import {
+  ownerMessageWithholdsMerge,
   holdsOfGrant,
   isValidTaskGrant,
   type LineageHold,
@@ -71,9 +72,11 @@ import {
   botsThatWroteTo,
   carriersOfTheSameOrders,
   ensurePassedOnTable,
+  inheritOrders,
   isOrderCarriedBy,
   readPassedOn,
-  saveOrder,
+  saveOrders,
+  textsPassedTo,
 } from "../constitution/passedOnTable.ts";
 import {
   grantOfOwnerWords,
@@ -911,6 +914,8 @@ const make = Effect.gen(function* () {
       derivedGrant?.mergeWithheld === true && derivedGrant.originRunId === callerRun?.id;
     const starting = opensEntry && origin !== "owner" && !isOnlyAHold ? derivedGrant : undefined;
     const isByWords = starting?.wordsSinceMs !== undefined;
+    const workersBefore =
+      starting === undefined ? [] : yield* workersBehind(reading, input.botThreadId, callerRun);
     const behindJson =
       starting === undefined || isByWords
         ? undefined
@@ -923,12 +928,10 @@ const make = Effect.gen(function* () {
       behindJson !== undefined ||
       (starting?.mergeWithheld === true &&
         isByWords &&
-        (yield* isOrderCarriedBy(
-          sql,
-          input.botThreadId,
-          yield* workersBehind(reading, input.botThreadId, callerRun),
-          starting.originRunId,
-        )));
+        ((yield* textsPassedTo(sql, input.botThreadId, input.threadId)).some(
+          (text) => !ownerMessageWithholdsMerge(text),
+        ) ||
+          (yield* isOrderCarriedBy(sql, input.botThreadId, workersBefore, starting.originRunId))));
     const isOrdered =
       derivedGrant !== undefined &&
       !isOnlyAHold &&
@@ -987,7 +990,20 @@ const make = Effect.gen(function* () {
       kind,
     );
     if (derivedGrant !== undefined && isOrdered)
-      yield* saveOrder(sql, input.botThreadId, input.threadId, derivedGrant.originRunId);
+      yield* saveOrders(
+        sql,
+        input.botThreadId,
+        input.threadId,
+        derivedGrant.originRunId,
+        workersBefore,
+      );
+    else if (opensEntry && origin !== "owner")
+      yield* inheritOrders(
+        sql,
+        input.botThreadId,
+        input.threadId,
+        yield* workersBehind(reading, input.botThreadId, callerRun),
+      );
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
     const isSettledAndPruned = row === undefined;
     const isNextJob = kind === "followUp" && (isSettledAndPruned || row.job_by_owner !== null);

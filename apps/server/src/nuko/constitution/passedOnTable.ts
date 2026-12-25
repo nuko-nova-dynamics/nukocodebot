@@ -29,16 +29,54 @@ export const savePassedOn = (
   return sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(rows)}`.pipe(Effect.asVoid);
 };
 
-export const saveOrder = (
+export const saveOrders = (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
   order: string,
-) =>
-  sql`
+  workersBehind: ReadonlyArray<string>,
+) => {
+  const inherited =
+    workersBehind.length === 0
+      ? sql``
+      : sql`
+          UNION SELECT behind.message_id FROM nuko_passed_on_words AS behind
+          JOIN nuko_passed_on_words AS same
+            ON same.bot_thread_id = behind.bot_thread_id
+              AND same.worker_thread_id = behind.worker_thread_id
+          WHERE behind.bot_thread_id = ${botThreadId}
+            AND ${sql.in("behind.worker_thread_id", workersBehind)}
+            AND substr(behind.message_id, 1, ${ORDER.length}) = ${ORDER}
+            AND same.message_id = ${`${ORDER}${order}`}
+        `;
+  return sql`
     INSERT OR IGNORE INTO nuko_passed_on_words (bot_thread_id, worker_thread_id, message_id)
-    VALUES (${botThreadId}, ${workerThreadId}, ${`${ORDER}${order}`})
+    SELECT ${botThreadId}, ${workerThreadId}, orders.message_id FROM (
+      SELECT ${`${ORDER}${order}`} AS message_id
+      UNION SELECT ${ORDER} || message.run_id FROM nuko_passed_on_words AS passed
+      JOIN orchestration_v2_projection_messages AS message
+        ON message.message_id = passed.message_id
+      WHERE passed.bot_thread_id = ${botThreadId} AND passed.worker_thread_id = ${workerThreadId}
+        AND message.run_id IS NOT NULL
+      ${inherited}
+    ) AS orders
   `.pipe(Effect.asVoid);
+};
+
+export const inheritOrders = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  workerThreadId: ThreadId,
+  workersBehind: ReadonlyArray<string>,
+) =>
+  workersBehind.length === 0
+    ? Effect.void
+    : sql`
+        INSERT OR IGNORE INTO nuko_passed_on_words (bot_thread_id, worker_thread_id, message_id)
+        SELECT DISTINCT bot_thread_id, ${workerThreadId}, message_id FROM nuko_passed_on_words
+        WHERE bot_thread_id = ${botThreadId} AND ${sql.in("worker_thread_id", workersBehind)}
+          AND substr(message_id, 1, ${ORDER.length}) = ${ORDER}
+      `.pipe(Effect.asVoid);
 
 export const isOrderCarriedBy = (
   sql: SqlClient.SqlClient,
@@ -69,6 +107,19 @@ export const carriersOfTheSameOrders = (
         WHERE ${sql.in("own.worker_thread_id", workerThreadIds)}
           AND substr(own.message_id, 1, ${ORDER.length}) = ${ORDER}
       `.pipe(Effect.map((rows) => rows.map(({ worker }) => worker)));
+
+export const textsPassedTo = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  workerThreadId: ThreadId,
+) =>
+  sql<{ readonly text: string }>`
+    SELECT json_extract(message.payload_json, '$.text') AS text
+    FROM nuko_passed_on_words AS passed
+    JOIN orchestration_v2_projection_messages AS message
+      ON message.message_id = passed.message_id
+    WHERE passed.bot_thread_id = ${botThreadId} AND passed.worker_thread_id = ${workerThreadId}
+  `.pipe(Effect.map((rows) => rows.map(({ text }) => text)));
 
 export const readPassedOn = (sql: SqlClient.SqlClient, workerThreadIds: ReadonlyArray<string>) =>
   workerThreadIds.length === 0
