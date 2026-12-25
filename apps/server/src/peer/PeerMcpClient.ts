@@ -1,6 +1,7 @@
 import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMarkBoxCallSent, nukoWithBoxWake } from "../nuko/boxes/wake.ts"; // nuko:
+import { noteNukoPeerReset } from "../nuko/peerResetSeq.ts"; // nuko:
 import {
   OpenWorkTaskReturnExecutor,
   createOpenWorkTaskBridgePump,
@@ -369,6 +370,7 @@ const make = Effect.gen(function* () {
       yield* nukoMarkBoxCallSent; // nuko:
       let response = yield* callOnce(sessionId);
       if (response.status === 404) {
+        noteNukoPeerReset(input.environmentId); // nuko:
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
         response = yield* callOnce(renewed);
@@ -470,7 +472,16 @@ const make = Effect.gen(function* () {
             error._tag === "PeerGatewayError" ||
             error._tag === "HttpClientError",
         },
-        effect,
+        effect.pipe(
+          Effect.tapError((error) =>
+            (error._tag === "PeerLinkError" && error.reason === "unreachable") ||
+            error._tag === "PeerSessionNotStarted" ||
+            error._tag === "PeerGatewayError" ||
+            error._tag === "HttpClientError"
+              ? Effect.sync(() => noteNukoPeerReset(input.environmentId))
+              : Effect.void,
+          ),
+        ), // nuko:
       ).pipe(
         Effect.tapError((error) =>
           // Listing checks again whether the peer answers, so a stored
