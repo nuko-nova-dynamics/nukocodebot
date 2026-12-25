@@ -26,7 +26,7 @@ import {
 } from "../../orchestration-v2/CommandPolicy.ts";
 import { isLaunchCompletion, isUnreadSteer } from "../../orchestration-v2/NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "../../orchestration-v2/QueuedRunOrder.ts";
-import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { nukoIsChiefQuestionWake, nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
 import { isServerNoticeMessage } from "../botTurnNote.ts";
 import { nukoRunsAsCommand } from "../messageSkills.ts";
 import { nukoFollowsModel } from "../modelPick.ts";
@@ -87,7 +87,9 @@ export const ownerWant = (command: Dispatch, mayJoin = false): OwnerMsg["want"] 
   )
     return "Stop";
   if (command.nukoOwnTurnFrom !== undefined) return "Next";
-  if (mayJoin || nukoIsQuestionAnswerMessage(command.messageId)) return "Now";
+  const isACard =
+    nukoIsQuestionAnswerMessage(command.messageId) || nukoIsChiefQuestionWake(command.messageId);
+  if (mayJoin || isACard) return "Now";
   if (command.explicitQueue !== true && isOwnNews({ ...command, id: command.messageId }))
     return "Now";
   if (command.nukoBotTurn !== undefined && command.deliveryIntent === "auto") return "Own";
@@ -142,6 +144,7 @@ const storedWant = (
 ): OwnerMsg["want"] => {
   if (nukoIsQuestionAnswerMessage(message.id))
     return run?.nukoOwnTurnFrom !== undefined && place !== "Joins" ? "Next" : "Now";
+  if (nukoIsChiefQuestionWake(message.id)) return "Now";
   if (isNotice(message)) return isOwnNews(message) && run?.explicitQueue !== true ? "Now" : "Own";
   if (place === "Joins") return "Now";
   if (run?.explicitQueue === true && run.nukoWaitsFor === undefined) return "Own";
@@ -213,7 +216,9 @@ const isMine = (message: Message) =>
     ? nukoIsQuestionAnswerMessage(message.id)
       ? "Card"
       : "Owner"
-    : "Other";
+    : nukoIsChiefQuestionWake(message.id)
+      ? "Chief"
+      : "Other";
 
 export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMoment = {}) => {
   const { thread, runs, providerTurns } = rows;

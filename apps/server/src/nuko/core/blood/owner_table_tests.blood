@@ -9,6 +9,7 @@ fn m(id: u32) -> core.owner.Msg {
 }
 /// May share a turn with others of the same group next to it.
 fn shares(x: core.owner.Msg, group: u32) -> core.owner.Msg { core.owner.Msg { group, ..x } }
+fn chief(id: u32) -> core.owner.Msg { core.owner.Msg { from: .Chief, sender: 9, ..m(id) } }
 fn card(id: u32) -> core.owner.Msg { core.owner.Msg { from: .Card, ..m(id) } }
 fn agent(id: u32) -> core.owner.Msg { core.owner.Msg { from: .Other, sender: id, ..m(id) } }
 /// A turn of its own for the answer written at `seq`.
@@ -507,4 +508,20 @@ test "table: a message that always breaks the start is given up alone" {
 test "table: a shared turn that hit the limit is no failed try, so they start together again" {
     assert calls(s(.Opening, [opens(shares(agent(1), 4)), opens(shares(agent(2), 4))]), [ended(.Limit), ev(.Look)])
         == "Wait 1, Wait 2, LookLater / Start 1, Start 2 | Opening; 1 Opens; 2 Opens"
+}
+
+test "table: a card that the chief of staff sees first" {
+    assert wrong([
+        Row { what: "it waits after the owner's and before all others", s: s(.Closing, [m(1), stops(agent(2)), agent(3)]), e: arrives(chief(4)), did: "Wait 4 Turn", left: "Closing; 1 Waiting; 4 Waiting; 2 Waiting Stop; 3 Waiting" },
+        Row { what: "it joins a running turn", s: s(.Running, [own(agent(1))]), e: arrives(chief(2)), did: "Join 2", left: "Running; 2 Joins; 1 Waiting Own" },
+        Row { what: "it does not go before the owner's unread message", s: s(.Running, [unfit(m(1))]), e: arrives(chief(2)), did: "Wait 2 Owner", left: "Running; 1 Waiting; 2 Waiting" },
+        Row { what: "it joins before what the owner queued for later", s: s(.Running, [own(m(1))]), e: arrives(chief(2)), did: "Join 2", left: "Running; 2 Joins; 1 Waiting Own" },
+        Row { what: "with a queued and a normal one waiting it waits", s: s(.Running, [own(m(1)), unfit(m(2))]), e: arrives(chief(3)), did: "Wait 3 Owner", left: "Running; 1 Waiting Own; 2 Waiting; 3 Waiting" },
+        Row { what: "another Bot's message does not", s: s(.Running, [own(m(1))]), e: arrives(agent(2)), did: "Wait 2 Owner", left: "Running; 1 Waiting Own; 2 Waiting" },
+        Row { what: "the owner's queued one opens the next turn, not the card", s: s(.Closing, [own(m(1)), chief(2)]), e: ended(.Completed), did: "Start 1", left: "Opening; 1 Opens Own; 2 Waiting" },
+        Row { what: "the owner's Stop holds the rest and not the card", s: s(.Closing, [m(1), chief(2), agent(3)]), e: stop(.Owner), did: "Hold 1, Hold 3, StopTurn", left: "Stopping by Owner; 1 Waiting held Owner; 2 Waiting; 3 Waiting held Owner" },
+        Row { what: "it is the next turn after that Stop, alone", s: stopping(.Owner, [by_owner(m(1)), chief(2), by_owner(agent(3))]), e: ended(.Stopped), did: "Start 2", left: "Opening; 2 Opens; 1 Waiting held Owner; 3 Waiting held Owner" },
+        Row { what: "unread in the stopped turn, it is the next one too", s: stopping(.Owner, [joins(chief(1)), by_owner(agent(2))]), e: ended(.Stopped), did: "Wait 1, Start 1", left: "Opening; 1 Opens; 2 Waiting held Owner" },
+        Row { what: "an agent's Stop does not hold it either", s: s(.Closing, [chief(1), agent(2)]), e: stop(.Other), did: "Hold 2, StopTurn", left: "Stopping by Other; 1 Waiting; 2 Waiting held Other" },
+    ]) == 0
 }

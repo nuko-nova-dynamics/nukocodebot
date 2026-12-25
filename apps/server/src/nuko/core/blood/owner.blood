@@ -15,7 +15,8 @@ pub enum Takes { Freely, CutsTools, Nothing }
 pub enum Owed { No, Yes, Stopped }
 
 @derive(std.Json, Eq, Hash, Copy, Show)
-pub enum From { Owner, Card, Other }
+/// `Chief`: another Bot's card that the chief of staff sees first. Unread for too long, it goes to the owner.
+pub enum From { Owner, Card, Chief, Other }
 
 @derive(std.Json, Eq, Hash, Copy, Show)
 pub enum Want { Now, Own, Next, Stop }
@@ -120,7 +121,7 @@ pub struct Step { pub state: State, pub waits: bool, pub actions: Vec<Action> }
 pub const MAX_TRIES: u32 = 3
 
 /// The owner typed it or tapped it.
-pub fn owners(m: Msg) -> bool { m.from != From.Other }
+pub fn owners(m: Msg) -> bool { m.from == From.Owner || m.from == From.Card }
 
 /// New words of the owner. `Next` only gives an answer the Bot has read a turn of its own.
 fn word(m: Msg) -> bool { owners(m) && m.want != Want.Next }
@@ -140,7 +141,7 @@ pub fn waits(s: State) -> bool {
 
 /// The line: everything of the owner's, then an agent's stop and send, then the rest.
 pub fn rank(m: Msg) -> u32 {
-    if owners(m) { 0 } else if m.want == Want.Stop { 1 } else { 2 }
+    if owners(m) { 0 } else if m.from == From.Chief { 1 } else if m.want == Want.Stop { 2 } else { 3 }
 }
 
 /// Whether `w` belongs before `m` in the line.
@@ -204,16 +205,19 @@ fn owner_goes_on(mut s: State, mut out: Vec<Action>) {
 fn hold(mut s: State, mut out: Vec<Action>, all: bool, by_owner: bool) {
     for i in 0..s.msgs.len() {
         let m = s.msgs[i]
-        if m.place != Place.Waiting || m.held == Held.Owner || !all && owners(m) { continue }
+        if m.place != Place.Waiting || m.held == Held.Owner || !all && owners(m) || m.from == From.Chief { continue }
         if m.held == Held.No { say(mut out, .Hold, m.id, .Nothing) }
         s.msgs[i] = Msg { held: if by_owner || owners(m) { .Owner } else { .Other }, ..m }
     }
 }
 
+/// A Stop is about the work, so it never holds a card for the chief.
 /// How a message that comes back out of a turn is held: a Stop covers what was on its way too, and
 /// what failed to open three times would only fail again.
 fn hold_of(s: State, m: Msg) -> Held {
-    if m.tries >= MAX_TRIES || s.stop == Stop.Owner { return .Owner }
+    if m.tries >= MAX_TRIES { return .Owner }
+    if m.from == From.Chief { return .No }
+    if s.stop == Stop.Owner { return .Owner }
     if s.stop == Stop.Other && !owners(m) { .Other } else { .No }
 }
 
@@ -243,7 +247,8 @@ pub fn why_not(s: State, i: u64) -> Why {
     if !owners(m) {
         if s.takes != Takes.Freely { return .Turn }
         if s.asks { return .Owner }
-        for w in s.msgs { if ready(w) && owners(w) { return .Owner } }
+        // What the owner queued for later loses nothing when a card for the chief joins before it.
+        for w in s.msgs { if ready(w) && owners(w) && !(m.from == From.Chief && w.want == Want.Own) { return .Owner } }
         if m.clash == Clash.OwnersTurn { return .Owner }
         if m.clash == Clash.OtherWork { return .Other }
         return .Nothing

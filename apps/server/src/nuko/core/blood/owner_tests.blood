@@ -18,6 +18,7 @@ pub enum Bug {
     ChasesTwice, HoldsInSilence, StopForgetsJoins, AnyTurnFrees, LimitForAll, NeverResumes, NeverStops,
     KeepsThePlan, GivesUpInSilence, MoreIgnored, NextBlocks, NextIsForgotten, QueuedGoesBehind, ReadsOnlyTheFirst, NoticesKeptOut,
     LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn, CardFreesAll, FailedOnesShare,
+    ChiefWaits, ChiefHeld, ChiefWaitsForLater,
 }
 
 /// States that must be reachable, so that nothing is proved about an empty world.
@@ -118,6 +119,7 @@ pub struct M {
 
 /// What a message is. The first five are the owner's words, and 11 asks for a turn of its own for an
 /// answer the Bot has read. 1 names the other model. 12 is a notice of the server, which spoils no turn.
+/// 13 is a card that the chief of staff sees first, a notice too.
 fn kind(k: u8) -> core.owner.Msg {
     let m = core.owner.Msg { id: 0, seq: 0, sender: 0, from: .Owner, want: .Now, place: .Waiting, held: .No,
         fits: true, stuck: .No, clash: .No, tries: 0 }
@@ -134,6 +136,7 @@ fn kind(k: u8) -> core.owner.Msg {
         9 => core.owner.Msg { from: .Other, sender: 1, fits: false, ..m },
         10 => core.owner.Msg { from: .Other, sender: 3, clash: .OwnersTurn, ..m },
         11 => core.owner.Msg { from: .Card, want: .Next, ..m },
+        CHIEF => core.owner.Msg { from: .Chief, sender: 9, ..m },
         _ => core.owner.Msg { from: .Other, sender: 9, ..m },
     }
 }
@@ -147,8 +150,14 @@ fn apart(m: M, w: World, i: u64) -> bool {
     m.story[i] == NEXT || (m.story[i] == 2 || m.story[i] == 6) && w.jumped & bit(i) == 0
 }
 
+/// The owner put it in the queue for a later turn, and did not send it now since.
+fn for_later(m: M, w: World, i: u64) -> bool { m.story[i] == 2 && w.jumped & bit(i) == 0 }
+
 const NEXT: u8 = 11
 const NOTICE: u8 = 12
+const CHIEF: u8 = 13
+/// Notices of the server spoil no turn that is all the owner's.
+fn notice(k: u8) -> bool { k == NOTICE || k == CHIEF }
 const TWICE: u16 = 1
 const ORDER: u16 = 2
 const PUSHED: u16 = 4
@@ -161,6 +170,7 @@ const PLANNED: u16 = 256
 const DEAF: u16 = 512
 const HASTE: u16 = 1024
 const SHARES: u16 = 2048
+const CARD_LATE: u16 = 4096
 
 fn next_run(r: u32) -> u32 { 1 + r % 4 }
 fn last_run(r: u32) -> u32 { if r <= 1 { 4 } else { r - 1 } }
@@ -185,7 +195,8 @@ fn hand_over(m: M, mut w: World, line: core.owner.State, x: core.owner.Msg, join
         let k = (o.id - 1).to_u64()
         if o.id == x.id || o.place != core.owner.Place.Waiting || o.held != core.owner.Held.No || stuck(m, w, k) != core.owner.Stuck.No { continue }
         if w.jumped & bit(i) != 0 || joins && apart(m, w, k) && first(m, i) { continue }
-        if first(m, k) && !first(m, i) { w.bad |= PUSHED }
+        if first(m, k) && !first(m, i) && !(joins && m.story[i] == CHIEF && for_later(m, w, k)) { w.bad |= PUSHED }
+        if m.story[k] == CHIEF && !first(m, i) && (m.story[i] != CHIEF || o.seq < x.seq) { w.bad |= CARD_LATE }
         if first(m, k) && first(m, i) && o.seq < x.seq { w.bad |= ORDER }
         if m.story[k] == 5 && m.story[i] == 5 && o.seq < x.seq { w.bad |= ORDER }
     }
@@ -210,7 +221,7 @@ fn group(m: M, alone: u8, i: u64) -> u32 { if m.together && alone & bit(i) == 0 
 
 /// Whose turn message `i` would spoil. Anybody but the server would spoil one that holds a card answer.
 fn clash(m: M, w: World, i: u64) -> core.owner.Clash {
-    if w.s.approval && !first(m, i) && m.story[i] != NOTICE { .OwnersTurn } else { kind(m.story[i]).clash }
+    if w.s.approval && !first(m, i) && !notice(m.story[i]) { .OwnersTurn } else { kind(m.story[i]).clash }
 }
 
 /// The facts the server reads fresh before each call.
@@ -229,7 +240,8 @@ fn in_line(m: M, w: World, mine: bool, others: bool) -> u8 {
     let bits: u8 = 0
     for x in w.s.msgs {
         let i = (x.id - 1).to_u64()
-        if if first(m, i) { mine } else { others } { bits |= bit(i) }
+        // No Stop holds a card for the chief.
+        if if first(m, i) { mine } else { others && m.story[i] != CHIEF } { bits |= bit(i) }
     }
     bits
 }
@@ -307,7 +319,7 @@ fn feed(m: M, mut w: World, e: core.owner.Event) {
                 if !k.fits || was.takes == core.owner.Takes.Nothing || apart(m, w, i) || card && !m.confirms { w.bad |= CANNOT }
                 if other && (was.takes != core.owner.Takes.Freely || k.clash != core.owner.Clash.No) { w.bad |= CANNOT }
                 if other && w.s.asks { w.bad |= PUSHED }
-                if other && m.story[i] != NOTICE { w.s.mine = false }
+                if other && !notice(m.story[i]) { w.s.mine = false }
                 if card && w.s.mine { w.s.approval = true }
                 hand_over(m, mut w, r.state, x, true)
             },
@@ -640,6 +652,7 @@ impl verify.Model<World, Act> for M {
         if w.bad & HELD != 0 { fault(mut bad, "it was held and it ran") }
         if w.bad & PLANNED != 0 { fault(mut bad, "a turn started although another run continues the last one") }
         if w.bad & HASTE != 0 { fault(mut bad, "started again without a pause") }
+        if w.bad & CARD_LATE != 0 { fault(mut bad, "somebody went before a card for the chief") }
         if w.bad & SHARES != 0 { fault(mut bad, "a turn opened with the wrong messages") }
         if m.breaks != 0 && w.gave_up & ~bit((m.breaks - 1).to_u64()) != 0 { fault(mut bad, "given up for what another message breaks") }
         if w.bad & DEAF != 0 { fault(mut bad, "the owner's word did nothing") }
@@ -662,7 +675,13 @@ impl verify.Model<World, Act> for M {
         let ready = false
         let at_limit = false
         let owner_next = false
-        for x in w.s.msgs { if x.place == core.owner.Place.Waiting && x.held == core.owner.Held.No && first(m, (x.id - 1).to_u64()) && stuck(m, w, (x.id - 1).to_u64()) == core.owner.Stuck.No { owner_next = true } }
+        let owner_sent = false
+        for x in w.s.msgs {
+            let i = (x.id - 1).to_u64()
+            if x.place != core.owner.Place.Waiting || x.held != core.owner.Held.No || !first(m, i) || stuck(m, w, i) != core.owner.Stuck.No { continue }
+            owner_next = true
+            if !for_later(m, w, i) { owner_sent = true }
+        }
         let earlier = false
         for x in w.s.msgs {
             let i = (x.id - 1).to_u64()
@@ -679,7 +698,7 @@ impl verify.Model<World, Act> for M {
             let joins = owners(m, i) && !apart(m, w, i) && kind(m.story[i]).fits && (m.story[i] != 4 || m.confirms) && w.s.takes != core.owner.Takes.Nothing
             if joins && !earlier && w.s.turn == core.owner.Turn.Running { fault(mut bad, "it could have joined") }
             // Until its receipt is saved, a card answer on its way in keeps everybody else out.
-            let other_joins = !card_joins(w.s) && !first(m, i) && !apart(m, w, i) && kind(m.story[i]).fits && clash(m, w, i) == core.owner.Clash.No && w.s.takes == core.owner.Takes.Freely && !w.s.asks && !owner_next
+            let other_joins = !card_joins(w.s) && !first(m, i) && !apart(m, w, i) && kind(m.story[i]).fits && clash(m, w, i) == core.owner.Clash.No && w.s.takes == core.owner.Takes.Freely && !w.s.asks && !(if m.story[i] == CHIEF { owner_sent } else { owner_next })
             if other_joins && w.s.turn == core.owner.Turn.Running { fault(mut bad, "it could have joined") }
             if can != core.owner.Stuck.No { continue }
             ready = true
@@ -765,6 +784,22 @@ fn reached(m: M, w: World) -> bool {
 }
 
 /// The planted mistakes. Each changes what comes out of the shipped `step`, or what goes in.
+/// The same state in the eyes of a rule that knows no cards for the chief, and back.
+fn other(x: core.owner.Msg) -> core.owner.Msg { if x.from == core.owner.From.Chief { core.owner.Msg { from: .Other, ..x } } else { x } }
+fn as_other(was: core.owner.State) -> core.owner.State {
+    let s = was.clone()
+    for i in 0..s.msgs.len() { s.msgs[i] = other(s.msgs[i]) }
+    s
+}
+fn as_chief(m: M, r: core.owner.Step) -> core.owner.Step {
+    let s = r.clone()
+    for i in 0..s.state.msgs.len() {
+        let x = s.state.msgs[i]
+        if m.story[(x.id - 1).to_u64()] == CHIEF { s.state.msgs[i] = core.owner.Msg { from: .Chief, ..x } }
+    }
+    s
+}
+
 fn with_bug(m: M, was: core.owner.State, e: core.owner.Event, right: core.owner.Step) -> core.owner.Step {
     if m.bug == Bug.Clean { return right.clone() }
     let r = right.clone()
@@ -863,6 +898,14 @@ fn with_bug(m: M, was: core.owner.State, e: core.owner.Event, right: core.owner.
             let one = false
             for x in was.msgs { if x.place == core.owner.Place.Opens { if one { r.state.msgs.push(x) }; one = true } }
         },
+        .ChiefWaits => {
+            for a in right.actions { if a.kind == core.owner.Do.Hold { return right.clone() } }
+            return as_chief(m, core.owner.step(as_other(was), if e.msg is .Some(x) { core.owner.Event { msg: .Some(other(x)), ..e } } else { e }))
+        },
+        .ChiefWaitsForLater => if e.kind == core.owner.EventKind.Arrives && e.msg is .Some(x) && x.from == core.owner.From.Chief {
+            for o in was.msgs { if o.want == core.owner.Want.Own && core.owner.owners(o) { return core.owner.step(was, core.owner.Event { msg: .Some(core.owner.Msg { fits: false, ..x }), ..e }) } }
+        },
+        .ChiefHeld => if e.kind == core.owner.EventKind.StopPressed { return as_chief(m, core.owner.step(as_other(was), e)) },
         .NoticesKeptOut => if was.approval && e.msg is .Some(x) && !core.owner.owners(x) {
             return core.owner.step(was, core.owner.Event { msg: .Some(core.owner.Msg { clash: .OwnersTurn, ..x }), ..e })
         },
@@ -1217,6 +1260,9 @@ test "every planted mistake is caught" {
         plant("a join refused while the turn stops is not held", .StopForgetsJoins, story(0, 0, 0, 0, 2, 2), .Custom("held by the wrong rule")),
         plant("any completed turn frees what the owner stopped", .AnyTurnFrees, story(5, 6, 5, 0, 3, 1), .Custom("it was held and it ran")),
         plant("a card answer frees what the owner stopped", .CardFreesAll, story(5, 6, 4, 0, 3, 1), .Custom("held by the wrong rule")),
+        plant("a card for the chief waits behind other work", .ChiefWaits, story(5, 6, CHIEF, 0, 3, 1), .Custom("somebody went before a card for the chief")),
+        plant("a card for the chief waits for what the owner queued for later", .ChiefWaitsForLater, story(5, 2, CHIEF, 0, 3, 1), .Custom("it could have joined")),
+        plant("a Stop holds a card for the chief", .ChiefHeld, story(5, CHIEF, 0, 0, 2, 1), .Custom("held by the wrong rule")),
         plant("one model's limit holds a message for another", .LimitForAll, story(5, 1, 0, 0, 2, 1), .Custom("the line stands still")),
         plant("a cut turn is never continued", .NeverResumes, two, .Custom("the plan to continue and the state differ")),
         plant("nobody stops the turn", .NeverStops, two, .Custom("the turn is said to stop and nobody stops it")),
@@ -1322,6 +1368,27 @@ test "notices of the server, part 1" { assert notices(0, 4) }
 test "notices of the server, part 2" { assert notices(4, 8) }
 test "notices of the server, part 3" { assert notices(8, 11) }
 
+/// Another Bot's card for the chief of staff: right after the owner's words, before all others, and no Stop holds it.
+fn chief(m: M, from: u8, to: u8) -> bool {
+    let stories: Vec<[u8; 8]> = []
+    for a: u8 in from..to {
+        stories.push([CHIEF, a, CHIEF, 0, 0, 0, 0, 0])
+        stories.push([5, a, CHIEF, 0, 0, 0, 0, 0])
+        stories.push([5, CHIEF, a, 0, 0, 0, 0, 0])
+        stories.push([4, CHIEF, a, 0, 0, 0, 0, 0])
+    }
+    each_story("a card for the chief", m, stories) == 0
+}
+fn hushed() -> M { let m = quick(2); m.silent = true; m }
+test "a card for the chief, any two faults, part 1" { assert chief(quick(2), 0, 3) }
+test "a card for the chief, any two faults, part 2" { assert chief(quick(2), 3, 6) }
+test "a card for the chief, any two faults, part 3" { assert chief(quick(2), 6, 9) }
+test "a card for the chief, any two faults, part 4" { assert chief(quick(2), 9, 11) }
+test "a card for the chief, any two faults, part 5" { assert chief(quick(2), 12, 14) }
+test "a card for the chief, an owner who stops writing, part 1" { assert chief(hushed(), 0, 5) }
+test "a card for the chief, an owner who stops writing, part 2" { assert chief(hushed(), 5, 10) }
+test "a card for the chief, old news" { assert chief(clean(1), 0, 11) }
+
 fn reach(name: str, goal: Goal, m: M) -> verify.BreakVerdict {
     let one = m.clone()
     one.goal = goal
@@ -1369,7 +1436,7 @@ fn broken(m: M, w: World) -> bool {
 /// holds on the way, and at the end everything is read and the owner has an answer.
 fn long_life(mut t: std.Tape, bug: Bug) -> bool {
     let m = clean(0)
-    for i in 0..MAX { m.story[i] = t.pick(NOTICE.to_u64() + 1).to_u8() }
+    for i in 0..MAX { m.story[i] = t.pick(CHIEF.to_u64() + 1).to_u8() }
     m.n = 3 + t.pick(6).to_u8()
     m.bug = bug
     m.takes = match t.pick(5) { 0 => .CutsTools, 1 => .Nothing, _ => .Freely }
@@ -1434,7 +1501,7 @@ fn any_input(mut t: std.Tape) -> bool {
 }
 
 fn any_msg(mut t: std.Tape, id: u32) -> core.owner.Msg {
-    core.owner.Msg { id, seq: t.pick(9).to_u32(), sender: t.pick(3).to_u32(), from: [core.owner.From.Owner, .Card, .Other][t.pick(3)],
+    core.owner.Msg { id, seq: t.pick(9).to_u32(), sender: t.pick(3).to_u32(), from: [core.owner.From.Owner, .Card, .Chief, .Other][t.pick(4)],
         want: [core.owner.Want.Now, .Own, .Next, .Stop][t.pick(4)], place: [core.owner.Place.Waiting, .Opens, .Joins][t.pick(3)],
         held: [core.owner.Held.No, .Owner, .Other][t.pick(3)], fits: t.bool(), stuck: [core.owner.Stuck.No, .Limit, .Blocked][t.pick(3)],
         clash: [core.owner.Clash.No, .OwnersTurn, .OtherWork][t.pick(3)], group: t.pick(3).to_u32(), tries: if t.pick(9) == 0 { std.u32.MAX } else { t.pick(4).to_u32() } }

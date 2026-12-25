@@ -159,7 +159,7 @@ const lineRows = (
     ({ run }, index) => index === 0 || position(line[index - 1]!.run) < position(run),
   );
   return line.flatMap(({ msg, run }, index) => {
-    const wasHeld = heldBy(run, msg.from !== "Other");
+    const wasHeld = heldBy(run, msg.from === "Owner" || msg.from === "Card");
     let row = run;
     if (msg.held !== "No" && (wasHeld !== msg.held || run.nukoHeldSince === undefined)) {
       row = {

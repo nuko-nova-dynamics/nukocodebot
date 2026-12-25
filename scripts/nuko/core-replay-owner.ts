@@ -1004,7 +1004,7 @@ const JOINS_NOW = new Set([
   "news that an answer was not delivered",
 ]);
 const joinsLater = ({ verb, isIt }: Named) => verb === "join" && !isIt;
-const isOwners = ({ from }: Named) => from !== undefined && from !== "Other";
+const isOwners = ({ from }: Pick<Named, "from">) => from === "Owner" || from === "Card";
 
 const KNOWN: ReadonlyArray<{
   readonly judge: string;
@@ -1069,9 +1069,7 @@ const KNOWN: ReadonlyArray<{
       name === "Arrives Other" &&
       recorded === "join it" &&
       expected === "wait it" &&
-      state.msgs.some(
-        ({ from, place, held }) => from !== "Other" && place === "Waiting" && held === "No",
-      ),
+      state.msgs.some((msg) => isOwners(msg) && msg.place === "Waiting" && msg.held === "No"),
   },
   {
     judge: `${NEW_RULE} the owner's Stop keeps an unread message in line, today's server drops it`,
@@ -1112,6 +1110,13 @@ const KNOWN: ReadonlyArray<{
       onlyCore.length > 0 && onlyCore.every(joinsLater) && onlyServer.length === 0,
   },
   {
+    judge: `${NEW_RULE} a Stop does not hold a card for the chief of staff`,
+    fits: ({ onlyCore, onlyServer }) =>
+      onlyServer.length > 0 &&
+      onlyServer.every(({ verb, from }) => verb === "hold" && from === "Chief") &&
+      onlyCore.every(({ from }) => from === "Chief"),
+  },
+  {
     judge: `${NEW_RULE} at a known usage limit an automatic message waits for the reset too`,
     fits: ({ onlyCore, onlyServer }) =>
       onlyCore.every(({ verb, stuck }) => verb === "wait" && stuck === "Limit") &&
@@ -1148,7 +1153,7 @@ const ENUMS: Partial<Record<keyof OwnerState, ReadonlyArray<string>>> = {
   takes: ["Freely", "CutsTools", "Nothing"],
 };
 const MSG_ENUMS: Record<string, ReadonlyArray<Fact>> = {
-  from: ["Owner", "Card", "Other"],
+  from: ["Owner", "Card", "Chief", "Other"],
   want: ["Now", "Own", "Next", "Stop"],
   held: ["No", "Owner", "Other"],
   stuck: ["No", "Limit", "Blocked"],
@@ -1235,12 +1240,8 @@ const decidingFacts = (core: OwnerCore, decision: Decision): Record<string, Fact
         facts[`it.${name}`] = value;
     }
   const waiting = state.msgs.filter(({ place }) => place === "Waiting");
-  facts["owner waits in line"] = waiting.some(
-    ({ from, held }) => from !== "Other" && held === "No",
-  );
-  facts["others wait in line"] = waiting.some(
-    ({ from, held }) => from === "Other" && held === "No",
-  );
+  facts["owner waits in line"] = waiting.some((msg) => isOwners(msg) && msg.held === "No");
+  facts["others wait in line"] = waiting.some((msg) => !isOwners(msg) && msg.held === "No");
   return facts;
 };
 

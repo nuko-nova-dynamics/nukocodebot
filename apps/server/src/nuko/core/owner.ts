@@ -8,7 +8,7 @@ const OwnerMsg = Schema.Struct({
   id: Count,
   seq: Count,
   sender: Count,
-  from: Schema.Literals(["Owner", "Card", "Other"]),
+  from: Schema.Literals(["Owner", "Card", "Chief", "Other"]),
   want: Schema.Literals(["Now", "Own", "Next", "Stop"]),
   place: Schema.Literals(["Waiting", "Opens", "Joins"]),
   held: Schema.Literals(["No", "Owner", "Other"]),
