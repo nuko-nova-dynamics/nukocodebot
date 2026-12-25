@@ -41,7 +41,7 @@ interface LinkedThread {
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 /** One look runs the follow loops once each: working workers every 5 s, ended ones every minute. */
-export const LOOK_MS = 65_000;
+const LOOK_MS = 65_000;
 
 /** A machine at the other end of a link, with workers of this server's Bots on it. */
 export const makeLinkedMachine = (onAnswer: (worker: string) => void) => {
@@ -230,5 +230,3 @@ export const makeLinkedMachine = (onAnswer: (worker: string) => void) => {
     ),
   };
 };
-
-export type LinkedMachine = ReturnType<typeof makeLinkedMachine>;
