@@ -106,7 +106,7 @@ A host with `NUKO_BUILD_HOSTS` never runs the heavy checks itself. When neither 
 - **Passed** counts only for the same commit and tree, from that workflow, with a result from every job. The acceptance record then says `"tested":{"on":"GitHub","run":"<link>"}`; it names the Mac or the boxes the same way.
 - **Failed** goes to the agent. `prepare` shows it the failed tests as `failedOnGitHub`, because no log of them is on this host.
 - **Undecided** is everything else: a job that was cut off, cancelled or gave no result, a check that was killed or a step of `check:changed` that ran out of time, a failed test when the upstream baseline is missing, or no result after 3 hours. It is never a pass and never a failure of the merge; a test that really failed stays a failure, even when another job was lost. The timer run that reads it starts over with the Mac, and after two undecided runs GitHub isn't asked again that night.
-- **The timer hands nothing over after 5:00 AM,** and a run without a result at 7:00 AM ends the night. When no place could decide, the night fails with a notice that gives the reason for each place.
+- **The timer hands nothing over after 5:00 AM,** and a run whose result the 7:00 AM run finds unfinished or can't read ends the night. When no place could decide, the night fails with a notice that gives the reason for each place.
 - The host needs the `gh` CLI signed in with the scopes `repo` and `workflow`.
 
 ## Checks on a Mac

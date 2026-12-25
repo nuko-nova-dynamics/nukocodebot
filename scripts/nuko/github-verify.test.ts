@@ -86,6 +86,9 @@ describe("a catch-up's verdict from GitHub", () => {
     expect(wasCutOff(1, `${summary}  FAIL  knip  2s\n`)).toBe(false);
     expect(wasCutOff(1, "  pass  format  1s\n")).toBe(false);
     expect(wasCutOff(137, "")).toBe(true);
+    expect(wasCutOff(1, "Killed\n  CUTOFF  check:changed\n")).toBe(true);
+    expect(wasCutOff(1, "  CUTOFF  check:changed\n  FAIL  i18n:check\n")).toBe(false);
+    expect(wasCutOff(1, "Vitest did not produce a baseline comparison report.")).toBe(true);
     expect(wasCutOff(1, "Error: vp failed (SIGKILL).")).toBe(true);
     expect(wasCutOff(1, "Error: vp failed (1): the old build could not open it")).toBe(false);
   });

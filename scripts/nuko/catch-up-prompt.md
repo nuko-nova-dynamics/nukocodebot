@@ -2,7 +2,7 @@ Run `~/.nuko/maintenance/catch-up.ts prepare` with the Node version pinned in `p
 
 `prepare` also continues a merge an earlier agent left tonight. When its JSON says `"verified":true`, that merge already passed `verify` as it stands: go on with `review`. When its JSON has `failedOnGitHub`, GitHub tested that merge and it failed: the text names the failed tests with their errors, at most 20 files for each job. Fix that first; no log of it is on this host.
 
-Run every command in the foreground and wait for it to finish before you reply. Your reply ends this run, and a run that ends before `publish` finishes is recorded as failed.
+Run every command in the foreground and wait for it to finish before you reply. Your reply ends this run, and a run that ends before `publish` finishes is recorded as failed, except after a hand-over to GitHub (below).
 
 Resolve any paths using `docs/nuko/CATCHING-UP.md` in that worktree. Keep Nuko-owned Bot files, both sides' shared behavior, and every migration ID and name. Never edit a translation catalog (`apps/*/src/i18n/translations/*.json`) by hand: `prepare` merges catalogs by key and `verify` regenerates them. If a catalog is still unresolved, take upstream main's version with `git checkout --theirs -- <file>`. Stage resolutions and run `verify`. If `publish` says Nuko main moved and left unresolved paths, resolve them the same way, then run `verify` and `publish` again.
 

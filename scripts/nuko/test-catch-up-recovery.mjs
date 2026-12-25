@@ -216,8 +216,8 @@ registerHooks({
     const logPath = stdout.split("\n").findLast((line) => line.endsWith(".log"));
     return { status, stdout, stderr, log: logPath ? NodeFS.readFileSync(logPath, "utf8") : "" };
   };
-  const timer = () =>
-    start("bash", [NodePath.join(import.meta.dirname, "nightly.sh"), "--scheduled"]);
+  const timer = (extraEnv) =>
+    start("bash", [NodePath.join(import.meta.dirname, "nightly.sh"), "--scheduled"], extraEnv);
   const byHand = () => start("bash", [NodePath.join(import.meta.dirname, "nightly.sh")]);
   const agent = (thread, phase, ...args) =>
     start(process.execPath, [NodePath.join(import.meta.dirname, "catch-up.ts"), phase, ...args], {
@@ -687,6 +687,28 @@ NodeTest.test(
     const refused = await box.timer();
     NodeAssert.match(refused.log, /GitHub: after 5:00 AM a run would end too late/);
     NodeAssert.deepEqual(box.githubCalls(), []);
+  },
+);
+
+NodeTest.test(
+  "a GitHub result that the 7:00 AM run cannot reach behind the lock ends the night with a notice",
+  posix,
+  async (t) => {
+    const box = await nightForGitHub(t, "waiting", 4);
+    await box.timer();
+    box.onlyGitHub("passed");
+    box.moveClockTo(7);
+    const updater = new NodeSqlite.DatabaseSync(box.at("maintenance.sqlite"));
+    updater.exec("BEGIN EXCLUSIVE");
+    await box.timer({ NUKO_CATCH_UP_LOCK_WAIT_MS: "300" });
+    updater.close();
+    const { status, gaveUp, reason } = box.last();
+    NodeAssert.deepEqual({ status, gaveUp }, { status: "failed", gaveUp: true });
+    NodeAssert.match(reason, /GitHub: the last run could not read .*Another maintenance job/);
+    NodeAssert.equal(NodeFS.readdirSync(box.at("maintenance-failures")).length, 1);
+
+    await box.byHand();
+    NodeAssert.equal(json(NodePath.join(box.folder, "prepared.json")).verdict.passed, true);
   },
 );
 

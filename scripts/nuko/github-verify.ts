@@ -440,19 +440,32 @@ exec "$(dirname "$0")/vp.nuko-real" "$@"
 SHIM
 chmod +x $bin/vp
 status=0
+ended() {
+  [ "$2" = 0 ] && return
+  status=1
+  if [ "$2" -ge 128 ]; then echo "  CUTOFF  $1"; elif [ "$1" != check:changed ]; then echo "  FAIL  $1"; fi
+}
 echo "== check:changed"
-CHECK_CHANGED_TIMEOUT=3600 CI=nuko-nightly-${asked.upstreamMain} vp run check:changed ${asked.base} || status=1
+CHECK_CHANGED_TIMEOUT=3600 CI=nuko-nightly-${asked.upstreamMain} vp run check:changed ${asked.base}
+ended check:changed $?
 echo "== i18n:check"
-vp run i18n:check || { status=1; echo "  FAIL  i18n:check"; }
+vp run i18n:check
+ended i18n:check $?
 echo "== rebrand test"
-vp test run scripts/lib/nuko/rebrand.test.ts || { status=1; echo "  FAIL  rebrand test"; }
+vp test run scripts/lib/nuko/rebrand.test.ts
+ended "rebrand test" $?
 exit $status
 `;
 
 export const wasCutOff = (code: number, log: string) => {
   const plain = log.replace(/\u001b\[[0-9;]*m/g, "");
-  const ranOutOfTime = /^\s+TIMEOUT\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
-  return code >= 128 || /failed \((?:SIGKILL|SIGTERM|137|143)\)/.test(plain) || ranOutOfTime;
+  const isUnfinished = /^\s+(?:TIMEOUT|CUTOFF)\s{2}/m.test(plain) && !/^\s+FAIL\s{2}/m.test(plain);
+  return (
+    code >= 128 ||
+    isUnfinished ||
+    /failed \((?:SIGKILL|SIGTERM|137|143)\)/.test(plain) ||
+    plain.includes("did not produce a baseline comparison report")
+  );
 };
 
 const lastLines = (file: string, lines: number) =>

@@ -220,6 +220,27 @@ const causeOf = (step: string | null, reason: string | null) =>
 class TestedOnGitHub extends Skip {}
 class NobodyCould extends Skip {}
 
+function reportUnreadGitHubRun(skipped: Result) {
+  const prepared = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
+  const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
+  const isReported = last?.cycle === skipped.cycle && last?.gaveUp === true;
+  if (!prepared?.github || prepared.cycle !== skipped.cycle || isReported) return;
+  const { refused, url } = prepared.github;
+  const { tries } = json<{ tries: number }>(triesFile);
+  const failure: Result = {
+    ...skipped,
+    status: "failed",
+    step: "Read GitHub's result",
+    reason: stoppedReason(
+      tries,
+      nobodyCould(refused, `the last run could not read ${url}: ${skipped.reason}`),
+    ),
+    gaveUp: true,
+  };
+  atomicJson(lastFile, failure);
+  recordFailure(root, "catch-up", failure);
+}
+
 let terminal = false;
 let handoff = false;
 let clearLease = false;
@@ -1270,8 +1291,10 @@ await job(
       // A run refused the maintenance lock ends before its task sets these.
       if (action !== "fallback") result.threadId ??= threadId;
       result.cycle ??= catchUpCycle(new Date(result.at));
-      if (action === "fallback" && !dryRun && result.status === "skipped")
+      if (action === "fallback" && !dryRun && result.status === "skipped") {
         atomicJson(lastSkipFile, result);
+        if (values.scheduled && afterLastTimerStart()) reportUnreadGitHubRun(result);
+      }
       if (
         !dryRun &&
         result.threadId &&
