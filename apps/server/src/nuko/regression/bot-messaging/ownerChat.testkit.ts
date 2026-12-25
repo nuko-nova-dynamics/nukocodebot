@@ -566,7 +566,7 @@ export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
       SqlClient.SqlClient,
       (sql) => sql`
         UPDATE orchestration_v2_projection_runs
-        SET payload_json = json_remove(payload_json, '$.nukoVisibility')
+        SET payload_json = json_remove(payload_json, '$.nukoVisibility', '$.nukoOwnerJoinedItemId')
         WHERE thread_id = ${bot}
       `,
     ),

@@ -66,9 +66,12 @@ export function nukoOpeningOf(
   if (run?.nukoOwnerJoinedItemId !== undefined)
     return { kind: "item", itemId: run.nukoOwnerJoinedItemId };
   if (run?.nukoVisibility === "owner") return { kind: "start" };
-  if (run?.nukoVisibility === undefined && (showedBefore || items.some(nukoIsOwnersInput)))
+  const ordered = nukoByOrdinal(items);
+  const joins = ordered.find(nukoIsOwnersInput);
+  if (joins !== undefined) return { kind: "item", itemId: joins.id };
+  if (run?.nukoVisibility === undefined && showedBefore)
     return { kind: run?.nukoMixedOriginWake === true ? "final answer" : "start" };
-  const first = nukoByOrdinal(items).find((item) => item.type === "user_message");
+  const first = ordered.find((item) => item.type === "user_message");
   return { kind: isSetup(run, first) ? "setup" : "private" };
 }
 

@@ -23,6 +23,7 @@ import {
   ownerJoins,
   ownerStarts,
   routineStarts,
+  savedBeforeTheUpdate,
   savesMemoryOf,
 } from "./ownerChat.testkit.ts";
 
@@ -136,6 +137,21 @@ const listsFinding = (text: string) =>
   );
 const ends = Story.emit(Provider.turnCompleted(guide));
 const later = Story.advance("1 second");
+
+// Regression for #483
+it.effect("#483 keeps a note from before the owner wrote private without the opening too", () =>
+  story(
+    "note-without-opening",
+    createsBots(guide),
+    routineStarts(guide, "Check the prices"),
+    writes("final_answer", "note", "The supplier wants more, not telling the owner yet."),
+    ownerJoins(guide, "Any news?"),
+    savedBeforeTheUpdate(guide),
+    writes("final_answer", "answer", "Friday at 6 PM."),
+    ends,
+    assertPhoneAlerts(guide, ["Friday at 6 PM."]),
+  ),
+);
 
 // Regression for #496
 it.effect.each([

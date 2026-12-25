@@ -18,6 +18,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -27,6 +28,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { nukoAlertTextOf, nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
+import { makeNukoRunVisibility } from "../../runVisibility.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -493,6 +495,72 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
         "It would co": "also",
       });
     }),
+  );
+
+  const startsWhileReadsFail = Effect.fnUntraced(function* (
+    bot: ThreadId,
+    runId: RunId,
+    reports: RunId | undefined,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const { runs } = yield* store.getThreadRecords(bot, ["runs"], { runIds: [runId] });
+    const { nukoVisibility: _opening, ...run } = runs[0]!;
+    if (reports !== undefined) {
+      const completion = JSON.stringify({ parentRunId: reports, taskIds: [], generation: 1 });
+      yield* sql`
+        UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_remove(
+          json_set(payload_json, '$.delegatedCompletion', json(${completion})), '$.scheduledTaskId')
+        WHERE message_id = ${run.userMessageId}
+      `;
+    }
+    const decides = makeNukoRunVisibility(sql, {
+      findThread: store.findThread,
+      getThreadRecords: () => Effect.die("The database did not answer."),
+    } as never);
+    const event = { type: "run.created", threadId: bot, runId, payload: run };
+    const [written] = yield* decides([event as never]);
+    assert.deepStrictEqual(written, event as never);
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET payload_json = json_remove(payload_json, '$.nukoVisibility')
+      WHERE run_id = ${runId}
+    `;
+  });
+
+  // Regression for #483
+  it.effect.each([
+    { turn: "a result of Alex's work", shows: "answer", opening: "owner" },
+    { turn: "a routine", shows: null, opening: "private" },
+  ] as const)(
+    "#483 decides the opening of $turn at its end when the first decision failed",
+    ({ turn, shows, opening }) =>
+      Effect.gen(function* () {
+        const bot = yield* newBot(`failed ${turn}`);
+        const owners = yield* startRun(bot, "owner");
+        yield* play(bot, owners, [{ text: "On it." }, { end: "completed" }]);
+        const runId = yield* startRun(bot, "routine");
+        yield* startsWhileReadsFail(bot, runId, opening === "owner" ? owners : undefined);
+        yield* play(bot, runId, [
+          { text: "Checking the count.", phase: "commentary" },
+          { tool: "count" },
+          { text: "The list is printed." },
+          { end: "completed" },
+        ]);
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { runs } = yield* store.getThreadRecords(bot, ["runs"], { runIds: [runId] });
+        assert.strictEqual(runs[0]?.nukoVisibility, opening);
+        const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+        assert.deepStrictEqual(
+          replies.map(nukoAlertTextOf),
+          shows === null ? [] : ["The list is printed."],
+        );
+        assert.deepStrictEqual(yield* values(bot, runId), {
+          "Checking the count.": null,
+          "The list is printed.": shows,
+        });
+      }),
   );
 
   // Regression for #429

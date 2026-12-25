@@ -77,13 +77,15 @@ const nukoUniqueAskingRuns = (
 const isRunEvent = (event: OrchestrationV2DomainEvent): event is RunEvent =>
   event.type === "run.created" || event.type === "run.updated";
 
+const isInput = (item: OrchestrationV2TurnItem) =>
+  item.runId !== null &&
+  (item.type === "user_input_request"
+    ? item.questionAnswer !== undefined && item.responseMode !== "message"
+    : (item.type === "user_message" || item.type === "notification") &&
+      item.status === "completed");
+
 const isInputEvent = (event: OrchestrationV2DomainEvent): event is ItemEvent =>
-  event.type === "turn-item.updated" &&
-  event.payload.runId !== null &&
-  (event.payload.type === "user_input_request"
-    ? event.payload.questionAnswer !== undefined && event.payload.responseMode !== "message"
-    : (event.payload.type === "user_message" || event.payload.type === "notification") &&
-      event.payload.status === "completed");
+  event.type === "turn-item.updated" && isInput(event.payload);
 
 const withVisibility = (
   run: OrchestrationV2Run,
@@ -327,7 +329,12 @@ export const makeNukoRunVisibility = (
       }
       const starts =
         stored.status === "queued" && run.status !== "queued" && !ENDED.has(run.status);
-      const now = starts ? [yield* decide(run)] : [];
+      const missed =
+        stored.nukoVisibility === undefined &&
+        run.nukoVisibility === undefined &&
+        !ENDED.has(stored.status) &&
+        ENDED.has(run.status);
+      const now = starts || missed ? [yield* decide(run)] : [];
       const known = [stored.nukoVisibility, run.nukoVisibility].filter(
         (visibility) => visibility !== undefined,
       );
@@ -457,10 +464,38 @@ export const makeNukoRunVisibility = (
       };
     });
 
+    const withMissedJoin = Effect.fnUntraced(
+      function* (run: OrchestrationV2Run) {
+        const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
+          turnItemRunId: run.id,
+          turnItemTypes: ["user_message", "notification", "user_input_request"],
+        });
+        for (const item of turnItems
+          .filter(isInput)
+          .toSorted((left, right) => left.ordinal - right.ordinal)) {
+          const joined = yield* joinedBy(run.threadId, item);
+          if (joined?.nukoOwnerJoinedItemId !== undefined) return joined;
+        }
+        return run;
+      },
+      (effect, run) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Could not look again for who joined a Bot's turn.", { cause }).pipe(
+              Effect.as(run),
+            ),
+          ),
+        ),
+    );
+
     const out: Array<OrchestrationV2DomainEvent> = [];
     for (const event of events) {
       if (isRunEvent(event) && (yield* isBot(event.threadId))) {
-        const payload = yield* stamped(event);
+        const before = yield* readRun(event.threadId, event.payload.id);
+        let payload = yield* stamped(event);
+        runs.set(payload.id, payload);
+        const ends = before !== undefined && !ENDED.has(before.status) && ENDED.has(payload.status);
+        if (ends && payload.nukoVisibility !== "owner") payload = yield* withMissedJoin(payload);
         runs.set(payload.id, payload);
         out.push({ ...event, payload });
         continue;
