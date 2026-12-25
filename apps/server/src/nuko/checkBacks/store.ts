@@ -110,6 +110,14 @@ export const ensureCheckBacksTable = Effect.fn("CheckBackStore.ensureTable")(fun
     // Rows from before the owner setting name the owner after the first owner.
     yield* sql`UPDATE ${sql.literal(table)} SET set_by = 'owner' WHERE set_by = 'julio'`;
   }
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_check_backs_state_run_at
+    ON nuko_check_backs (state, run_at)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_thread_reminders_state_run_at
+    ON nuko_thread_reminders (state, run_at)
+  `;
 });
 
 const decodeUntil = Schema.decodeUnknownOption(Schema.fromJsonString(CheckBackUntil));

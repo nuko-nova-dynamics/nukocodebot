@@ -160,6 +160,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
     const turn = ledger.starts(runId, threadId, text);
     received += 1;
     turn.kind = yield* kindOf(turn, call);
+    turn.askedToDealWithIt = /in one sentence with send_to_user what stopped/.test(text);
     working.set(threadId, turn);
     note(
       `    ${threadId} starts a turn (${turn.kind}) with ${turn.startedWith.join(" ") || `"${text.slice(0, 160)}"`}`,

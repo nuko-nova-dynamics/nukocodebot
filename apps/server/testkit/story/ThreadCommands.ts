@@ -180,6 +180,7 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      readonly nukoSetup?: string;
       readonly bot?: true | "chief"; // nuko:
     } = {},
   ): CommandBuilder => ({
@@ -207,8 +208,17 @@ export const Thread = {
                 ...(options.bot === "chief" ? { chief: true } : {}),
               },
             }), // nuko:
+        ...(options.nukoSetup === undefined
+          ? {}
+          : {
+              initialMessage: {
+                messageId: ctx.nextMessageId("setup"),
+                text: options.nukoSetup,
+                attachments: [],
+              },
+            }), // nuko:
         createdBy: "user",
-        creationSource: "web",
+        creationSource: options.nukoSetup === undefined ? "web" : "server", // nuko:
       }),
   }),
 

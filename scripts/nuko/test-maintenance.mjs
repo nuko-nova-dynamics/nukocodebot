@@ -918,6 +918,7 @@ NodeTest.test(
       "utf8",
     );
     NodeAssert.match(repoUnit, /^ManagedOOMPreference=avoid$/m);
+    NodeAssert.match(repoUnit, /^MemorySwapMax=0$/m);
     withTempDir("nuko-unit-", (root) => {
       const folder = NodePath.join(root, "systemd-user");
       const build = NodePath.join(root, "build");

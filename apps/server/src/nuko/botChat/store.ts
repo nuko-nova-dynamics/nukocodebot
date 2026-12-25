@@ -120,6 +120,37 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
   // Cards from before the owner setting name the owner after the first owner.
   yield* sql`UPDATE nuko_bot_questions SET closed_by = 'owner' WHERE closed_by = 'julio'`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_open ON nuko_bot_questions (created_at) WHERE status = 'open'`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_open_waiting ON nuko_bot_questions (bot_thread_id, created_at) WHERE status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL`;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_waiting
+    ON nuko_bot_questions (bot_thread_id, created_at)
+    WHERE (status = 'open' AND announce_pending = 0 AND chief_review_bot_id IS NULL)
+       OR (status IN ('answered', 'shared') AND delivery = 'failed')
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_subject
+    ON nuko_bot_questions (status, answered_at)
+    WHERE source_key LIKE 'subject:%'
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_shared ON nuko_bot_questions (created_at, bot_thread_id) WHERE status = 'shared' AND source_state = 'open'`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_remote ON nuko_bot_questions (answered_at) WHERE status = 'remote'`;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_undelivered
+    ON nuko_bot_questions (delivery, answered_at)
+    WHERE delivery IN ('pending', 'sent', 'failed')
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_failed
+    ON nuko_bot_questions (answered_at)
+    WHERE delivery = 'failed'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_questions_unanchored
+    ON nuko_bot_questions (created_at)
+    WHERE status NOT IN ('shared', 'remote')
+      AND (anchor IS NULL OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))))
+  `;
   yield* ensureMessageSeenTable(sql);
 });
 
@@ -619,7 +650,7 @@ export const listWaitingSharedRows = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE status = 'shared' AND source_state = 'open'
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, bot_thread_id ASC
   `;
 
 /**
@@ -784,9 +815,14 @@ export const repointSharedRows = (
 export const listOfferedSubjectRows = (sql: SqlClient.SqlClient, since: string) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE source_key LIKE 'subject:%'
-      AND (status = 'open' OR (status IN ('answered', 'closed') AND answered_at >= ${since}))
-    ORDER BY created_at ASC
+    WHERE rowid IN (
+      SELECT rowid FROM nuko_bot_questions
+      WHERE source_key LIKE 'subject:%' AND status = 'open'
+      UNION ALL
+      SELECT rowid FROM nuko_bot_questions
+      WHERE source_key LIKE 'subject:%' AND status IN ('answered', 'closed') AND answered_at >= ${since}
+    )
+    ORDER BY created_at ASC, rowid ASC
   `;
 
 /** A linked machine's card about a subject, as it last offered it; `offered_at` is now. */

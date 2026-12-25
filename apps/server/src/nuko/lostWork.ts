@@ -26,6 +26,7 @@ import type { EventSinkV2Shape } from "../orchestration-v2/EventSink.ts";
 import { delegatedTaskRuns, lostWorkList } from "../orchestration-v2/RestartBackgroundNote.ts";
 import type { ThreadManagementServiceShape } from "../orchestration-v2/ThreadManagementService.ts";
 import { ownerGone } from "./autoSettle/launchClaims.ts";
+import { ownerWords } from "./owner.ts";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 
@@ -84,8 +85,35 @@ const parentOf = (thread: OrchestrationV2AppThread) =>
 const COMMANDS_NAMED = 10;
 const COMMAND_CHARS = 1_500;
 
+type Shown = Pick<OrchestrationV2Run, "nukoOwnerWaits" | "nukoVisibility">;
+const ownerSees = ({ nukoVisibility }: Shown) =>
+  nukoVisibility !== undefined && nukoVisibility !== "private";
+const ownerWaitsFor = (run: Shown) => ownerSees(run) || run.nukoOwnerWaits === true;
+
+const startedIn = (work: ReadonlyArray<Work>) => [
+  ...new Set(
+    work.flatMap(({ id, runId }) => (id?.startsWith(NUKO_LEFTOVER) ? [] : [runId ?? null])),
+  ),
+];
+
+export const nukoStoppedWorkOf = (work: ReadonlyArray<Work>) =>
+  startedIn(work).length === 0 ? {} : { nukoStoppedWorkOf: startedIn(work) };
+
+export const nukoOwnerMayWait = (
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  work: ReadonlyArray<Work>,
+  goesOn?: OrchestrationV2Run,
+) => {
+  if (goesOn !== undefined && ownerSees(goesOn)) return "";
+  if (!runs.some((run) => ownerWaitsFor(run) && work.some(({ runId }) => runId === run.id)))
+    return "";
+  const { Name } = ownerWords();
+  return `\n\n${Name} sees a turn that started some of this. If ${Name} may still be waiting for it, start it again or tell ${Name} in one sentence with send_to_user what stopped and what happens now. If it is no longer needed, say so in this turn.`;
+};
+
 export const nukoCommandsToStartAgain = (
   projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
     readonly thread: OrchestrationV2AppThread;
     readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
     readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
@@ -113,7 +141,7 @@ export const nukoCommandsToStartAgain = (
         ...(commands.length > COMMANDS_NAMED
           ? [`- and ${commands.length - COMMANDS_NAMED} more`]
           : []),
-      ].join("\n");
+      ].join("\n") + nukoOwnerMayWait(projection.runs, work);
 };
 
 export const nukoLostWorkNotice = (input: {
@@ -164,6 +192,7 @@ export const nukoLostWorkNotice = (input: {
               message: wakesThread,
               continues,
               tellsThread: true,
+              stoppedWorkOf: startedIn(input.work),
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
@@ -193,6 +222,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
     readonly message: string;
     readonly continues: boolean;
     readonly tellsThread?: true | undefined;
+    readonly stoppedWorkOf?: ReadonlyArray<RunId | null> | undefined;
   },
 ) {
   if (request.tellsThread === true) {
@@ -220,6 +250,7 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
         detail: request.message,
       },
       dispatchMode: { type: "queue_after_active" },
+      ...(request.stoppedWorkOf === undefined ? {} : { nukoStoppedWorkOf: request.stoppedWorkOf }),
     });
     return;
   }

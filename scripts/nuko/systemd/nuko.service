@@ -12,6 +12,9 @@ UMask=0077
 # candidate too, until a kill returns cleanly (systemd commit 8783355fd984). The server was killed
 # that way while an update build or an agent caused the pressure. Avoid puts it last.
 ManagedOOMPreference=avoid
+# One thread answers every message. With its memory in swap and the disk busy, it froze for up to
+# 6 seconds to read 34 pages back.
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

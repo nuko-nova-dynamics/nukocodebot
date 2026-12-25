@@ -51,21 +51,15 @@ export const judge = Effect.fnUntraced(function* (
   const notes: Array<Note> = [];
   const { order } = ledger;
 
-  const chatSays = Effect.fnUntraced(function* (bot: string, title: string, mark: string) {
+  const saysNotAnsweredYet = Effect.fnUntraced(function* (bot: string, mark: string) {
     const { turnItems } = yield* story.projection(bot as ThreadId);
     return turnItems.some(
       (item) =>
         item.type === "system_notice" &&
         item.nukoBotTool === true &&
-        item.title === title &&
+        item.title === "Not answered yet" &&
         item.message.includes(`${mark}X`),
     );
-  });
-  const saysWorkStopped = Effect.fnUntraced(function* ({ kind, startedWith, thread }: Turn) {
-    if (kind !== "restart + stopped work") return false;
-    for (const mark of startedWith.filter((news) => news.startsWith("BG")))
-      if (yield* chatSays(thread, "Background work stopped before it finished", mark)) return true;
-    return false;
   });
 
   for (const turn of order) {
@@ -101,8 +95,17 @@ export const judge = Effect.fnUntraced(function* (
       shown === "yes" ? CHAT : CHAT.filter((place) => shown.split(" ").includes(place));
     const owed = ledger.isOwed(turn.id);
     const detail = `${bot} RE${turn.reply}, turn with ${marksOf(turn).join(" ") || "no news"}, shown: ${shown}`;
-    if (owed && seenIn.length === 0 && (yield* saysWorkStopped(turn)))
-      notes.push({ about: "TOLD", way: "the chat says that the work was stopped", detail });
+    if (
+      owed &&
+      seenIn.length === 0 &&
+      turn.askedToDealWithIt === true &&
+      !ledger.isOwedForMore(turn)
+    )
+      notes.push({
+        about: "TOLD",
+        way: "the Bot was asked to start the stopped work again or tell him",
+        detail,
+      });
     else if (owed && seenIn.length < CHAT.length) found.push({ check: "HIDDEN", way, detail });
     else if (owed && shown !== "yes")
       notes.push({ about: "PARTLY SHOWN", way: `${way} | ${shown}`, detail });
@@ -170,10 +173,7 @@ export const judge = Effect.fnUntraced(function* (
     if (reached.some(({ reply }) => reply !== undefined)) continue;
     const stoppedBy = reached.map((turn) => turn.stoppedBy).filter((by) => by !== undefined);
     if (stoppedBy.includes("owner")) continue;
-    if (
-      toSendAgain.has(mark) ||
-      (yield* chatSays(thread, "Not answered yet", mark.replace("CA", "CQ")))
-    ) {
+    if (toSendAgain.has(mark) || (yield* saysNotAnsweredYet(thread, mark.replace("CA", "CQ")))) {
       const way = toSendAgain.has(mark) ? "the card says Send again" : "the chat says so";
       notes.push({ about: "TOLD", way, detail });
       continue;

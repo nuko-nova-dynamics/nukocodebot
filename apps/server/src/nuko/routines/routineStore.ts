@@ -148,7 +148,28 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task_started_desc ON nuko_routine_runs (task_id, started_at DESC)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_routine_runs_unfinished
+    ON nuko_routine_runs (started_at ASC)
+    WHERE state IN ('launching', 'running') OR wake_state = 'pending'
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_routine_runs_unhandled_wakes
+    ON nuko_routine_runs (task_id, occurrence_id, wake_id)
+    WHERE wake_state = 'sent' AND handled_at IS NULL
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_routine_runs_skipped
+    ON nuko_routine_runs (task_id, started_at DESC, skip_reason)
+    WHERE state IN ('skipped', 'abandoned')
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_routine_runs_recent_threads
+    ON nuko_routine_runs (started_at DESC, thread_id)
+    WHERE thread_id IS NOT NULL
+  `;
 });
 
 interface RoutineRow {
@@ -1285,15 +1306,30 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
     handled_at: string | null;
     needs_owner_now: number | null;
   }>`
+    WITH RECURSIVE tasks(task_id) AS (
+      SELECT MIN(task_id) FROM nuko_routine_runs
+      UNION ALL
+      SELECT (SELECT MIN(task_id) FROM nuko_routine_runs WHERE task_id > tasks.task_id)
+      FROM tasks
+      WHERE task_id IS NOT NULL
+    )
     SELECT task_id, thread_id, state, started_at, settled_at, skip_reason, result_kind,
       substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text, wake_state, handled_at,
       needs_owner_now
-    FROM (
-      SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
-      FROM nuko_routine_runs
+    FROM nuko_routine_runs
+    WHERE rowid IN (
+      SELECT r.rowid FROM tasks AS t
+      JOIN nuko_routine_runs AS r ON r.rowid IN (
+        SELECT rowid FROM nuko_routine_runs
+        WHERE task_id = t.task_id
+        ORDER BY started_at DESC, rowid ASC
+        LIMIT ${perRoutine}
+      )
+      WHERE t.task_id IS NOT NULL
+      UNION ALL
+      SELECT rowid FROM nuko_routine_runs WHERE state IN ('launching', 'running')
     )
-    WHERE position <= ${perRoutine} OR state IN ('launching', 'running')
-    ORDER BY task_id, started_at DESC
+    ORDER BY task_id, started_at DESC, rowid ASC
   `;
   const byTask = new Map<string, RoutineRun[]>();
   for (const row of rows) {

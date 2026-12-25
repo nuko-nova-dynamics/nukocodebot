@@ -614,7 +614,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         createdBy: "agent",
         creationSource: "mcp",
       });
-      yield* worker.drain();
+      yield* drain;
       const [task] = (yield* projections.getThreadProjection(leadId)).subagents;
       const workerId = task!.childThreadId!;
       const { providerSessions } = yield* projections.getThreadProjection(workerId);
