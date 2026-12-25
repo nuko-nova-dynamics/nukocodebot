@@ -197,7 +197,7 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
     ),
   );
   const isShared =
-    turn.some((run) => run.nukoMixedOriginWake === true || run.nukoMixedWork === true) ||
+    turn.some((run) => run.nukoMixedOriginWake === true) ||
     nukoIsSharedTurn(
       threadId,
       records.messages.filter(({ id }) => !prompts.has(id) && !unread.has(id)),

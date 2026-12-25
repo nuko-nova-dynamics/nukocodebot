@@ -25,6 +25,7 @@ import {
   ownerStarts,
   postsToGroup,
   QUEUE,
+  SEND_NOW,
 } from "./ownerChat.testkit.ts";
 
 const lead = Thread.ref("lead");
@@ -190,6 +191,15 @@ describe("a delegated result the agent had taken when the server restarted", () 
   it.effect.each([
     { who: "only one asker wrote", joins: [], says: /your closing text goes back to this thread/u },
     {
+      who: "it also sent an update that needs no answer",
+      joins: [
+        ...[messagesBot(other, guide, "The sign is up.", SEND_NOW, false)].flat(),
+        Story.call(Provider.steerTurn, { threadId: guide, text: /The sign is up/ }),
+        Story.succeed(Provider.steerTurn),
+      ],
+      says: /your closing text goes back to this thread/u,
+    },
+    {
       who: "the owner joined later",
       joins: [ownerJoins(guide, "Fix the sign too")].flat(),
       says: /someone else also wrote in this turn, so your closing text will not go to this thread/u,
@@ -205,7 +215,10 @@ describe("a delegated result the agent had taken when the server restarted", () 
       Story.projection(guide, ({ messages }) => {
         const note = messages.find(({ id }) => id.startsWith("message:restart-continuation:"))!;
         assert.match(note.text, says, who);
-        assert.lengthOf(note.text.match(/your closing text/gu) ?? [], 1);
+        assert.lengthOf(
+          note.text.match(/your closing text (?:goes back|will not go) to this thread/gu) ?? [],
+          1,
+        );
       }),
     ),
   );
