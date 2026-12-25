@@ -490,6 +490,7 @@ describe("thread outbox send failures shake a Bot's avatar", () => {
       expect(failure).toEqual({
         action: "restore",
         message: "Home did not confirm the message within 60 seconds.",
+        blockedByBackgroundWork: false,
       });
       expect(yield* handBackFailedQueuedMessage(message, failure!.message, false)).toBe("restored");
 
