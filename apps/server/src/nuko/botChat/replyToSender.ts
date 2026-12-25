@@ -61,6 +61,7 @@ import { nukoTellResultsAgain } from "./resultAgain.ts";
 import {
   nukoBotReplyEffect,
   nukoEndedUnfinished,
+  nukoOnlyItsWorkReported,
   type nukoLookAgain,
   nukoWhyUnanswered,
 } from "./unfinishedTurn.ts";
@@ -613,8 +614,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const why = unfinished
       ? yield* nukoWhyUnanswered(threads, bot, run, turnItems, look)
       : undefined;
-    if (unfinished && why === undefined) return;
-    if (look !== undefined)
+    if (
+      look !== undefined &&
+      lostResults.length > 0 &&
+      (why !== undefined || (yield* nukoOnlyItsWorkReported(threads, run)))
+    )
       yield* nukoTellResultsAgain(
         threads,
         {
@@ -626,6 +630,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         },
         look,
       );
+    if (unfinished && why === undefined) return;
     const noAnswer =
       why === undefined
         ? `${bot.title} has not answered your message.`

@@ -64,6 +64,26 @@ export const nukoEndedUnfinished = (run: OrchestrationV2Run) => {
   );
 };
 
+export const nukoOnlyItsWorkReported = (
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
+  run: OrchestrationV2Run,
+) =>
+  threads
+    .getThreadRecords(run.threadId, ["runs"], { latestRunLimit: LATER_RUNS })
+    .pipe(
+      Effect.map(({ runs }) => runs.filter((later) => nukoContinues(later) === run.id)),
+      Effect.map(
+        (later) =>
+          later.length > 0 &&
+          later.every(
+            (next) =>
+              next.restartContinuationOfRunId === undefined &&
+              next.usageLimitContinuationOfRunId === undefined &&
+              next.manualContinuationOfRunId === undefined,
+          ),
+      ),
+    );
+
 export const nukoWhyUnanswered = Effect.fn("Nuko.whyUnanswered")(function* (
   threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
   bot: OrchestrationV2ThreadShell,
