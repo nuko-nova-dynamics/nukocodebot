@@ -721,7 +721,8 @@ const make = Effect.gen(function* () {
     const { job, origin, grantJson, isGuess } = pullRequestOrder(row, recorded, openedAtMs);
     if (origin === OPEN_WORK_BY_OWNER) {
       const order = job === "unknown" ? undefined : parseStoredGrant(grantJson);
-      const mustBeNamed = isGuess === true || parseStoredGrant(grantJson)?.wordsSinceMs !== undefined;
+      const mustBeNamed =
+        isGuess === true || parseStoredGrant(grantJson)?.wordsSinceMs !== undefined;
       const named = mustBeNamed ? { mustBeNamed } : {};
       return stored === undefined || stored.mergeWithheld
         ? { kind: "owner", allowedBaseBranches: [], ...named }

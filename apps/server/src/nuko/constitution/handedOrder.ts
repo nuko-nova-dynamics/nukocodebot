@@ -112,7 +112,9 @@ export const ownerWordsHandedOver = Effect.fn("NukoConstitution.ownerWordsHanded
     const reports = recent
       .filter((message) => !nukoIsOwnerMessage(message))
       .map((message) => message.text);
-    const messageIds = quoted.filter(({ inPlace }) => !isForwarded(inPlace, reports)).map(({ id }) => id);
+    const messageIds = quoted
+      .filter(({ inPlace }) => !isForwarded(inPlace, reports))
+      .map(({ id }) => id);
     if (messageIds.length === 0) return [];
     const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], { messageIds });
     return messages.filter((message) => messageIds.includes(message.id));

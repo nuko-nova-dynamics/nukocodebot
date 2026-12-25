@@ -820,8 +820,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           (openedAtMs === undefined || sentAtMs < openedAtMs) &&
           input.ownerMeant?.some(({ messageId, means }) => messageId === id && means === "orders"),
       );
-  const restsOn =
-    said.allows !== undefined ? [said.allows] : named.length > 0 ? named : orderedIn;
+  const restsOn = said.allows !== undefined ? [said.allows] : named.length > 0 ? named : orderedIn;
   const hasNoOrderLeft =
     taskGrant?.kind === "owner" && ofJob.orderedIn.length > 0 && restsOn.length === 0;
   const isOrderForOthers =

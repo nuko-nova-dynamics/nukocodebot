@@ -196,32 +196,34 @@ describe("an order handed to a worker the Bot already has", () => {
 
   // Regression for #521
   it.effect("#521 does not count a quote that is forwarded or off the record", () =>
-    Effect.forEach(["forwarded", "forwarded inline", "quoted lines", "off the record"] as const, (how) =>
-      play((world) =>
-        Effect.gen(function* () {
-          yield* ownWork(world);
-          const words = how === "off the record" ? `Off the record: ${ORDER}` : ORDER;
-          yield* world.says("owner", harbor, "turn-4", words, pm(4));
-          yield* world.endTurn;
-          const report =
-            how === "forwarded inline"
-              ? `Asked: "${ORDER}"`
-              : `My kickoff says "${ORDER}" and I am on it.`;
-          yield* world.says("bot", harbor, "turn-5", report, pm(5), { senderThreadId: menu });
-          const text =
-            how === "forwarded"
-              ? `Please read this from the menu worker.\n${report}`
-              : how === "forwarded inline"
-                ? `Worker update: ${report}`
-              : how === "quoted lines"
-                ? `Please read this.\n> "${ORDER}"`
-                : HANDED;
-          yield* world.messages(checkout, "Menu", pm(5, 1), false, { text });
-          yield* opens(pm(5, 2), pm(5, 1));
-          yield* world.endTurn;
-          assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), ASKS, how);
-        }),
-      ),
+    Effect.forEach(
+      ["forwarded", "forwarded inline", "quoted lines", "off the record"] as const,
+      (how) =>
+        play((world) =>
+          Effect.gen(function* () {
+            yield* ownWork(world);
+            const words = how === "off the record" ? `Off the record: ${ORDER}` : ORDER;
+            yield* world.says("owner", harbor, "turn-4", words, pm(4));
+            yield* world.endTurn;
+            const report =
+              how === "forwarded inline"
+                ? `Asked: "${ORDER}"`
+                : `My kickoff says "${ORDER}" and I am on it.`;
+            yield* world.says("bot", harbor, "turn-5", report, pm(5), { senderThreadId: menu });
+            const text =
+              how === "forwarded"
+                ? `Please read this from the menu worker.\n${report}`
+                : how === "forwarded inline"
+                  ? `Worker update: ${report}`
+                  : how === "quoted lines"
+                    ? `Please read this.\n> "${ORDER}"`
+                    : HANDED;
+            yield* world.messages(checkout, "Menu", pm(5, 1), false, { text });
+            yield* opens(pm(5, 2), pm(5, 1));
+            yield* world.endTurn;
+            assert.strictEqual(verdict(yield* world.check(checkout, undefined, orders)), ASKS, how);
+          }),
+        ),
     ),
   );
 
