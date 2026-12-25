@@ -87,6 +87,23 @@ describe("what reaches a turn", () => {
     assert.isFalse(ledger.cameAgainAfterItsAnswer("OW2"));
   });
 
+  it("counts an answer that one Bot gets twice, not one that two Bots each get once", () => {
+    const ledger = makeLedger();
+    const [first, second] = [BOT, "thread:bot-3"].map((asker) =>
+      ledger.asks(ledger.starts(`asks-${asker}`, asker, "Routine RT1X"), OTHER),
+    );
+    const answering = ledger.starts("run-1", OTHER, `Question QU${first}X? Question QU${second}X?`);
+    const answer = `Closing words RE${ledger.closes(answering)}X.`;
+    ledger.closes(ledger.starts("run-2", BOT, answer));
+    ledger.closes(ledger.starts("run-3", "thread:bot-3", answer));
+    assert.isEmpty(ledger.answersGivenTwice());
+    ledger.starts("run-4", BOT, answer);
+    assert.deepStrictEqual(
+      ledger.answersGivenTwice().map(({ thread }) => thread),
+      [BOT],
+    );
+  });
+
   it("counts a message only where it was sent, and one that a note names as told", () => {
     const ledger = makeLedger();
     ledger.arrivals.set("QU1", BOT).set("PR2", BOT);

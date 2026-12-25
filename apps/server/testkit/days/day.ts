@@ -29,6 +29,7 @@ export interface Day {
   readonly steps: Array<PlayedStep>;
   readonly commands: Array<ThreadId>;
   readonly toSendAgain: Set<string>;
+  readonly lostCards: Array<string>;
 }
 
 export interface PlayedDay {
@@ -338,6 +339,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
 
   const turnEnds = Effect.fnUntraced(function* (turn: Turn) {
     const thread = ThreadId.make(turn.thread);
+    turn.ended = true;
     yield* sendsMissingAnswers(turn);
     if (thread === CHIEF) yield* chiefReviews(turn);
     working.delete(thread);
@@ -707,13 +709,16 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       }),
   };
 
-  const cardsToSendAgain = Server.withCards("which cards say Send again", (chat) =>
+  const cardsAtTheEnd = Server.withCards("what became of the cards", (chat) =>
     Effect.gen(function* () {
       for (const [id, { questionId }] of cards) {
         const answeredBy = ledger.cards.get(id)?.answeredBy;
         const card = yield* chat.delivery.find(questionId);
         if (answeredBy !== undefined && card?.delivery === "failed")
           day.toSendAgain.add(`${answeredBy}${id}`);
+        if (card === null) day.lostCards.push(`CQ${id}: the card is gone`);
+        else if (answeredBy === undefined)
+          day.lostCards.push(`CQ${id}: nobody could answer it (${card.status})`);
       }
     }),
   );
@@ -785,7 +790,7 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       const way = "Bots keep starting turns in each other";
       return { found: [{ check: "NEVER ENDS", way, detail } as const], notes: [] };
     }
-    if (cards.size > 0) yield* play(cardsToSendAgain);
+    if (cards.size > 0) yield* play(cardsAtTheEnd);
     return yield* judge(story, day, isBot);
   });
 };
@@ -798,6 +803,7 @@ export const playDay = (name: string, steps: ReadonlyArray<DayStep>, withStops: 
     steps: [],
     commands: [],
     toSendAgain: new Set(),
+    lostCards: [],
   };
   let judged: Verdict = { found: [], notes: [] };
   const story = Story.make({

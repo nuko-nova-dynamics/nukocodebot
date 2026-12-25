@@ -44,7 +44,7 @@ const withoutStack = (error: string) =>
 
 export const judge = Effect.fnUntraced(function* (
   story: LiveStory,
-  { commands, ledger, toSendAgain }: Day,
+  { commands, ledger, lostCards, toSendAgain }: Day,
   isBot: (thread: string) => boolean,
 ) {
   const found: Array<Failure> = [];
@@ -73,9 +73,12 @@ export const judge = Effect.fnUntraced(function* (
     const bot = turn.thread as ThreadId;
     const text = `Closing words RE${turn.reply}X.`;
     const way = `${turn.kind} | ${ledger.whyOwed(turn)}`;
-    const { messages } = yield* story.projection(bot);
+    const { messages, runs } = yield* story.projection(bot);
     const stored = messages.filter(
-      (message) => message.role === "assistant" && message.text === text,
+      (message) =>
+        message.role === "assistant" &&
+        message.text === text &&
+        runs.some(({ id }) => id === message.runId),
     );
     if (stored.length === 0) {
       found.push({
@@ -128,17 +131,31 @@ export const judge = Effect.fnUntraced(function* (
     else if (ledger.cameAgainAfterItsAnswer(mark))
       found.push({ check: "TWICE", way, detail: `${mark} to ${thread}` });
   }
+  for (const { mark, thread } of ledger.answersGivenTwice())
+    found.push({ check: "TWICE", way: ledger.kindOfNews(mark), detail: `${mark} to ${thread}` });
+  for (const card of lostCards) found.push({ check: "LOST", way: "a card", detail: card });
   for (const bot of new Set(commands)) {
     const typed = commands.filter((other) => other === bot).length;
-    const ran = order.filter(
-      ({ kind, thread }) => thread === bot && kind === "owner's command",
-    ).length;
-    if (ran < typed)
+    const { runs } = yield* story.projection(bot);
+    const ranFor = new Map<string, Set<Turn>>();
+    for (const turn of order) {
+      if (turn.thread !== bot || turn.kind !== "owner's command") continue;
+      const message = runs.find(({ id }) => id === turn.id)?.userMessageId ?? turn.id;
+      ranFor.set(message, (ranFor.get(message) ?? new Set()).add(turn));
+    }
+    if (ranFor.size < typed)
       found.push({
         check: "LOST",
         way: "his command never reached a turn",
-        detail: `${bot} ran ${ran} of ${typed}`,
+        detail: `${bot} ran ${ranFor.size} of ${typed}`,
       });
+    for (const turns of ranFor.values())
+      if ([...turns].slice(0, -1).some(({ ended }) => ended))
+        found.push({
+          check: "TWICE",
+          way: "his command ran again after it had ended",
+          detail: `${bot} ran it in ${turns.size} turns`,
+        });
   }
 
   const carriedOnBy = (turn: Turn): ReadonlyArray<Turn> => [

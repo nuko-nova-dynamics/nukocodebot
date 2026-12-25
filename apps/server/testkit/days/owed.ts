@@ -12,6 +12,7 @@ export interface Turn {
   readonly mustAnswerItself: Array<Recipient>;
   kind: string;
   reply?: number;
+  ended?: true;
   stoppedBy?: string;
 }
 
@@ -85,6 +86,11 @@ export const makeLedger = () => {
   const nextId = () => (lastId += 1);
   const turnsReachedBy = (mark: string) =>
     [...new Set(reached.get(mark) ?? [])].map((turnId) => turns.get(turnId)!);
+  const cameAgainAfterItsAnswer = (mark: string, thread?: string) =>
+    turnsReachedBy(mark)
+      .filter((turn) => thread === undefined || turn.thread === thread)
+      .slice(0, -1)
+      .some(({ reply }) => reply !== undefined);
   const workerHears = (worker: string, bot: string) => {
     for (const question of workerQuestions)
       if (question.worker === worker && question.bot === bot && reached.has(question.mark))
@@ -321,10 +327,15 @@ export const makeLedger = () => {
     workerAsks: (mark: string, worker: string, bot: string) =>
       workerQuestions.push({ mark, worker, bot, heard: false }),
     unheardWorkers: () => workerQuestions.filter(({ heard, mark }) => !heard && reached.has(mark)),
-    cameAgainAfterItsAnswer: (mark: string) =>
-      turnsReachedBy(mark)
-        .slice(0, -1)
-        .some(({ reply }) => reply !== undefined),
+    cameAgainAfterItsAnswer,
+    answersGivenTwice: () =>
+      [...reached.keys()]
+        .filter((mark) => mark.startsWith("RE"))
+        .flatMap((mark) =>
+          [...new Set(turnsReachedBy(mark).map(({ thread }) => thread))]
+            .filter((thread) => cameAgainAfterItsAnswer(mark, thread))
+            .map((thread) => ({ mark, thread })),
+        ),
   };
 };
 
