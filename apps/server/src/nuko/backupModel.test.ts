@@ -850,9 +850,15 @@ it.effect("runs what Alex wrote next when the backup cannot take the failed turn
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("sends on what Alex held, oldest first, once he answers a card", () =>
+it.effect("keeps a message Alex held when a card's answer continues on the backup", () =>
   Effect.gen(function* () {
-    const { orchestrator, threadId, end, state } = yield* setup("thread:held-card", undefined);
+    const { orchestrator, projections, threadId, end, state } = yield* setup(
+      "thread:backup-card",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator).pipe(
+      Effect.provide(registry({ signedIn: false })),
+    );
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`wake:${threadId}`),
@@ -904,9 +910,15 @@ it.effect("sends on what Alex held, oldest first, once he answers a card", () =>
       createdBy: "user",
       creationSource: "web",
     });
+    const answer = (yield* state).runs.find((run) => run.userMessageId === answerId)!;
+    const failed = yield* end("failed", "provider_error", answer.id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
+    yield* end("completed", "provider_error", retry.id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
     const heldNow = (yield* state).runs.find((run) => run.userMessageId === heldId)!;
-    assert.notStrictEqual(heldNow.queueHeld, true);
-    assert.notStrictEqual(heldNow.status, "queued");
+    assert.strictEqual(heldNow.status, "queued");
+    assert.isTrue(heldNow.queueHeld);
   }).pipe(Effect.provide(layerTest)),
 );
 

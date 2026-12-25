@@ -106,6 +106,8 @@ test "table: a message arrives in an idle thread" {
         Row { what: "nothing can start here", s: s(.Idle, []), e: arrives(blocked(m(1))), did: "Wait 1 Blocked", left: "Idle; 1 Waiting" },
         Row { what: "the owner's next word frees what is held, with fresh tries", s: s(.Idle, [by_owner(tried(m(1), 3)), by_owner(agent(2)), by_other(agent(3))]), e: arrives(m(4)),
             did: "Free 1, Free 2, Free 3, Start 1, Wait 4 Starting", left: "Opening; 1 Opens; 4 Waiting; 2 Waiting; 3 Waiting" },
+        Row { what: "a card answer runs alone, and what the owner stopped stays held", s: s(.Idle, [by_owner(m(1)), by_owner(agent(2)), by_other(agent(3))]), e: arrives(card(4)),
+            did: "Start 4", left: "Opening; 4 Opens; 1 Waiting held Owner; 2 Waiting held Owner; 3 Waiting held Other" },
         Row { what: "an agent's message frees nothing", s: s(.Idle, [by_owner(m(1))]), e: arrives(agent(2)), did: "Start 2", left: "Opening; 2 Opens; 1 Waiting held Owner" },
         Row { what: "a card answer tapped before the Stop waits with the rest", s: s(.Idle, [by_owner(m(1))]), e: arrives(by_owner(card(2))), did: "Wait 2", left: "Idle; 1 Waiting held Owner; 2 Waiting held Owner" },
         Row { what: "a closed thread refuses", s: closed(s(.Idle, [])), e: arrives(m(1)), did: "Refuse 1 Closed", left: "Idle" },
@@ -130,10 +132,12 @@ test "table: the owner's message arrives while a turn is on" {
         Row { what: "running, it passes an answer's own turn", s: s(.Running, [next(2, 1)]), e: arrives(m(3)), did: "Join 3", left: "Running; 3 Joins; 2 Waiting Next" },
         Row { what: "running, it passes one that waits for a limit", s: s(.Running, [limited(unfit(m(1)))]), e: arrives(m(2)), did: "Join 2", left: "Running; 2 Joins; 1 Waiting" },
         Row { what: "a card answer joins a turn others wrote in", s: s(.Running, []), e: arrives(card(1)), did: "Join 1", left: "Running; 1 Joins" },
+        Row { what: "a card answer joins, and what the owner stopped stays held", s: s(.Running, [by_owner(m(1)), by_owner(agent(2))]), e: arrives(card(3)), did: "Join 3", left: "Running; 3 Joins; 1 Waiting held Owner; 2 Waiting held Owner" },
         Row { what: "a card answer joins the owner's own turn", s: mine.clone(), e: arrives(card(1)), did: "Join 1", left: "Running; 1 Joins" },
         Row { what: "a card answer waits when the agent never confirms", s: core.owner.State { confirms: false, ..mine }, e: arrives(card(1)), did: "Wait 1 Turn", left: "Running; 1 Waiting" },
         Row { what: "closing", s: s(.Closing, [agent(1)]), e: arrives(m(2)), did: "Wait 2 Turn", left: "Closing; 2 Waiting; 1 Waiting" },
         Row { what: "stopping, it lifts the owner's Stop", s: stopping(.Owner, [by_owner(m(1))]), e: arrives(m(2)), did: "Free 1, Wait 2 Stopping", left: "Stopping by Replace; 1 Waiting; 2 Waiting" },
+        Row { what: "stopping, a card answer waits and lifts nothing", s: stopping(.Owner, [by_owner(m(1))]), e: arrives(card(2)), did: "Wait 2 Stopping", left: "Stopping by Owner; 1 Waiting held Owner; 2 Waiting" },
         Row { what: "stopping, it lifts an agent's Stop", s: stopping(.Other, [by_other(agent(1))]), e: arrives(m(2)), did: "Free 1, Wait 2 Stopping", left: "Stopping by Replace; 2 Waiting; 1 Waiting" },
         Row { what: "resuming", s: s(.Resuming, []), e: arrives(m(1)), did: "Wait 1 Resuming", left: "Resuming; 1 Waiting" },
         Row { what: "stop and send, running", s: s(.Running, []), e: arrives(stops(m(1))), did: "StopTurn, Wait 1 Stopping", left: "Stopping by Replace; 1 Waiting Stop" },
@@ -381,6 +385,7 @@ test "table: send now and resume" {
         Row { what: "not where nothing can start", s: s(.Idle, [blocked(m(1))]), e: send(1, .Owner), did: "Wait 1 Blocked", left: "Idle; 1 Waiting" },
         Row { what: "a queued one joins", s: s(.Running, [own(m(1))]), e: send(1, .Owner), did: "Join 1", left: "Running; 1 Joins" },
         Row { what: "while the owner's Stop lands", s: stopping(.Owner, [by_owner(m(1)), by_owner(m(2))]), e: send(2, .Owner), did: "Free 1, Free 2, Wait 2 Stopping", left: "Stopping by Replace; 2 Waiting; 1 Waiting" },
+        Row { what: "the owner sends a held card answer now: only that one is free", s: s(.Idle, [by_owner(m(1)), by_owner(tried(card(2), 3))]), e: send(2, .Owner), did: "Free 2, Start 2", left: "Opening; 2 Opens; 1 Waiting held Owner" },
         Row { what: "an agent sends a queued one now", s: s(.Running, [own(tried(agent(1), 2))]), e: send(1, .Other), did: "Join 1", left: "Running; 1 Joins" },
         Row { what: "an agent sends what an agent's Stop held", s: s(.Closing, [by_other(agent(1)), by_other(agent(2))]), e: send(2, .Other), did: "Free 2, Wait 2 Turn", left: "Closing; 1 Waiting held Other; 2 Waiting" },
         Row { what: "an agent does not go before the owner", s: s(.Closing, [m(1), own(agent(2))]), e: send(2, .Other), did: "Wait 2 Turn", left: "Closing; 1 Waiting; 2 Waiting" },
@@ -460,6 +465,15 @@ test "table: what the owner stopped stays over other turns, until their next wor
     let x = s(.Idle, [by_owner(own(agent(1)))])
     let runs = core.owner.step(core.owner.step(x, arrives(agent(2))).state, ev(.Runs)).state
     assert then(runs, ended(.Completed), arrives(m(3))) == "Free 1, Start 3 | Opening; 3 Opens; 1 Waiting Own"
+}
+test "table: what the owner stopped stays over a card answer's turn, and is free in order when they type" {
+    let x = s(.Idle, [by_owner(m(1)), by_owner(own(agent(2)))])
+    let runs = core.owner.step(core.owner.step(x, arrives(card(3))).state, ev(.Runs)).state
+    assert then(runs, ended(.Completed), arrives(m(4))) == "Free 1, Free 2, Start 1, Wait 4 Starting | Opening owed Yes; 1 Opens; 4 Waiting; 2 Waiting Own"
+}
+test "table: an answer tapped while the owner's Stop lands runs once it has landed" {
+    let x = stopping(.Owner, [joins(m(1)), by_owner(agent(2))])
+    assert then(x, arrives(card(3)), ended(.Stopped)) == "Wait 1, Hold 1, Start 3 | Opening; 3 Opens; 1 Waiting held Owner; 2 Waiting held Owner"
 }
 test "table: a late receipt does not turn a failed start into a cut turn" {
     assert then(s(.Opening, [opens(m(1))]), about(.Read, 1), ended(.Failed)) == "Wait 1, LookLater | Idle; 1 Waiting try 1"

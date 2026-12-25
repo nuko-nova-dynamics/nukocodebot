@@ -125,6 +125,9 @@ pub fn owners(m: Msg) -> bool { m.from != From.Other }
 /// New words of the owner. `Next` only gives an answer the Bot has read a turn of its own.
 fn word(m: Msg) -> bool { owners(m) && m.want != Want.Next }
 
+/// Whether it ends what holds the others. A card answer is about one question, so it runs alone.
+fn frees_all(m: Msg) -> bool { word(m) && m.from != From.Card }
+
 /// Whether it needs a turn of its own, so it never joins and keeps nobody else from joining.
 fn own_turn(m: Msg) -> bool { m.want == Want.Own || m.want == Want.Next }
 
@@ -389,7 +392,7 @@ fn arrives(mut s: State, mut out: Vec<Action>, sent: Msg) {
     if find(s, sent.id).is_some() { say(mut out, .Refuse, sent.id, .Known); return }
     let m = Msg { place: .Waiting, tries: 0, ..sent }
     if !owners(m) && m.want == Want.Stop && (waits(s) || s.asks || s.approval) { m.want = .Now }
-    if word(m) && m.held == Held.No { owner_goes_on(mut s, mut out) }
+    if frees_all(m) && m.held == Held.No { owner_goes_on(mut s, mut out) }
     line_up(mut s, m)
     let dropped = false
     if m.want == Want.Stop && m.held == Held.No {
@@ -455,7 +458,7 @@ fn send_now(mut s: State, mut out: Vec<Action>, id: u32, by: By) {
     let .Some(at) = find(s, id) else { say(mut out, .Refuse, id, .Late); return }
     if s.msgs[at].place != Place.Waiting { say(mut out, .Refuse, id, .Late); return }
     if !owner && s.msgs[at].held == Held.Owner { say(mut out, .Refuse, id, .Owner); return }
-    if owner { owner_goes_on(mut s, mut out) }
+    if owner && s.msgs[at].from != From.Card { owner_goes_on(mut s, mut out) }
     let m = s.msgs[at]
     if m.held != Held.No { say(mut out, .Free, id, .Nothing) }
     m.held = .No

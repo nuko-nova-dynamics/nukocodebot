@@ -21,6 +21,7 @@ import {
   later,
   other,
   othersTurnRuns,
+  ownerAnswersACard,
   ownerStops,
   ownerStory,
   ownerWorks,
@@ -175,6 +176,75 @@ const ownerResumesTwice = Story.perform(
     );
   }),
 );
+
+const posterIsHeld = [
+  ownerWorks,
+  ownerWrites(POSTER),
+  joinsUnread(poster),
+  ownerStops,
+  theTurnStops,
+  later,
+];
+const whatTheyTypeFreesIt = [
+  ownerWrites("Go on"),
+  starts(poster),
+  joins(/Go on/),
+  done,
+  assertWaits(),
+];
+
+// Regression for c596b6fa5e3
+describe("a card answer while the owner's Stop holds an older message", () => {
+  it.effect("c596b6fa5e3 joins a running turn, and the rest waits for what they type", () =>
+    story(
+      "card-joins-beside-a-hold",
+      {},
+      posterIsHeld,
+      messagesBot(other, bot, "TWO", QUEUE, false),
+      starts(two),
+      later,
+      ownerAnswersACard,
+      joins(/Merge it/),
+      done,
+      Story.advance("1 hour"),
+      assertOneHeld(),
+      whatTheyTypeFreesIt,
+    ),
+  );
+
+  it.effect("c596b6fa5e3 starts an idle Bot, and the rest waits for what they type", () =>
+    ownerStory(
+      "card-starts-beside-a-hold",
+      {},
+      posterIsHeld,
+      ownerAnswersACard,
+      starts(/Merge it/),
+      done,
+      Story.advance("1 hour"),
+      assertOneHeld(),
+      whatTheyTypeFreesIt,
+    ),
+  );
+
+  it.effect("c596b6fa5e3 runs once the Stop has landed when it was given meanwhile", () =>
+    ownerStory(
+      "card-while-stopping",
+      {},
+      ownerWorks,
+      ownerWrites(POSTER),
+      joinsUnread(poster),
+      ownerStops,
+      later,
+      ownerAnswersACard,
+      theTurnStops,
+      starts(/Merge it/),
+      done,
+      Story.advance("1 hour"),
+      assertOneHeld(),
+      whatTheyTypeFreesIt,
+    ),
+  );
+});
 
 // Regression for c596b6fa5e3
 describe("a retry of the owner's resume", () => {

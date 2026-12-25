@@ -513,7 +513,7 @@ it.live(
 );
 
 it.live(
-  "an answer given while a Stop finishes lifts it, and the Bot reads what waited in order",
+  "an answer given while a Stop finishes starts the Bot, and nothing the Stop held does",
   () =>
     oneServer((server, provider) =>
       Effect.gen(function* () {
@@ -533,21 +533,16 @@ it.live(
             yield* server.finishTurn;
           }).pipe(Effect.orDie),
         );
-        const running = (during: Effect.Effect<void>) =>
-          server.until(
-            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-            during,
-          );
-        yield* running(server.look);
-        yield* running(server.finishTurn);
-        yield* running(server.finishTurn);
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server.look,
+        );
+        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
         yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        assert.strictEqual(provider.received.length, 4);
-        assert.include(provider.received[1], "Then tidy the labels.");
-        assert.include(provider.received[2], "Deploy it?");
-        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+        yield* server.look;
+        assert.strictEqual(provider.received.length, 2);
       }),
     ),
 );

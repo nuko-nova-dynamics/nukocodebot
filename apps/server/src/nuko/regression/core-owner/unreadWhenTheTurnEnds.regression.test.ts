@@ -1,4 +1,4 @@
-import { describe, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import { messagesBot, QUEUE } from "../bot-messaging/ownerChat.testkit.ts";
@@ -113,6 +113,14 @@ describe("the owner's message", () => {
       theTurnStops,
       starts(poster),
       joins(/Do the header first/),
+      Story.projection(bot, ({ runs, messages }) =>
+        assert.deepEqual(
+          messages.flatMap(({ role, runId, text }) =>
+            role === "user" && runId === runs.at(-1)!.id ? [text] : [],
+          ),
+          [POSTER, "Do the header first"],
+        ),
+      ),
       done,
       assertAllRead(DEPLOY, POSTER, "Do the header first"),
     ),

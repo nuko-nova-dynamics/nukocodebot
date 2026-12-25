@@ -17,7 +17,7 @@ pub enum Bug {
     NoSecondLook, SilentRetry, CardsWait, ForgetsToChase, LimitBurnsMessage, AnyTextAnswers,
     ChasesTwice, HoldsInSilence, StopForgetsJoins, AnyTurnFrees, LimitForAll, NeverResumes, NeverStops,
     KeepsThePlan, GivesUpInSilence, MoreIgnored, NextBlocks, NextIsForgotten, QueuedGoesBehind, ReadsOnlyTheFirst, NoticesKeptOut,
-    LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn, FailedOnesShare,
+    LaterOneOvertaken, NoGroups, PassesTheNext, CardLetsOthersIn, CardFreesAll, FailedOnesShare,
 }
 
 /// States that must be reachable, so that nothing is proved about an empty world.
@@ -71,8 +71,8 @@ pub struct World {
     pub kept: u8,
     /// Bits: what somebody else's Stop keeps until a turn completes or the owner's next word.
     pub paused: u8,
-    /// The owner's last word was Stop.
-    pub owner_stopped: bool,
+    /// How many messages had arrived when the owner pressed Stop, or 0 after their next word. A card answer is none.
+    pub stopped_at: u8,
     /// Bits: messages that failed to open three times and whose sender was told.
     pub gave_up: u8,
     /// Bits: 1 a later look was asked for, 2 a look at the reset.
@@ -243,7 +243,7 @@ fn owner_word(mut w: World) {
     w.kept = 0
     w.paused = 0
     w.gave_up = 0
-    w.owner_stopped = false
+    w.stopped_at = 0
 }
 
 /// The turn opens with a message that always breaks the start.
@@ -362,7 +362,7 @@ fn agent_reads(mut w: World, i: u64) {
     w.seen[i] += 1
 }
 
-/// The server knows that it was read: no Stop holds it any more.
+/// The server knows that it was read, or the owner sent this one answer now: no Stop holds it any more.
 fn was_read(mut w: World, i: u64) {
     w.kept &= ~bit(i)
     w.paused &= ~bit(i)
@@ -427,7 +427,7 @@ impl verify.Model<World, Act> for M {
                 confirms: m.confirms, asks: false, mine: false, approval: false, owed: .No, msgs: [] },
             arrived: 0, seen: [0, 0, 0, 0, 0, 0, 0, 0], gap: [0, 0, 0, 0, 0, 0, 0, 0], got: 0, answered: 0,
             draft: 0, writing: false, told: 0, hand: [0, 0, 0, 0, 0, 0, 0, 0], refusing: false, jumped: 0, alone: 0, kept: 0,
-            paused: 0, owner_stopped: false, gave_up: 0, timer: 0, chase: false, cut: false, plan: false, limited: 0,
+            paused: 0, stopped_at: 0, gave_up: 0, timer: 0, chase: false, cut: false, plan: false, limited: 0,
             blocked: false, other_model: false, left: m.budget, bad: 0,
         })
     }
@@ -488,7 +488,7 @@ impl verify.Model<World, Act> for M {
                 let i = w.arrived.to_u64()
                 w.arrived += 1
                 let id = i.to_u32() + 1
-                if owners(m, i) { owner_word(mut w) }
+                if owners(m, i) && m.story[i] != 4 { owner_word(mut w) }
                 let sent = core.owner.Msg { id, seq: id, stuck: stuck(m, w, i), clash: clash(m, w, i), group: group(m, w.alone, i), ..kind(m.story[i]) }
                 if m.story[i] == NEXT {
                     let card = answer_read(m, w, i)
@@ -497,7 +497,7 @@ impl verify.Model<World, Act> for M {
                     if card == 0 { w.seen[i] = 1; return .Some(w) }
                     sent.seq = card
                     // The rows say that this answer was tapped before the owner's Stop.
-                    if w.owner_stopped { sent.held = .Owner; w.kept |= bit(i) }
+                    if card <= w.stopped_at.to_u32() { sent.held = .Owner; w.kept |= bit(i) }
                 }
                 feed(m, mut w, core.owner.Event { kind: .Arrives, msg: .Some(sent) })
             }
@@ -541,7 +541,7 @@ impl verify.Model<World, Act> for M {
             .OwnerStops => {
                 w.left.owner_stop -= 1
                 w.left.total -= 1
-                w.owner_stopped = true
+                w.stopped_at = w.arrived
                 w.kept |= in_line(m, w, true, true)
                 feed(m, mut w, core.owner.Event { kind: .StopPressed, run, by: .Owner })
             }
@@ -613,7 +613,7 @@ impl verify.Model<World, Act> for M {
             .SendsNow { i } => {
                 w.left.send_now -= 1
                 w.left.total -= 1
-                owner_word(mut w)
+                if kind(m.story[i.to_u64()]).from == core.owner.From.Card { was_read(mut w, i.to_u64()) } else { owner_word(mut w) }
                 w.jumped |= bit(i.to_u64())
                 w.alone |= bit(i.to_u64())
                 feed(m, mut w, core.owner.Event { kind: .SendNow, id: i.to_u32() + 1, by: .Owner })
@@ -822,6 +822,11 @@ fn with_bug(m: M, was: core.owner.State, e: core.owner.Event, right: core.owner.
         .AnyTextAnswers => if e.kind == core.owner.EventKind.Answered { return core.owner.step(was, core.owner.Event { fresh: true, ..e }) },
         .ChasesTwice => if e.kind == core.owner.EventKind.Look && r.state.turn == core.owner.Turn.Idle && r.state.owed == core.owner.Owed.Yes {
             r.actions.push(core.owner.Action { kind: .OwnerStillWaits })
+        },
+        .CardFreesAll => if e.kind == core.owner.EventKind.Arrives && e.msg is .Some(x) && x.from == core.owner.From.Card && x.want != core.owner.Want.Next {
+            let s = was.clone()
+            for i in 0..s.msgs.len() { s.msgs[i] = core.owner.Msg { held: .No, ..s.msgs[i] } }
+            return core.owner.step(s, e)
         },
         .HoldsInSilence => r.actions.retain { a => a.kind != core.owner.Do.Hold && a.kind != core.owner.Do.GiveUp },
         .StopForgetsJoins => if e.kind == core.owner.EventKind.Declined {
@@ -1211,6 +1216,7 @@ test "every planted mistake is caught" {
         plant("a message at the limit starts and is used up (today)", .LimitBurnsMessage, two, .Custom("started where nothing can run")),
         plant("a join refused while the turn stops is not held", .StopForgetsJoins, story(0, 0, 0, 0, 2, 2), .Custom("held by the wrong rule")),
         plant("any completed turn frees what the owner stopped", .AnyTurnFrees, story(5, 6, 5, 0, 3, 1), .Custom("it was held and it ran")),
+        plant("a card answer frees what the owner stopped", .CardFreesAll, story(5, 6, 4, 0, 3, 1), .Custom("held by the wrong rule")),
         plant("one model's limit holds a message for another", .LimitForAll, story(5, 1, 0, 0, 2, 1), .Custom("the line stands still")),
         plant("a cut turn is never continued", .NeverResumes, two, .Custom("the plan to continue and the state differ")),
         plant("nobody stops the turn", .NeverStops, two, .Custom("the turn is said to stop and nobody stops it")),

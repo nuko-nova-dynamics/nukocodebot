@@ -253,6 +253,7 @@ export const ownerFacts = (rows: OwnerRows, known: OwnerKnown, moment: OwnerMome
     rows.messages.some(
       (message) =>
         nukoIsOwnerMessage(message) &&
+        !nukoIsQuestionAnswerMessage(message.id) &&
         interrupt.startedAt !== null &&
         DateTime.isGreaterThan(message.createdAt, interrupt.startedAt),
     );
