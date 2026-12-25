@@ -1054,6 +1054,51 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         "USING COVERING INDEX orchestration_v2_projection_turn_items_thread_run_idx (thread_id=? AND run_id=?)",
       );
     }
+    // nuko: by type alone, SQLite would fetch every message of the thread to compare its run. Every
+    // other type and live items keep the type index.
+    const BY_RUN = "COVERING INDEX orchestration_v2_projection_turn_items_fold_run_idx (run_id=?)";
+    const BY_TYPE = "INDEX orchestration_v2_projection_turn_items_thread_type_idx (thread_id=?";
+    const messages = ["user_message", "command_execution"] as const;
+    for (const [typeFilter, expectedIds, index] of [
+      [{ turnItemRunIds: [rolledBackRun], turnItemTypes: messages }, [rolledBackItem], BY_RUN],
+      [{ turnItemRunId: rolledBackRun, turnItemTypes: messages }, [rolledBackItem], BY_RUN],
+      [
+        {
+          turnItemRunIds: [rolledBackRun],
+          turnItemTypes: ["run_interrupt_request", "secret_request"],
+        },
+        [],
+        BY_TYPE,
+      ],
+      [
+        {
+          turnItemRunIds: [rolledBackRun],
+          turnItemTypes: messages,
+          turnItemStatuses: ["running"],
+        },
+        [rolledBackItem],
+        BY_TYPE,
+      ],
+    ] as const) {
+      const byType = traceSqlStatements();
+      const typedItems = yield* store
+        .getThreadRecords(threadId, ["turnItems"], typeFilter)
+        .pipe(Effect.withTracer(byType.tracer));
+      assert.deepEqual(
+        typedItems.turnItems.map((item) => item.id),
+        [...expectedIds],
+      );
+      const typedQuery = byType.statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_turn_items"),
+      );
+      assert.isDefined(typedQuery);
+      assert.include(
+        (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${typedQuery}`))
+          .map((row) => row.detail)
+          .join("\n"),
+        index,
+      );
+    }
     assert.deepEqual(
       records.providerTurns.map((turn) => turn.id),
       ["turn:idle-newest"],
