@@ -38,6 +38,8 @@ export const NUKO_LOST_WORK_REASONS = {
     `The session closed${detail === undefined ? "" : ` (${detail.replace(/\.$/, "")})`} and stopped:`,
 } as const;
 const SKIPPED_CONTINUATION = "skipped-continuation";
+const TOLD_TO_THE_OWNER =
+  "T3 Code restarted while it was running. If you are still waiting for something, ask this Bot what stopped.";
 
 const noticeEvent = (input: {
   readonly eventId: EventId;
@@ -45,6 +47,7 @@ const noticeEvent = (input: {
   readonly threadId: ThreadId;
   readonly run: Pick<OrchestrationV2Run, "id" | "providerInstanceId" | "providerThreadId">;
   readonly message: string;
+  readonly inBotChat?: boolean;
   readonly now: DateTime.Utc;
 }): OrchestrationV2DomainEvent => ({
   id: input.eventId,
@@ -73,8 +76,14 @@ const noticeEvent = (input: {
     updatedAt: input.now,
     type: "system_notice",
     message: input.message,
+    ...(input.inBotChat === true ? { level: "warning" as const, nukoBotTool: true as const } : {}),
   },
 });
+
+const ownerSees = ({ nukoVisibility }: OrchestrationV2Run) =>
+  nukoVisibility !== undefined && nukoVisibility !== "private";
+const hasSettled = ({ status }: OrchestrationV2Run) =>
+  status === "completed" || status === "waiting";
 
 const parentOf = (thread: OrchestrationV2AppThread) =>
   thread.lineage.relationshipToParent === "subagent" && !isProviderNativeSubagentThread(thread)
@@ -125,6 +134,7 @@ export const nukoLostWorkNotice = (input: {
   readonly reason: string;
   readonly continues: boolean;
   readonly startAgain?: string | undefined;
+  readonly tellsOwner?: boolean;
   readonly now: DateTime.Utc;
 }): {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -167,10 +177,29 @@ export const nukoLostWorkNotice = (input: {
             },
           } satisfies PendingOrchestrationEffectV2,
         ];
+  const ownerSeesItGoOn = input.continues && ownerSees(input.run) && !hasSettled(input.run);
+  const tellOwner =
+    input.tellsOwner !== true || !nukoIsBot(input.thread) || ownerSeesItGoOn
+      ? []
+      : [
+          {
+            id: `effect:nuko-lost-work:${key}:owner`,
+            commandId: CommandId.make(`command:nuko-lost-work:${key}:owner`),
+            threadId,
+            request: {
+              type: "nuko.lost-work",
+              key: `${key}:owner`,
+              message: input.reason,
+              continues,
+              tellsOwner: { runId: input.run.id, work: input.work },
+            },
+          } satisfies PendingOrchestrationEffectV2,
+        ];
   return {
     events: continues ? [] : [notice],
     effects: [
       ...tellThread,
+      ...tellOwner,
       ...(lostMoreThanLeftovers && parentOf(input.thread) !== null ? [tellParent] : []),
     ],
   };
@@ -285,6 +314,59 @@ export const nukoTellParentOfLostWork = Effect.fn("Nuko.tellParentOfLostWork")(f
       threads: [{ threadId }],
     },
     dispatchMode: { type: "queue_after_active" },
+  });
+});
+
+const startedInHisPart = Effect.fn("Nuko.lostWorkStartedInHisPart")(function* (
+  threads: Pick<Threads, "getThreadRecords">,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+  { id }: Work,
+) {
+  if (run.nukoOwnerJoinedItemId === undefined) return run.nukoVisibility === "owner";
+  const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+    turnItemRunIds: [run.id],
+  });
+  const joined = turnItems.find((item) => item.id === run.nukoOwnerJoinedItemId);
+  const started = turnItems.find((item) => item.id === id);
+  return joined !== undefined && (started === undefined || started.ordinal > joined.ordinal);
+});
+
+export const nukoTellOwnerOfLostWork = Effect.fn("Nuko.tellOwnerOfLostWork")(function* (
+  threads: Threads,
+  eventSink: Pick<EventSinkV2Shape, "write">,
+  ids: Ids,
+  threadId: ThreadId,
+  key: string,
+  lost: { readonly runId: RunId; readonly work: ReadonlyArray<Work> },
+) {
+  const bot = yield* threads.getThreadShell(threadId);
+  if (!nukoIsBot(bot) || bot.deletedAt !== null || bot.archivedAt !== null) return;
+  const launchedIn = lost.work.flatMap(({ runId }) => (runId === undefined ? [] : [runId]));
+  const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], {
+    runIds: [...new Set([lost.runId, ...launchedIn])],
+  });
+  const run = runs.find(({ id }) => id === lost.runId);
+  if (run === undefined) return;
+  const wasHis = yield* Effect.forEach(lost.work, (stopped) => {
+    const launcher = runs.find(({ id }) => id === stopped.runId);
+    return launcher === undefined || !ownerSees(launcher)
+      ? Effect.succeed(false)
+      : startedInHisPart(threads, threadId, launcher, stopped);
+  });
+  if (!wasHis.includes(true)) return;
+  yield* eventSink.write({
+    events: [
+      noticeEvent({
+        eventId: yield* ids.allocate.event({ threadId }),
+        key,
+        threadId,
+        run,
+        message: TOLD_TO_THE_OWNER,
+        inBotChat: true,
+        now: yield* DateTime.now,
+      }),
+    ],
   });
 });
 

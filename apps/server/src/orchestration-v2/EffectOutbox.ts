@@ -14,7 +14,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2RestartCancelledBackgroundWork, // nuko:
+} from "@t3tools/contracts/orchestrationV2";
 import {
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -164,6 +167,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     continues: Schema.Boolean,
     /** nuko: the thread itself hears it, and starts its commands again. */
     tellsThread: Schema.optional(Schema.Literal(true)),
+    /** nuko: the Bot's chat says that work stopped, if a turn the owner sees started any of it. */
+    tellsOwner: Schema.optional(
+      Schema.Struct({
+        runId: RunId,
+        work: Schema.Array(OrchestrationV2RestartCancelledBackgroundWork),
+      }),
+    ),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;

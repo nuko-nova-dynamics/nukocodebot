@@ -43,6 +43,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   NUKO_LOST_WORK_REASONS,
   nukoNoticeForSkippedContinuation,
+  nukoTellOwnerOfLostWork,
   nukoTellParentOfLostWork,
 } from "../nuko/lostWork.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -893,12 +894,23 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           case "nuko.lost-work": // nuko:
-            return nukoTellParentOfLostWork(
-              threads,
-              eventSink,
-              idAllocator,
-              effect.threadId,
-              effect.request,
+            return (
+              effect.request.tellsOwner === undefined
+                ? nukoTellParentOfLostWork(
+                    threads,
+                    eventSink,
+                    idAllocator,
+                    effect.threadId,
+                    effect.request,
+                  )
+                : nukoTellOwnerOfLostWork(
+                    threads,
+                    eventSink,
+                    idAllocator,
+                    effect.threadId,
+                    effect.request.key,
+                    effect.request.tellsOwner,
+                  )
             ).pipe(
               Effect.mapError(
                 (cause) =>
