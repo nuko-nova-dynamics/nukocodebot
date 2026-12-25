@@ -70,12 +70,10 @@ import type { HandedJob } from "../constitution/handedOrder.ts";
 import { notePassedOn } from "../constitution/passedOn.ts";
 import {
   botsThatWroteTo,
-  carriersOfTheSameOrders,
+  carriersOf,
   ensurePassedOnTable,
-  inheritOrders,
-  isOrderCarriedBy,
   readPassedOn,
-  saveOrders,
+  saveCarried,
   textsPassedTo,
 } from "../constitution/passedOnTable.ts";
 import {
@@ -246,6 +244,7 @@ export class OpenWork extends Context.Service<
       readonly openedAtMs?: number | undefined;
       readonly includeAllBots: boolean;
       readonly restsOnPassedWords?: boolean;
+      readonly namedOrders?: ReadonlyArray<string>;
     }) => Effect.Effect<OwnerMessagesOfJob | null>;
     readonly explainHolds?: (
       holds: ReadonlyArray<LineageHold>,
@@ -715,6 +714,22 @@ const make = Effect.gen(function* () {
     return yield* workersBehindMessages(sql, botThreadId, turn?.messages ?? []);
   });
 
+  const areOrdered = (botThreadId: ThreadId, workers: ReadonlyArray<string>, order: string) =>
+    store
+      .jobsOfBots([botThreadId])
+      .pipe(
+        Effect.map((jobs) =>
+          jobs.some(
+            (job) =>
+              workers.includes(job.thread_id) &&
+              jobOrigin(job) === OPEN_WORK_BY_OWNER &&
+              [job.merge_grant_json, job.job_grant_json].some(
+                (json) => parseStoredGrant(json)?.originRunId === order,
+              ),
+          ),
+        ),
+      );
+
   const jobsBehind = Effect.fn("OpenWork.jobsBehind")(function* (
     botThreadId: ThreadId,
     grant: LineageTaskGrant,
@@ -915,7 +930,9 @@ const make = Effect.gen(function* () {
     const starting = opensEntry && origin !== "owner" && !isOnlyAHold ? derivedGrant : undefined;
     const isByWords = starting?.wordsSinceMs !== undefined;
     const workersBefore =
-      starting === undefined ? [] : yield* workersBehind(reading, input.botThreadId, callerRun);
+      opensEntry && origin !== "owner"
+        ? yield* workersBehind(reading, input.botThreadId, callerRun)
+        : [];
     const behindJson =
       starting === undefined || isByWords
         ? undefined
@@ -931,7 +948,7 @@ const make = Effect.gen(function* () {
         ((yield* textsPassedTo(sql, input.botThreadId, input.threadId)).some(
           (text) => !ownerMessageWithholdsMerge(text),
         ) ||
-          (yield* isOrderCarriedBy(sql, input.botThreadId, workersBefore, starting.originRunId))));
+          (yield* areOrdered(input.botThreadId, workersBefore, starting.originRunId))));
     const isOrdered =
       derivedGrant !== undefined &&
       !isOnlyAHold &&
@@ -989,21 +1006,9 @@ const make = Effect.gen(function* () {
       },
       kind,
     );
-    if (derivedGrant !== undefined && isOrdered)
-      yield* saveOrders(
-        sql,
-        input.botThreadId,
-        input.threadId,
-        derivedGrant.originRunId,
-        workersBefore,
-      );
-    else if (opensEntry && origin !== "owner")
-      yield* inheritOrders(
-        sql,
-        input.botThreadId,
-        input.threadId,
-        yield* workersBehind(reading, input.botThreadId, callerRun),
-      );
+    const orderRunId = isOrdered && !isByWords ? derivedGrant?.originRunId : undefined;
+    if (orderRunId !== undefined || workersBefore.length > 0)
+      yield* saveCarried(sql, input.botThreadId, input.threadId, orderRunId, workersBefore);
     const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
     const isSettledAndPruned = row === undefined;
     const isNextJob = kind === "followUp" && (isSettledAndPruned || row.job_by_owner !== null);
@@ -2073,9 +2078,10 @@ const make = Effect.gen(function* () {
         ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
       const ownThreadIds = [...new Set([...workers, ...ours.map((job) => job.thread_id)])];
-      const threadIds = input.restsOnPassedWords
-        ? [...new Set([...ownThreadIds, ...(yield* carriersOfTheSameOrders(sql, ownThreadIds))])]
-        : ownThreadIds;
+      const carriers = input.restsOnPassedWords
+        ? yield* carriersOf(sql, [...bots], input.namedOrders ?? [])
+        : [];
+      const threadIds = [...new Set([...ownThreadIds, ...carriers])];
       const passedOn = yield* readPassedOn(sql, threadIds);
       const writers = input.restsOnPassedWords ? yield* botsThatWroteTo(sql, threadIds) : [];
       const writersHere = writers.flatMap(({ bot, environment }) =>

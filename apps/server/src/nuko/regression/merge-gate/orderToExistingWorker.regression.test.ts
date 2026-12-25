@@ -209,20 +209,24 @@ const orderAndRefusal = (one: OrderAndRefusal) =>
       const openedAtMs = pm(6, 2);
       const lastRunMs = isApart && toldTo === harbor ? pm(6, 1) : pm(4, 2);
       if (!isLinked) yield* opens(openedAtMs, lastRunMs);
-      const first = yield* world.checkWith(worker, undefined, undefined, isLinked, openedAtMs);
-      const said = first.ownerSaid ?? [];
-      const ownerMeant = said.map(({ messageId, text: words }) => ({
-        messageId,
-        ...(words === refusal
+      const read: Reading = (words) =>
+        words === refusal
           ? one.means
-          : ({
-              means: words === ORDER ? "orders" : words === LIFT ? "allows" : "nothing",
-            } as const)),
-      }));
-      const last = yield* world.checkWith(worker, ownerMeant, undefined, isLinked, openedAtMs);
-      return { verdict: verdict(last), said: said.map(({ text: words }) => words) };
+          : { means: words === ORDER ? "orders" : words === LIFT ? "allows" : "nothing" };
+      const last = yield* world.answerAll(worker, read, undefined, isLinked, openedAtMs);
+      return { verdict: verdict(last), said: last.listedTexts };
     }),
   );
+
+const writesFromAfar = (sql: SqlClient.SqlClient, worker: ThreadId) =>
+  sql`
+  INSERT INTO orchestration_v2_projection_messages
+    (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+  VALUES (${`from-afar-${worker}`}, ${worker}, 'run-afar', 'user', 0, '2026-12-23T22:00:00.000Z',
+    '2026-12-23T22:00:00.000Z', json_object('text', 'Go on.', 'createdBy', 'agent',
+      'nukoBotTurn', json_object('bot', 'Dock'),
+      'linkedSender', json_object('threadId', 'bot-dock', 'environmentId', 'env-dock')))
+`;
 
 const randomFrom = (seed: number) => {
   let state = seed + 1;
@@ -315,7 +319,9 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
           ? "Go on with it."
           : isBoth
             ? `${HANDED} And about the prices: "${pricesNo}"`
-            : HANDED;
+            : pick(4) === 0
+              ? `New work.\n> ${ORDER}\n\nRedesign the menu page.`
+              : HANDED;
         yield* hands(worker, at + 1000, route === "launch", isJoining, { text });
         yield* world.endTurn;
         steps.push(
@@ -330,21 +336,14 @@ const chainOfWorkers = (seed: number, isRefused = true) =>
         yield* world.endTurn;
         steps.push(`no to ${told}`);
       }
-      const checks = Effect.fnUntraced(function* (worker: ThreadId) {
-        const check = (ownerMeant?: ReadonlyArray<OwnerAnswer>) =>
-          world.checkWith(worker, ownerMeant, undefined, isLinked, pm(6));
-        const { ownerSaid = [] } = yield* check();
-        return yield* check(
-          ownerSaid.map(({ messageId, text }) => ({
-            messageId,
-            ...(text === refusal
-              ? { means: "holds" as const }
-              : text === pricesNo
-                ? { means: "otherJob" as const, job: prices }
-                : orders(text ?? "")),
-          })),
-        );
-      });
+      const read: Reading = (words) =>
+        words === refusal
+          ? { means: "holds" }
+          : words === pricesNo
+            ? { means: "otherJob", job: prices }
+            : orders(words);
+      const checks = (worker: ThreadId) =>
+        world.answerAll(worker, read, undefined, isLinked, pm(6));
       if (pick(2) === 0) {
         const to = pick(length);
         const isUnordered = (yield* checks(workers[to]!)).grantStatus === "unrequested";
@@ -1016,14 +1015,7 @@ describe("an order handed to a worker the Bot already has", () => {
             yield* world.endTurn;
             assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
             const sql = yield* SqlClient.SqlClient;
-            yield* sql`
-              INSERT INTO orchestration_v2_projection_messages
-                (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-              VALUES ('from-afar', ${menu}, 'run-afar', 'user', 0, '2026-12-23T22:00:00.000Z',
-                '2026-12-23T22:00:00.000Z', json_object('text', 'Go on.', 'createdBy', 'agent',
-                  'nukoBotTurn', json_object('bot', 'Dock'),
-                  'linkedSender', json_object('threadId', 'bot-dock', 'environmentId', 'env-dock')))
-            `;
+            yield* writesFromAfar(sql, menu);
             const checked = yield* world.check(menu, undefined, orders);
             assert.strictEqual(verdict(checked), ASKS);
             assert.include(checked.reasons.join(" "), "Another Bot also wrote to this worker");
@@ -1143,8 +1135,8 @@ describe("an order handed to a worker the Bot already has", () => {
           });
           yield* world.messages(next, "Next", pm(5, n) + 1000, false, { text: "Go on with it." });
           yield* world.endTurn;
-          assert.includeMembers(yield* listed(world, next), [refusal, ORDER], next);
           const checked = yield* world.check(next, undefined, read);
+          assert.includeMembers(checked.listedTexts, [refusal, ORDER], next);
           assert.strictEqual(verdict(checked), "waits: withheld", next);
         }
       }),
@@ -1187,6 +1179,34 @@ describe("an order handed to a worker the Bot already has", () => {
           const rows = yield* sql`SELECT by_owner FROM nuko_open_work WHERE thread_id = ${worker}`;
           assert.deepStrictEqual(rows, [{ by_owner: 0 }], name);
         }
+      }),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 does not connect two jobs through an instruction quoted beside both orders", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const instruction = "Run the tests before you show me anything.";
+        const otherOrder = "The checkout page needs a second look.";
+        for (const [n, words] of [instruction, otherOrder, ORDER].entries()) {
+          yield* world.says("owner", harbor, `turn-1-${n}`, words, pm(1, n));
+          yield* world.endTurn;
+        }
+        for (const [n, worker, order] of [
+          [0, checkout, otherOrder],
+          [1, menu, ORDER],
+        ] as const) {
+          yield* world.says("report", harbor, `turn-4-${n}`, "The build passed.", pm(4, n));
+          const text = `The owner wrote: "${order}" and "${instruction}"`;
+          yield* world.messages(worker, "Work", pm(4, n) + 1000, false, { text });
+          yield* world.endTurn;
+        }
+        const sql = yield* SqlClient.SqlClient;
+        yield* writesFromAfar(sql, checkout);
+        assert.strictEqual(verdict(yield* world.check(menu, undefined, orders)), MERGES);
+        const read: Reading = (text) => ({ means: text === otherOrder ? "orders" : "nothing" });
+        assert.strictEqual(verdict(yield* world.check(checkout, undefined, read)), ASKS);
       }),
     ),
   );

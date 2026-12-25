@@ -399,21 +399,42 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
       Effect.provideService(NukoBotChat, cards),
     );
 
-  const check = Effect.fnUntraced(function* (
+  const answerAll = Effect.fnUntraced(function* (
     worker: ThreadId,
+    read: Reading,
     path?: string,
-    read: Reading = atFaceValue,
+    isLinked?: boolean,
+    openedAtMs?: number,
   ) {
-    const { ownerSaid = [] } = yield* checkWith(worker, undefined, path);
-    return yield* checkWith(
-      worker,
-      ownerSaid.map(({ messageId }) => ({
-        messageId,
-        ...read(said.find(({ id }) => id === messageId)!.text),
-      })),
-      path,
-    );
+    const ownerMeant: Array<OwnerAnswer> = [];
+    const listed: Array<string> = [];
+    const listedTexts: Array<string> = [];
+    for (;;) {
+      const checked = yield* checkWith(
+        worker,
+        listed.length === 0 ? undefined : ownerMeant,
+        path,
+        isLinked,
+        openedAtMs,
+      );
+      const asked = (checked.ownerSaid ?? []).filter(
+        ({ messageId }) => !listed.includes(messageId),
+      );
+      if (asked.length === 0)
+        return listed.length > 0
+          ? { ...checked, listedTexts }
+          : { ...(yield* checkWith(worker, [], path, isLinked, openedAtMs)), listedTexts };
+      for (const { messageId } of asked) {
+        const { text } = said.find(({ id }) => id === messageId)!;
+        ownerMeant.push({ messageId, ...read(text) });
+        listed.push(messageId);
+        listedTexts.push(text);
+      }
+    }
   });
+
+  const check = (worker: ThreadId, path?: string, read: Reading = atFaceValue) =>
+    answerAll(worker, read, path);
 
   const endTurn = DateTime.now.pipe(
     Effect.map((now) => {
@@ -469,6 +490,7 @@ export const makeHoldWorld = (role: { readonly chief?: true } = {}) => {
     sendsToAnothersWorker,
     check,
     checkWith,
+    answerAll,
     endTurn,
     restartsInto,
     whileStillRunning,

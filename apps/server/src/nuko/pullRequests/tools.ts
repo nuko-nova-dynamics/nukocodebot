@@ -767,6 +767,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
           openedAtMs,
           includeAllBots: callerIsChief,
           restsOnPassedWords,
+          namedOrders: (input.ownerMeant ?? []).flatMap(({ messageId, means }) =>
+            means === "orders" ? [messageId] : [],
+          ),
         });
   if (ofJob === null) {
     return yield* new OrchestratorMcpFailure({
