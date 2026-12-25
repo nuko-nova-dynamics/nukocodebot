@@ -160,9 +160,8 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
           return [];
         const itemId = IdAllocator.derive.userTurnItem({ messageId: message.id });
         const item = records.turnItems.find(({ id }) => id === itemId);
-        const answerBy = item?.type === "user_message" ? item.nukoAnswerBy : undefined;
         const found = {
-          message: answerBy === undefined ? message : { ...message, nukoAnswerBy: answerBy },
+          message,
           byOwner,
           run,
           later: turn.slice(index + 1),

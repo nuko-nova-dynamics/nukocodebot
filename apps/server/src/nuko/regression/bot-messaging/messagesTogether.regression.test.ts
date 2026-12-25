@@ -485,6 +485,23 @@ describe("what workers and other Bots sent while a Bot was busy", () => {
   );
 
   // Regression for 541c7b1caf3
+  it.effect("541c7b1caf3 still says after a restart how each of two senders gets its answer", () =>
+    busyBot(
+      "two-senders-cut",
+      from(worker, "ALPHA?"),
+      from(second, "BRAVO?"),
+      finishes,
+      starts(/2 messages from 2 threads.*ALPHA.*BRAVO/su),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.advance("5 seconds"),
+      starts(
+        /^(?!.*closing text goes back).*you followed:.*Answer it with t3_thread_send \(threadId "thread:worker-one".*"ALPHA\?".*Answer it with t3_thread_send \(threadId "thread:worker-two".*"BRAVO\?"/su,
+      ),
+      assertTurnsStarted(2),
+    ),
+  );
+
+  // Regression for 541c7b1caf3
   it.effect(
     "541c7b1caf3 is named after a restart when the owner had replaced a turn that was never marked",
     () =>
