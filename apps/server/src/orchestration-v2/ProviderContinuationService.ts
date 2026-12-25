@@ -248,6 +248,8 @@ export const layer = Layer.effectDiscard(
           if (nukoNextTurnStarts(next, yield* DateTime.now)) {
             return yield* requests.offer({ ...request, delayMs: NUKO_JOIN_CHECK_MS });
           }
+          const nukoSources = [{ runId: completion.parentRunId }]; // nuko:
+          yield* nukoWithholdPrivateWake(sql, projection.thread, delivery.messageId, nukoSources); // nuko:
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",
             commandName: "dispatch",
