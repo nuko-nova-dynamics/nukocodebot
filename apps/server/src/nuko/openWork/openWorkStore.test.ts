@@ -1,4 +1,4 @@
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -6,10 +6,13 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { threadPullRequestKeyOf } from "../../sourceControl/threadPullRequests.ts";
+import { ensureBotWakeBatch } from "../botWakeBatch.ts";
 import { deriveTaskGrantFromOwnerTurn } from "../constitution/lineage.ts";
 import {
   ensureOpenWorkTable,
   expectRead,
+  jobOrigin,
   makeOpenWorkStore,
   OPEN_WORK_BY_OWNER,
   OPEN_WORK_NOT_OWNER,
@@ -19,6 +22,8 @@ import {
 import {
   reportedPullRequestLinkIdentity,
   stageReportedPullRequest,
+  WorkerCreatedPullRequest,
+  WorkerPullRequestObservation,
 } from "./reportedPullRequests.ts";
 
 const at = (minute: number) => `2026-11-29T14:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -66,7 +71,7 @@ it.effect(
       assert.isFalse(yield* store.transition(old.id, expectRead(old), "reported", at(4)));
       assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "ended");
 
-      // Closing the current round blocks both stale reopen and fresh follow-up opens.
+      // Closing the current round blocks a stale reopen and a replayed launch.
       const endedSecond = (yield* store.byKey("bot", "", "worker"))!;
       yield* store.transition(endedSecond.id, expectRead(endedSecond), "closed", at(5), {
         reason: "Dismissed by Alex.",
@@ -80,10 +85,25 @@ it.effect(
           at: at(6),
         }),
       );
-      assert.isFalse(yield* store.open(launch("run-3", 6), "followUp"));
       assert.isFalse(yield* store.open(launch("run-2", 7), "assignment"));
       assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "closed");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a new assignment brings its own origin; a follow-up keeps the one there", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureOpenWorkTable(sql);
+    const store = makeOpenWorkStore(sql);
+    const cameFrom = Effect.map(store.byKey("bot", "", "worker"), (row) => row!.came_from_json);
+    yield* store.open({ ...launch("run-1", 0), cameFromJson: "first" }, "assignment");
+    yield* store.open({ ...launch("run-2", 1), cameFromJson: "other" }, "followUp");
+    assert.strictEqual(yield* cameFrom, "first");
+    yield* store.open({ ...launch("run-3", 2), cameFromJson: "second" }, "assignment");
+    assert.strictEqual(yield* cameFrom, "second");
+    yield* store.open(launch("run-4", 3), "assignment");
+    assert.isNull(yield* cameFrom);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("a follow-up keeps who asked for the work; only a new assignment resets it", () =>
@@ -212,6 +232,161 @@ it.effect(
       assert.strictEqual(afterHold.length, 1);
       assert.include(afterHold[0]!.merge_grant_json ?? "", '"mergeWithheld":true');
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const workerId = ThreadId.make("worker");
+const projectId = ProjectId.make("proj-1");
+const pullRequest = (number: number) => ({
+  host: "github.com",
+  repository: "acme/web",
+  number,
+  url: `https://github.com/acme/web/pull/${number}`,
+  linkedAt: at(number),
+  source: "created" as const,
+  snapshot: null,
+});
+const creates = (sql: SqlClient.SqlClient, runId: string, ...numbers: ReadonlyArray<number>) => {
+  const links = numbers.map(pullRequest);
+  return stageReportedPullRequest(sql, { findThread: () => Effect.succeed(null) }, {
+    id: EventId.make(`ev-${runId}`),
+    type: "thread.pull-request-synced",
+    threadId: workerId,
+    occurredAt: DateTime.makeUnsafe(2_000),
+    payload: { projectId, archivedAt: null, deletedAt: null, pullRequests: links } as never,
+  } as never).pipe(
+    Effect.provideService(WorkerCreatedPullRequest, {
+      threadId: workerId,
+      runId: RunId.make(runId),
+      prKey: threadPullRequestKeyOf(links.at(-1)!),
+    }),
+  );
+};
+const merges = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  runId: string,
+  number: number,
+  minute: number,
+) {
+  const link = pullRequest(number);
+  const snapshots = [
+    { state: "open" as const, at: undefined },
+    { state: "merged" as const, at: at(minute), mergedAt: at(minute) },
+  ];
+  for (const snapshot of snapshots) {
+    const open = { archivedAt: null, deletedAt: null };
+    const worker = { ...open, projectId, pullRequests: [{ ...link, snapshot: { state: "open" } }] };
+    const owner = { ...open, botConfig: { enabled: true }, lineage: { parentThreadId: null } };
+    const findThread = (id: ThreadId) =>
+      Effect.succeed((id === workerId ? worker : owner) as never);
+    yield* stageReportedPullRequest(sql, { findThread }, {
+      id: EventId.make(`ev-${snapshot.state}`),
+      type: "thread.pull-request-link-updated",
+      threadId: workerId,
+      occurredAt: DateTime.makeUnsafe(at(minute)),
+      payload: { ...link, snapshot },
+    } as never).pipe(
+      Effect.provideService(WorkerPullRequestObservation, {
+        threadId: workerId,
+        prKey: threadPullRequestKeyOf(link),
+        linkedAt: link.linkedAt,
+        projectId,
+        originEventId: `ev-${runId}`,
+        linkIdentity: reportedPullRequestLinkIdentity(link as never),
+        state: snapshot.state,
+        at: snapshot.at,
+      }),
+    );
+  }
+});
+
+it.effect.each(["the owner", "nobody"] as const)(
+  "gives no pull request a new merge approval when a later job starts, after a job %s asked for",
+  (askedBy) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureOpenWorkTable(sql);
+      const store = makeOpenWorkStore(sql);
+      const settle = Effect.fnUntraced(function* (minute: number) {
+        const row = (yield* store.byKey("bot", "", "worker"))!;
+        yield* store.transition(row.id, expectRead(row), "reported", at(minute));
+      });
+      const boundTo = (number: number) =>
+        store
+          .byBotAndPullRequestUrl("bot", pullRequest(number).url)
+          .pipe(
+            Effect.map((rows) =>
+              rows.map((row) => [row.by_owner, row.merge_grant_json, row.pr_generation_matches]),
+            ),
+          );
+      const approval = serializeGrant(
+        deriveTaskGrantFromOwnerTurn({
+          byOwner: true,
+          originBotThreadId: ThreadId.make("bot"),
+          originRunId: "bot-run-1",
+          grantedAtMs: 1_000,
+          ownerMessage: "Yes, build and ship it.",
+        }),
+      );
+      yield* store.open(
+        askedBy === "the owner"
+          ? { ...launch("run-1", 0), byOwner: OPEN_WORK_BY_OWNER, mergeGrantJson: approval }
+          : launch("run-1", 0),
+        "assignment",
+      );
+      yield* creates(sql, "run-1", 1);
+      yield* settle(2);
+      assert.isTrue(yield* store.open(launch("run-2", 3), "followUp"));
+      yield* creates(sql, "run-2", 1, 2);
+      yield* settle(4);
+      const first =
+        askedBy === "the owner"
+          ? [OPEN_WORK_BY_OWNER, approval, 1]
+          : [OPEN_WORK_NOT_OWNER, null, 1];
+      assert.deepStrictEqual(yield* boundTo(1), [first]);
+      assert.deepStrictEqual(yield* boundTo(2), []);
+
+      yield* store.open({ ...launch("run-3", 5), byOwner: OPEN_WORK_BY_OWNER }, "followUp");
+      assert.deepStrictEqual(yield* boundTo(1), [first]);
+      yield* creates(sql, "run-3", 1, 2, 3);
+      assert.deepStrictEqual([yield* boundTo(2), yield* boundTo(3)], [[], []]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("tells of a first job's merged pull request after the owner changed its permission", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureOpenWorkTable(sql);
+    yield* ensureBotWakeBatch(sql);
+    const store = makeOpenWorkStore(sql);
+    const row = Effect.map(store.byKey("bot", "", "worker"), (found) => found!);
+    const ownerAllows = (runId: string, minute: number) =>
+      store.open(
+        {
+          ...launch(runId, minute),
+          byOwner: OPEN_WORK_BY_OWNER,
+          reconcileGrant: () => serializeGrant({ allowedInMinute: minute }),
+        },
+        "followUp",
+      );
+    const report = (minute: number) =>
+      Effect.flatMap(row, (found) =>
+        store.transition(found.id, expectRead(found), "reported", at(minute)),
+      );
+    yield* store.open(launch("run-1", 0), "assignment");
+    yield* ownerAllows("run-1", 1);
+    yield* creates(sql, "run-1", 2);
+    assert.lengthOf(yield* store.byBotAndPullRequestUrl("bot", pullRequest(2).url), 1);
+    yield* report(3);
+    yield* merges(sql, "run-1", 2, 4);
+    assert.deepStrictEqual(yield* sql`SELECT bot_thread_id, text FROM nuko_bot_wakes`, [
+      { bot_thread_id: "bot", text: `Worker PR #2 was merged.\n${pullRequest(2).url}` },
+    ]);
+
+    yield* store.open(launch("run-2", 5), "followUp");
+    assert.strictEqual(jobOrigin(yield* row), OPEN_WORK_NOT_OWNER);
+    yield* ownerAllows("run-2", 6);
+    assert.strictEqual(jobOrigin(yield* row), OPEN_WORK_BY_OWNER);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 const T0 = Date.UTC(2026, 11, 9, 14, 0, 0);

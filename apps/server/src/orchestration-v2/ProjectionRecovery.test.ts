@@ -27,6 +27,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result"; // nuko:
 import * as Deferred from "effect/Deferred";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -1827,6 +1828,37 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
     yield* orchestrator.recoverDelegatedTasks;
     yield* Deferred.succeed(activated, undefined);
     yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).runOnce();
+    // nuko: the result waits until the resumed turn runs or has ended.
+    const resumed = Option.getOrThrow(
+      yield* orchestrator.streamDomainEventsFrom(0).pipe(
+        Stream.filterMap((event) =>
+          event.type === "run.created" && event.payload.restartContinuationOfRunId === cut.id
+            ? Result.succeed(event.payload)
+            : Result.failVoid,
+        ),
+        Stream.runHead,
+      ),
+    );
+    yield* TestClock.adjust("1 second");
+    const statuses = Effect.map(orchestrator.getThreadProjection(parentThreadId), ({ runs }) =>
+      runs.map((run) => [run.status, run.restartContinuationOfRunId]),
+    );
+    assert.deepEqual(yield* statuses, [
+      ["cancelled", undefined],
+      ["starting", cut.id],
+    ]);
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("cut-parent:resumed-ends"),
+          type: "run.updated",
+          threadId: parentThreadId,
+          runId: resumed.id,
+          occurredAt: now,
+          payload: { ...resumed, status: "completed", startedAt: now, completedAt: now },
+        },
+      ],
+    });
     yield* orchestrator.streamDomainEventsFrom(0).pipe(
       Stream.filter(
         (event) =>
@@ -1836,18 +1868,13 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
       ),
       Stream.take(1),
       Stream.runDrain,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))), // nuko:
     );
-
-    const { runs } = yield* orchestrator.getThreadProjection(parentThreadId);
-    assert.deepEqual(
-      runs.map((run) => [run.status, run.restartContinuationOfRunId]),
-      [
-        ["cancelled", undefined],
-        ["starting", cut.id],
-        ["queued", undefined],
-      ],
-      "the cut turn's continuation runs, with the result queued behind it",
-    );
+    assert.deepEqual(yield* statuses, [
+      ["cancelled", undefined],
+      ["completed", cut.id],
+      ["starting", undefined],
+    ]);
   }).pipe(
     Effect.provide(
       ProviderReplayHarness.layerWithRegistry(

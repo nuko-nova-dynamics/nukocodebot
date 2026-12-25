@@ -1,17 +1,10 @@
 /** Shared fixtures for linkedWorkerWatches.test.ts and its moved regression tests. */
 import { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
-import {
-  OrchestratorMcpFailure,
-  type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts/orchestratorMcp";
+import type { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import { type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
-import {
-  followLinkedWorker,
-  makeLinkedRepairState,
-  repairLinkedItems,
-} from "./linkedWorkerWatches.ts";
+import { followLinkedWorker } from "./linkedWorkerWatches.ts";
 
 export const botThreadId = ThreadId.make("bot");
 
@@ -97,63 +90,4 @@ export const following = (watched: typeof followed = followed) => {
       },
     );
   return { wakes, ended, follow };
-};
-
-export const endedItem = (environmentId: EnvironmentId, id = `item-${environmentId}`) => ({
-  id,
-  round: 1,
-  botThreadId,
-  environmentId,
-  threadId: target.threadId,
-  runId: firstRun,
-  endedRunId: firstRun,
-  endedAtMs: 0,
-});
-
-export const repairing = (
-  items: ReadonlyArray<ReturnType<typeof endedItem>>,
-  reply: (
-    environmentId: EnvironmentId,
-  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>,
-) => {
-  const reads: string[] = [];
-  const resumed: string[] = [];
-  const watched: unknown[] = [];
-  const watches = new Map<ThreadId, ReadonlyArray<never>>();
-  const watch = { result: Effect.succeed([]) as Effect.Effect<ReadonlyArray<never>> };
-  const pass = (state = makeLinkedRepairState()) =>
-    repairLinkedItems(
-      {
-        readThread: (_scope, environmentId) =>
-          Effect.suspend(() => {
-            reads.push(environmentId);
-            return reply(environmentId);
-          }),
-      },
-      {
-        isBot: () => Effect.succeed(true),
-        linkedWatches: Effect.succeed(watches),
-        addWatch: (_bot, added) =>
-          watch.result.pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                watched.push(added);
-                watches.set(botThreadId, [{ ...added, addedAt: "" }] as never);
-              }),
-            ),
-          ),
-      },
-      {
-        linkedEndedItems: Effect.sync(() => items.filter((item) => !resumed.includes(item.id))),
-        linkedLiveItems: Effect.sync(() => items.filter((item) => resumed.includes(item.id))),
-        linkedResumed: (input) =>
-          Effect.sync(() => {
-            resumed.push(input.id);
-            return true;
-          }),
-      },
-      () => Effect.succeed(scope),
-      state,
-    );
-  return { reads, resumed, watched, watch, pass };
 };

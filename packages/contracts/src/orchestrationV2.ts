@@ -808,6 +808,8 @@ export function withMessageSenderNote(
     readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
     readonly nukoBotTurn?: NukoBotTurn | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
+    readonly nukoOwnWorker?: true | undefined; // nuko: the reading Bot launched the sender
+    readonly nukoNeedsAnswer?: boolean | undefined; // nuko: what the sender said
     readonly nukoAnswerBy?: "reply" | "tool" | undefined; // nuko:
   },
   text: string,
@@ -940,6 +942,8 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   awaited: Schema.optional(Schema.Literal(true)),
   /** The run that started this work, which can be earlier than the run this note is recorded on. */
   runId: Schema.optional(RunId),
+  /** nuko: someone closed the session it ran in; absent after a restart or a crash. */
+  nukoSessionClosed: Schema.optional(Schema.Literal(true)),
 });
 export type OrchestrationV2RestartCancelledBackgroundWork =
   typeof OrchestrationV2RestartCancelledBackgroundWork.Type;
@@ -995,6 +999,12 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+const NukoHolder = Schema.Struct({
+  // nuko:
+  providerThreadId: ProviderThreadId,
+  modelSelection: ModelSelection,
+});
+
 export const OrchestrationV2Run = Schema.Struct({
   nukoStandbyThrough: Schema.optional(PositiveInt), // nuko: standby history received by this run
   id: RunId,
@@ -1015,6 +1025,8 @@ export const OrchestrationV2Run = Schema.Struct({
   ), // nuko: why an agent's message had to queue, told to its sender
   nukoAutoBotReply: Schema.optional(Schema.Literal(true)), // nuko: a Bot's turn sent it by itself
   nukoHeldByRestart: Schema.optional(Schema.Literal(true)), // nuko: held by a restart, not by a person
+  nukoHeldSince: Schema.optional(Schema.String), // nuko: the same for all runs of one hold
+  nukoHolder: Schema.optional(NukoHolder), // nuko: it collects a report this agent holds
   nukoExecutionCwd: Schema.optional(Schema.String), // nuko: where the run's turn started
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
@@ -2454,7 +2466,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
       mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
-      /** nuko: about one of a Bot's own tools, so the Bot's chat shows it. */
+      /** nuko: for the owner, so the Bot's chat shows it: about one of its tools, or an open message. */
       nukoBotTool: Schema.optional(Schema.Literal(true)),
     }),
     Schema.Struct({
@@ -4072,6 +4084,8 @@ export const OrchestrationV2Command = Schema.Union([
     requireOwnerBotThreadId: Schema.optional(ThreadId),
     /** nuko: only the server sets it: this moves the Bot onto its backup model. */
     nukoOntoBackup: Schema.optional(NukoOntoBackup),
+    /** nuko: only the server sets it: the agent whose session holds this report. */
+    nukoHolder: Schema.optional(NukoHolder),
     /** nuko: automatic Bot reply marker; refused under lock when target is settled/archived/owned. */
     nukoAutoBotReply: Schema.optional(Schema.Boolean),
     commandId: CommandId,
@@ -4537,6 +4551,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+  }),
+  /** The agent took the message or answer, so a restart or failed turn no longer sends it again. */
+  Schema.Struct({
+    // nuko: hand-over confirmation command
+    type: Schema.Literal("message.delivery.confirm"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
   }),
   /**
    * A Bot never blocks on the user: its provider's blocking question becomes a message

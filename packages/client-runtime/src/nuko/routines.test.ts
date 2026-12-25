@@ -29,6 +29,16 @@ describe("routineRunStatus", () => {
       { status: "skipped", attention: false, summary: "Previous catch-up still running." },
     ],
     [
+      "quiet run on a mailbox that could not be seen",
+      { resultKind: "blind" as const, text: "Couldn't see alex@work.example since Dec 5." },
+      undefined,
+      {
+        status: "blind",
+        attention: false,
+        summary: "Couldn't see alex@work.example since Dec 5.",
+      },
+    ],
+    [
       "unhandled non-marker attention",
       { resultKind: "attention" as const, text: "Nothing changed.", handled: false },
       undefined,
@@ -57,6 +67,17 @@ describe("routineRunStatus", () => {
         attention: true,
         summary: "Waiting on signing key.",
       },
+    ],
+    [
+      "a heartbeat the server found news for, with no marker",
+      {
+        resultKind: "attention" as const,
+        text: "The backup ran.",
+        handled: false,
+        needsOwnerNow: true,
+      },
+      undefined,
+      { status: "needsYou", needsYou: "result", summary: "The backup ran." },
     ],
     [
       "another owner's NEEDS ALEX NOW, as the server decided",

@@ -2,7 +2,11 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Effect from "effect/Effect";
+
 import { type NukoLinkedBotReply } from "./linkedReply.ts";
+
+export const notTold = () => Effect.die("nobody should be told that this answer was lost");
 
 export const mac = EnvironmentId.make("env-mac");
 

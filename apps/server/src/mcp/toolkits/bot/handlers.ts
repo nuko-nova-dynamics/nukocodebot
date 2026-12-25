@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BotError, BotWatchTarget } from "@t3tools/contracts/bots";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as BotService from "../../../bots/BotService.ts";
 import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
@@ -24,7 +25,9 @@ import {
   SERVICE_ACCOUNTS_NOTE_SLUG,
 } from "../../../nuko/serviceAccounts.ts"; // nuko:
 import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
+import { nukoWakeForRun } from "../../../nuko/workflowEndWake.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
+import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BotToolkit } from "./tools.ts";
@@ -199,7 +202,10 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       const watches = yield* bots
         .addWatch(threadId, { ...target, reason: "manual" })
         .pipe(Effect.mapError(botFailure));
-      return { watches };
+      const workflows = yield* Effect.serviceOption(Workflows.Workflows);
+      if (!("workflowRunId" in target) || Option.isNone(workflows)) return { watches };
+      yield* nukoWakeForRun(bots, workflows.value, target.workflowRunId);
+      return { watches: yield* bots.watches(threadId) };
     }),
   ),
   t3_bot_watch_remove: McpToolAccess.actsAsCaller((input) =>

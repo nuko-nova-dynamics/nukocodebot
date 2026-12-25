@@ -40,6 +40,7 @@ import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
   htmlRenderFromToolItem,
+  sentListOnlyFromToolItem, // nuko:
   sentMessageFromToolItem,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
@@ -3324,8 +3325,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         }));
         yield* Effect.forEach(pages, (p, i) => mcp.recordHtmlRender(threadId, p, refs[i]!));
         const msgs = ["First mid-turn note", "Second mid-turn note"];
-        yield* Effect.forEach(msgs, (m) =>
-          mcp.recordToolResult(threadId, "send_to_user", { message: m }, { sentMessage: m }),
+        yield* Effect.forEach(msgs, (m, i) =>
+          mcp.recordToolResult(
+            threadId,
+            "send_to_user",
+            { message: m },
+            { sentMessage: m, ...(i === 1 ? { listOnly: true } : {}) }, // nuko: list only
+          ),
         );
         const td = (content: string, status: string) => ({ content, status });
         const tc = (tool: string, input: Record<string, unknown>) => ({
@@ -3502,6 +3508,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           }),
           msgs,
         );
+        // nuko: the flag reaches the item, or a Bot on OpenCode rings the owner's phone.
+        assert.deepEqual(dyn.filter(sentListOnlyFromToolItem).map(sentMessageFromToolItem), [
+          msgs[1],
+        ]);
         const execSend = dyn.findLast((i) => i.toolName === "execute");
         assert.deepEqual(toolOutputImages(execSend?.output), [
           { mimeType: "image/png", data: "iVBORw0KGgo=" },

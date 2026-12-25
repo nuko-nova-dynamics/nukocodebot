@@ -958,7 +958,10 @@ describe("the choice between now and later", () => {
     story(
       "queued",
       works,
-      assertSent(sender, reader, text, QUEUE, { delivery: "queued", happened: /turn of its own/u }),
+      assertSent(sender, reader, text, QUEUE, {
+        delivery: "queued",
+        happened: /after the current turn/u,
+      }),
       answers(reader, "Planned."),
       Story.turnStarts(reader, /changed to Friday/),
       Story.projection(reader, ({ runs }) => assert.lengthOf(runs, 2)),

@@ -1,3 +1,4 @@
+import { hasKeptCommand, nukoStopKeptCommands } from "../nuko/keptCommands/registry.ts"; // nuko:
 import { finishedLaunch as launchMarker } from "../nuko/autoSettle/dbGuards.ts"; // nuko:
 import { nukoPlanThreadProjectMove } from "../nuko/threadProjectMove/plan.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
@@ -11,6 +12,7 @@ import {
   nukoWaitsAfterRestart,
   nukoWaitsNotice,
 } from "../nuko/restartQueuedMessages.ts"; // nuko:
+import { nukoPausedQueueNotices, nukoWaitsInPausedQueue } from "../nuko/pausedQueue.ts"; // nuko:
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoForcePortableFork, nukoForkIsTypedByPerson } from "../nuko/forkAuthority.ts"; // nuko:
@@ -18,23 +20,42 @@ import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoRestingSince, nukoUnsettled } from "../nuko/restingRun.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoAnswerByField } from "../nuko/botChat/sharedTurn.ts"; // nuko:
+import { nukoMayTellOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import {
-  nukoCardAnswerPosition,
-  nukoIsQuestionAnswerMessage,
-} from "../nuko/botChat/answerMessage.ts"; // nuko:
+  nukoApprovalCountsIn,
+  nukoHoldsCardAnswer,
+  nukoOwnerPosition,
+  nukoOwnerSends,
+  nukoOwnersWaiting,
+  nukoPhoneSendIsAuto,
+} from "../nuko/ownerJoins.ts"; // nuko:
+import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
+import {
+  nukoCutTurnResumesFirst,
+  nukoIsOwnersNextMessage,
+  nukoIsOwnersOwnStop,
+  nukoOwnersNextRun,
+  nukoRunsNextHoweverTheTurnEnds,
+  nukoUsageLimitResetMs,
+} from "../nuko/ownerRunsNext.ts"; // nuko:
+import { nukoEventsAlong, nukoMessagesAlong } from "../nuko/messagesTogether.ts"; // nuko:
+import { makeNukoStillUnread, nukoCameWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { nukoHistorySession } from "../nuko/botChat/answerTaken.ts"; // nuko:
-import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
+import { nukoBackupMayTake, nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import {
   nukoWithoutRefusedAnswers,
   type NukoAnswerHistoryOptions,
 } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
+import { nukoQueuedNewsIsOver } from "../nuko/queuedNews.ts"; // nuko:
 import { nukoTakesUpdates } from "../nuko/waitingUpdate.ts"; // nuko:
 import {
   nukoPostFlushFallbackSafe,
   nukoShouldDropMaintenanceDispatch,
 } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoNextTurnStarts } from "../nuko/nextTurnStarts.ts"; // nuko:
 import { nukoMessageSkills, nukoRunsAsCommand } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
@@ -207,6 +228,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
@@ -367,6 +389,7 @@ import {
   nukoStillOnBackup,
 } from "../nuko/backupContinuation.ts"; // nuko:
 import { nukoFollowsModel, nukoPickTime, nukoThreadAfter } from "../nuko/modelPick.ts"; // nuko:
+import { nukoHeldElsewhere, nukoNextRun } from "../nuko/heldReports.ts"; // nuko:
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -672,6 +695,8 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /** nuko: starts the queue as the end of `failedRunId` does, once a Bot's backup left that turn. */
+  readonly nukoStartQueue: (threadId: ThreadId, failedRunId: RunId) => Effect.Effect<void>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -740,6 +765,8 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
     delivery?: { readonly messageId: MessageId; readonly runId: RunId },
   ) => Effect.Effect<void>;
+  /** nuko: waits for the hand-over of the answer this command gave, true once the agent took it. */
+  readonly awaitAnswerTaken: (commandId: CommandId) => Effect.Effect<boolean>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -990,6 +1017,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
     case "runtime-request.delivery.confirm": // nuko:
+    case "message.delivery.confirm": // nuko:
     case "runtime-request.release-to-message":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
@@ -1404,9 +1432,10 @@ function worktreeSetupPending(
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
-  return queuedRunsInDeliveryOrder(projection).find(
+  const ready = queuedRunsInDeliveryOrder(projection).filter(
     (run) => run.queueHeld !== true && !pullRequestWatchWakeAwaitsRead(projection, run),
-  );
+  ); // nuko:
+  return nukoNextRun(ready, projection.messages); // nuko:
 }
 
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
@@ -1435,6 +1464,9 @@ function queuedRunModelSelection(
   run: OrchestrationV2Run,
 ): ModelSelection {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  if (run.nukoHolder !== undefined)
+    return (nukoHeldElsewhere(projection.thread, run.nukoHolder) ?? projection.thread) // nuko:
+      .modelSelection;
   return followsCurrentConversation(message) || nukoFollowsModel(projection.thread, message) // nuko:
     ? projection.thread.modelSelection
     : run.modelSelection;
@@ -2064,7 +2096,12 @@ function uniqueSessions(
 }
 
 const nukoWithoutWorkspaceHold = (run: OrchestrationV2Run): OrchestrationV2Run => {
-  const { nukoWorkspaceHeld: _workspace, nukoHeldByRestart: _restart, ...rest } = run;
+  const {
+    nukoWorkspaceHeld: _workspace,
+    nukoHeldByRestart: _restart,
+    nukoHeldSince: _since,
+    ...rest
+  } = run;
   return rest;
 }; // nuko: separates workspace holds from holds the user set
 
@@ -2073,9 +2110,14 @@ const nukoClearedQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
   queueHeld: false,
 }); // nuko: releasing any hold also clears the workspace reason
 
-const nukoManualQueueHold = (run: OrchestrationV2Run): OrchestrationV2Run => ({
+const nukoManualQueueHold = (run: OrchestrationV2Run, at?: DateTime.Utc): OrchestrationV2Run => ({
   ...nukoWithoutWorkspaceHold(run),
   queueHeld: true,
+  ...(at !== undefined && (run.queueHeld !== true || run.nukoWorkspaceHeld === true)
+    ? { nukoHeldSince: DateTime.formatIso(at) }
+    : run.nukoHeldSince === undefined
+      ? {}
+      : { nukoHeldSince: run.nukoHeldSince }),
 }); // nuko: a user or provider hold replaces a workspace hold
 
 function rootProviderThreadsForProvider(
@@ -2114,6 +2156,13 @@ function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
   );
 }
 
+// nuko: the target's own reports are already in its session.
+const nukoHandsOver = (
+  run: OrchestrationV2Run,
+  target: OrchestrationV2ProviderThread | undefined,
+) =>
+  isHandoffSourceRun(run) && (run.nukoHolder === undefined || run.providerThreadId !== target?.id);
+
 function lastDeliveredRunForProviderThread(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
@@ -2121,6 +2170,7 @@ function lastDeliveredRunForProviderThread(
   return projection.runs.findLast(
     (run) =>
       isHandoffSourceRun(run) &&
+      run.nukoHolder === undefined && // nuko: it read no prompt
       run.providerThreadId === providerThreadId &&
       (run.status === "completed" ||
         projection.providerTurns.some(
@@ -2128,6 +2178,38 @@ function lastDeliveredRunForProviderThread(
         )),
   );
 }
+
+// nuko: only then can this session have missed a turn.
+const nukoSharesThread = (
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">,
+  reader: OrchestrationV2ProviderThread,
+) =>
+  projection.providerThreads.some(
+    (other) =>
+      other.appThreadId === projection.thread.id &&
+      other.ownerNodeId === null &&
+      other.providerInstanceId !== reader.providerInstanceId,
+  );
+
+// nuko: what other providers did here since this session last read a prompt. A schedule's side
+// conversation is not part of it.
+const nukoMissedWork = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "turnItems">,
+  reader: OrchestrationV2ProviderThread,
+) => {
+  if (startedByScheduledFreshRun(projection, reader)) return false;
+  const since = Math.max(
+    contextBoundaryOrdinal(projection) - 1,
+    lastDeliveredRunForProviderThread(projection, reader.id)?.ordinal ?? 0,
+  );
+  return projection.runs.some(
+    (run) =>
+      isHandoffSourceRun(run) &&
+      run.ordinal > since &&
+      run.providerInstanceId !== reader.providerInstanceId &&
+      !isScheduledFreshRun(run, projection.turnItems),
+  );
+};
 
 type DyingNativeSubagent = {
   readonly projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "subagents" | "turnItems">;
@@ -2185,6 +2267,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const path = yield* Path.Path;
   // nuko: a Bot's page save refuses a skill its home project already has.
   const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const nukoSql = yield* SqlClient.SqlClient; // nuko: finds queued news the thread learned meanwhile
   const nukoEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nukoLocalEnvironmentId = Option.isNone(nukoEnvironment)
     ? Effect.succeed<string | undefined>(undefined)
@@ -2425,8 +2508,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
     options?: { readonly includeDetachedCommands?: boolean },
   ) {
+    // nuko: settlement sweeps probe every minute, which must not keep an idle session open.
     const session = yield* providerSessions
-      .get(detaching.id)
+      .get(detaching.id, { touchActivity: false })
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(session)) return false;
     const runtime = session.value;
@@ -2448,6 +2532,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
     }
     return false;
+  });
+
+  const hasDetachedWork = (threadId: ThreadId) => providerSessions.hasDetachedWork(threadId); // nuko:
+  /** nuko: the rule idle release follows, for every other close no person asked for. */
+  const threadRunsWork = Effect.fn("Orchestrator.threadRunsWork")(function* (threadId: ThreadId) {
+    const records = yield* projectionStore
+      .getThreadRecords(threadId, ["providerSessions", "providerThreads"])
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    for (const session of records.providerSessions) {
+      if (yield* sessionHasBackgroundWork(session, records.providerThreads)) return true;
+    }
+    return yield* hasDetachedWork(threadId);
   });
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -2748,6 +2844,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const withIds = yield* Effect.forEach(events, (event) => makeSystemEvent(event));
       yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
     });
+  const nukoStillUnread = makeNukoStillUnread(nukoSql, writeSystemEvents); // nuko:
 
   const completionDeliveryRun = (
     projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
@@ -3310,6 +3407,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   };
   let nukoArmWorkspaceHoldTimer: (threadId: ThreadId) => Effect.Effect<void, never, never> = () =>
     Effect.void; // nuko: assigned once the queue starter can be called back
+  const nukoStartReport = (threadId: ThreadId, queuedRunId: RunId): Effect.Effect<void> =>
+    Effect.suspend(() => startNextQueuedRun(threadId, { queuedRunId })).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
 
   const changesProviderThread = (
     thread: OrchestrationV2AppThread,
@@ -3327,6 +3428,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return effects.find((effect) => effect.status === "pending" || effect.status === "running");
   });
 
+  const nukoStopOf = (threadId: ThreadId, runId: RunId) =>
+    projectionStore
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["run_interrupt_request"],
+        turnItemRunIds: [runId],
+      })
+      .pipe(
+        Effect.map(
+          ({ turnItems }) =>
+            turnItems.flatMap((item) =>
+              item.type === "run_interrupt_request" && item.status !== "cancelled" ? [item] : [],
+            )[0],
+        ),
+      ); // nuko:
+
+  // nuko: a usage limit delays what the owner wrote to a Bot until its reset, never longer.
+  const nukoLimitTimers = yield* FiberMap.make<ThreadId>();
+  const nukoStartAtLimitReset = Effect.fn("Orchestrator.nukoStartAtLimitReset")(function* (
+    projection: OrchestrationV2ThreadProjection,
+  ) {
+    const threadId = projection.thread.id;
+    const next = nukoOwnersNextRun(projection);
+    if (next === undefined) return;
+    const now = yield* DateTime.now;
+    const nowMs = DateTime.toEpochMillis(now);
+    const { instanceId } = queuedRunModelSelection(projection, next);
+    const limited = usageLimitHoldsQueue(projection, instanceId, now);
+    const resetMs = limited ? nukoUsageLimitResetMs(projection, instanceId) : nowMs;
+    if (resetMs === undefined) return;
+    // Auto-resume can still be turned off, so look again until the cut turn went on.
+    const startMs =
+      limited && nukoCutTurnResumesFirst(projection) ? Math.max(resetMs, nowMs + 60_000) : resetMs;
+    const start = threadDispatch.withLock(
+      threadId,
+      readCommandProjection(threadId).pipe(
+        Effect.map(nukoOwnersNextRun),
+        Effect.flatMap((run) =>
+          run === undefined ? Effect.void : nukoStartReport(threadId, run.id),
+        ),
+      ),
+    );
+    // Short sleeps, because a machine that slept past the reset resumes a long one late.
+    const untilReset = Effect.gen(function* () {
+      for (;;) {
+        const left = startMs - DateTime.toEpochMillis(yield* DateTime.now);
+        if (left <= 0) return;
+        yield* Effect.sleep(Math.min(left, 60_000));
+      }
+    });
+    yield* FiberMap.run(
+      nukoLimitTimers,
+      threadId,
+      untilReset.pipe(
+        Effect.andThen(start.pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(nukoScope))),
+      ),
+    );
+  });
+
   // Queue positions only order messages within their lane. Keep Send now ahead of older
   // notifications until the rewind waiter has reacquired the thread lock.
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
@@ -3342,6 +3501,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
         readonly nukoForceWorkspaceStart?: boolean; // nuko:
+        /** The Bot's backup model decides first whether it continues the failed turn. */
+        readonly nukoBackupDecides?: boolean; // nuko:
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
@@ -3383,7 +3544,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       while (
         storedQueuedRun !== undefined &&
         (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
-          (yield* isStaleQueuedReminder(projection, storedQueuedRun)))
+          (yield* isStaleQueuedReminder(projection, storedQueuedRun)) ||
+          (yield* nukoQueuedNewsIsOver(nukoSql, storedQueuedRun, projection.messages))) // nuko:
       ) {
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
@@ -3416,6 +3578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (storedQueuedRun === undefined) {
         return;
       }
+      const nukoReport = storedQueuedRun.nukoHolder !== undefined; // nuko:
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -3433,7 +3596,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           options?.userStarted === true ? undefined : yield* DateTime.now,
         )
       ) {
-        return;
+        const nukoResetMs = nukoUsageLimitResetMs(projection, queuedRun.providerInstanceId);
+        const nukoLimitIsOver =
+          queuedMessage !== undefined &&
+          nukoRunsNextHoweverTheTurnEnds(projection.thread, queuedMessage) &&
+          nukoResetMs !== undefined &&
+          nukoResetMs <= DateTime.toEpochMillis(yield* DateTime.now) &&
+          !nukoCutTurnResumesFirst(projection); // nuko:
+        if (!nukoLimitIsOver) {
+          yield* nukoStartAtLimitReset(projection); // nuko:
+          return;
+        }
       }
       // Waits without a hold: lowering the thread's mode starts the queue again.
       if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
@@ -3475,6 +3648,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (failureClass === "provider_error" || failureClass === "transport_error")
             ? scheduledRunTaskId(failedRun, projection.turnItems)
             : undefined;
+        // nuko: a Bot works on after a failed turn, so what the owner wrote gets a turn of its own.
+        const nukoOwners = new Set(
+          projection.messages
+            .filter((message) => nukoRunsNextHoweverTheTurnEnds(projection.thread, message))
+            .map((message) => message.id),
+        );
         const unheld =
           worktreeMissing || instanceDisabled
             ? []
@@ -3486,6 +3665,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   run.queueHeld !== true &&
                   message !== undefined &&
                   (isBufferedProviderNotification(message) ||
+                    nukoOwners.has(message.id) || // nuko:
                     (run.freshContext === true &&
                       failedTaskId !== undefined &&
                       message.scheduledTaskId === failedTaskId))
@@ -3501,10 +3681,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: nukoManualQueueHold(run), // nuko:
+              payload: nukoManualQueueHold(run, now), // nuko:
             })),
         );
-        return unheld.length > 0;
+        // nuko: the second pass starts this one, unless the backup decides about the failed turn first
+        const nukoNext = nukoNextRun(unheld, projection.messages);
+        const nukoAwaitsBackup =
+          options?.nukoBackupDecides === true &&
+          failedRun !== null &&
+          nukoBackupMayTake(projection.thread, failedRun);
+        return (
+          nukoNext !== undefined && !(nukoAwaitsBackup && nukoOwners.has(nukoNext.userMessageId))
+        );
       }
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
@@ -3594,10 +3782,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         freshContext,
       );
       const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
+      // nuko: this session became active again without reading what another provider did.
+      const nukoMayMiss =
+        !nukoReport &&
+        !freshContext &&
+        activeProviderThread !== undefined &&
+        nukoSharesThread(projection, activeProviderThread) &&
+        (yield* projectionStore.nukoWorkedElsewhere(activeProviderThread, threadId));
+      if (nukoMayMiss) projection = yield* readCommandProjection(threadId);
+      const nukoMissedTurns = nukoMayMiss && nukoMissedWork(projection, activeProviderThread); // nuko:
       // Read at delivery: another instance may have compacted since this run reserved its session.
       const retiredByCompaction = yield* readProviderThreadsRetiredByCompaction(projection);
       // A run queued before a fresh run started is bound to the conversation that run left behind.
       const followsLatestContext =
+        !nukoReport && // nuko: only its own session holds the output
         !freshContext &&
         (followsCurrent ||
           storedProviderThread.providerInstanceId !== queuedRun.providerInstanceId ||
@@ -3611,7 +3809,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !startedByScheduledFreshRun(projection, activeProviderThread)));
       const targetProviderThread = followsLatestContext
         ? activeProviderThread?.providerInstanceId === queuedRun.providerInstanceId &&
-          !providerThreadPredatesBoundary(activeProviderThread, contextBoundary)
+          !providerThreadPredatesBoundary(activeProviderThread, contextBoundary) &&
+          !retiredByCompaction.has(activeProviderThread.id) // nuko:
           ? activeProviderThread
           : rootProviderThreadsForProvider(
               projection,
@@ -3680,11 +3879,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rewindStarts.set(threadId, start);
         return;
       }
-      const selectionChanged = !modelSelectionsEqual(
-        projection.thread.modelSelection,
-        queuedRun.modelSelection,
-      );
+      const selectionChanged =
+        !nukoReport && // nuko:
+        !modelSelectionsEqual(projection.thread.modelSelection, queuedRun.modelSelection);
       const activeProviderDiffers =
+        !nukoReport && // nuko:
         activeProviderThread !== undefined &&
         activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId;
       // The picker may already have moved ahead of the native conversation.
@@ -3776,6 +3975,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !workspaceHoldTimedOut && // nuko:
         (switchPlan?.transition.type === "restart_and_resume" || busyWorkspaceSession) // nuko:
       ) {
+        // nuko: a session is busy with a report until that is collected, so it goes first
+        const nukoWaiting = nukoReport
+          ? undefined
+          : projection.runs.find(
+              (run) =>
+                run.status === "queued" &&
+                run.queueHeld !== true &&
+                run.nukoHolder !== undefined &&
+                !usageLimitHoldsQueue(projection, run.providerInstanceId, now),
+            );
+        if (nukoWaiting !== undefined) return yield* nukoStartReport(threadId, nukoWaiting.id);
         yield* Effect.logInfo(
           "Holding the queue: the replaced provider session still runs background work",
           { threadId, runId: queuedRun.id, providerSessionIds: Array.from(busySessionIds) },
@@ -3791,7 +4001,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               occurredAt: now,
               payload: busyWorkspaceSession // nuko:
                 ? { ...run, queueHeld: true, nukoWorkspaceHeld: true as const }
-                : nukoManualQueueHold(run),
+                : nukoManualQueueHold(run, now), // nuko:
             })),
         );
         if (busyWorkspaceSession) yield* nukoArmWorkspaceHoldTimer(threadId); // nuko:
@@ -3810,6 +4020,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         switchPlan?.instanceChanged === true &&
         switchPlan.transition.type === "restart_and_resume" &&
         activeProviderThread !== undefined &&
+        !retiredByCompaction.has(activeProviderThread.id) && // nuko:
         activeProviderThread.nativeThreadRef !== null;
       const deliveryProviderThread = canResumeAcrossInstances
         ? {
@@ -3831,22 +4042,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
       const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-      const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+      const nukoReader = canResumeAcrossInstances ? activeProviderThread : targetProviderThread; // nuko:
+      const latestHandoffRun = projection.runs.findLast((run) => nukoHandsOver(run, nukoReader)); // nuko:
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
-        queuedProviderThread.id,
+        nukoReader?.id ?? queuedProviderThread.id, // nuko:
       );
       const coveredRuns =
+        nukoReport || // nuko:
         freshContext ||
-        canResumeAcrossInstances ||
+        (canResumeAcrossInstances && !nukoMissedTurns) || // nuko:
+        (nukoReader !== undefined && startedByScheduledFreshRun(projection, nukoReader)) || // nuko:
         latestHandoffRun === undefined ||
         // A schedule's private run can be the latest one here while the conversation is elsewhere.
         (!activeProviderDiffers &&
+          !nukoMissedTurns && // nuko:
           latestHandoffRun.providerInstanceId === queuedRun.providerInstanceId)
           ? []
           : projection.runs.filter(
               (run) =>
-                isHandoffSourceRun(run) &&
+                nukoHandsOver(run, nukoReader) && // nuko:
                 run.ordinal >= contextBoundary &&
                 run.ordinal > (targetLastCompletedRun?.ordinal ?? 0) &&
                 run.ordinal <= latestHandoffRun.ordinal,
@@ -4215,11 +4430,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
-      const nukoThread = nukoThreadAfter(
-        projection.thread,
-        queuedRun.modelSelection,
-        nukoPickTime(queuedMessage),
-      ); // nuko:
+      // nuko: what other threads sent meanwhile begins this turn too. "Send now" names one message.
+      const nukoAlong =
+        options?.queuedRunId === undefined
+          ? yield* nukoMessagesAlong(
+              nukoSql,
+              projection,
+              { run: queuedRun, message: queuedMessage },
+              (run) => queuedRunModelSelection(projection, run),
+            )
+          : [];
+      const nukoThread = nukoReport
+        ? undefined
+        : nukoThreadAfter(projection.thread, queuedRun.modelSelection, nukoPickTime(queuedMessage)); // nuko:
       yield* writeSystemEvents(
         [
           ...(nukoThread !== undefined // nuko:
@@ -4364,6 +4587,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: startingRun,
           },
+          ...nukoEventsAlong(
+            projection,
+            { run: startingRun, message: queuedMessage },
+            nukoAlong,
+            now,
+          ), // nuko:
         ],
         [
           ...sessionsToDetach.map((session) => ({
@@ -4610,7 +4839,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .map((message) => message.id),
     );
     const now = yield* DateTime.now;
-    const released = held.filter((run) => unattended.has(run.userMessageId));
+    const released = held.filter(
+      (run) =>
+        unattended.has(run.userMessageId) ||
+        // nuko: a question was answered once; only the restart that cut its delivery holds it.
+        (run.nukoHeldByRestart === true && run.userMessageId.startsWith("async-answer:")),
+    );
     if (released.length === 0) return;
     yield* writeSystemEvents(
       released.map((run) => ({
@@ -4746,6 +4980,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
+  // nuko: a hand-over that returned was taken; one that failed or was cancelled was not.
+  const awaitAnswerTaken = Effect.fn("Orchestrator.awaitAnswerTaken")(
+    function* (commandId: CommandId) {
+      const handOver = (yield* effectOutbox.listByCommandId(commandId)).find(
+        ({ request }) => request.type === "runtime-request.respond",
+      );
+      if (handOver === undefined) return false;
+      yield* effectOutbox.awaitSettled(handOver.id);
+      return Option.exists(
+        yield* effectOutbox.get(handOver.id),
+        ({ status }) => status === "succeeded",
+      );
+    },
+    (effect) => Effect.orElseSucceed(effect, () => false),
+  );
+
   // A launch without a message prepares its worktree with no run to queue behind. A message
   // waits before taking the dispatch locks that binding needs, rather than start in the checkout.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
@@ -4822,14 +5072,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         message === undefined ||
         message.runId !== run.id ||
         isActiveRun(run) ||
-        (yield* awaitsCheckpointCapture(run))
+        (yield* awaitsCheckpointCapture(run)) ||
+        // nuko: a send that beats the run-end reaction leaves it what the agent may be taking.
+        (runIds === undefined &&
+          (yield* effectOutbox.listUnsettledSteerEffectIds(threadId, message.id)).length > 0)
       ) {
         continue;
       }
+      if (!(yield* nukoStillUnread(item))) continue; // nuko: its turn ran without marking it as read
       const firstSteer = firstSteers.get(message.id);
       // Stop drops user steers. An unread launch result joins the held queue instead.
       if (
         item.type === "user_message" &&
+        !nukoRunsNextHoweverTheTurnEnds(projection.thread, message) && // nuko:
+        !nukoCameWithTheStart(item) && // nuko: it only waited in the queue
         (yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
       ) {
         yield* nukoDropPendingSteerCommit(threadId, message.id); // nuko:
@@ -4897,7 +5153,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (left, right) =>
         left.afterRunOrdinal - right.afterRunOrdinal || left.item.ordinal - right.item.ordinal,
     );
-    for (const { run, message, afterRunOrdinal } of placed) {
+    for (const { run, message, afterRunOrdinal, item } of placed) {
       // nuko:
       const followUp = {
         type: "message.dispatch",
@@ -4921,7 +5177,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
-        ...nukoCopyBotTurn(message), // nuko:
+        ...nukoCopyBotTurn(
+          item.type === "user_message" && nukoCameWithTheStart(item)
+            ? { ...message, nukoAnswerBy: item.nukoAnswerBy }
+            : message,
+        ), // nuko: alone again, it is answered as it was before it stood with others
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed
@@ -6361,7 +6621,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       if (
         origin === "auto-settle" &&
-        (yield* delegateCommandHoldsSettlement(thread, projection).pipe(mapDispatchError(command)))
+        ((yield* delegateCommandHoldsSettlement(thread, projection).pipe(
+          mapDispatchError(command),
+        )) ||
+          (yield* threadRunsWork(command.threadId))) // nuko:
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -8811,9 +9074,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdAt: now,
           updatedAt: now,
         };
+        // nuko: for every agent, or a restart before it took the message would lose it.
         const awaitingReceipt =
           messageInput.providerTurnId !== null &&
-          session.reportsSteerAcceptance &&
           message.delegatedCompletion === undefined &&
           (message.notification === undefined || isLaunchCompletion(message));
         const turnItem: OrchestrationV2TurnItem = {
@@ -9519,8 +9782,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return runs.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? source;
   });
 
+  // nuko: only a receipt proves that the agent read a message in a running turn.
+  const nukoConfirmsReading = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerThreads">,
+    runId: RunId,
+  ) {
+    const run = projection.runs.find((candidate) => candidate.id === runId);
+    const providerSessionId = projection.providerThreads.find(
+      (row) => row.id === run?.providerThreadId,
+    )?.providerSessionId;
+    if (providerSessionId == null) return false;
+    const session = yield* providerSessions
+      .get(providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    return Option.isSome(session) && session.value.reportsSteerAcceptance === true;
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    sent: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>, // nuko:
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
@@ -9528,6 +9807,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly askingProviderThreadId?: ProviderThreadId | undefined;
     },
   ) {
+    const command = nukoPhoneSendIsAuto(sent); // nuko:
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -9580,11 +9860,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !nukoIsBot(projection.thread) &&
         (projection.thread.groupedUnderThreadId === senderBotId ||
           projection.thread.linkOrigin?.nukoBotThreadId === senderBotId);
+      // nuko: only that its question got no answer, and not twice in a row, or the two would loop
+      const nukoTellsOwnWorker =
+        ownedBySenderBot &&
+        (yield* nukoMayTellOwnWorker(
+          senderBotId,
+          command,
+          projectionStore
+            .getThreadRecords(command.threadId, ["messages"], {
+              messageRoles: ["user"],
+              orderMessagesByArrival: true,
+              recentMessageLimit: 1,
+            })
+            .pipe(
+              Effect.map(({ messages }) => messages.at(-1)),
+              mapDispatchError(command),
+            ),
+        ));
       if (
         projection.thread.settledOverride === "settled" ||
         projection.thread.settledAt != null ||
         projection.thread.archivedAt != null ||
-        ownedBySenderBot
+        (ownedBySenderBot && !nukoTellsOwnWorker)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9660,10 +9957,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const askingProviderThreadId = askingSession?.id;
     const launchNotice = isLaunchCompletion(command);
     let stoppedFollowUp = false;
+    // nuko: what the owner wrote is sent again however the turn ended; only their own Stop holds it
+    let nukoReplacedByTheOwner = false;
+    let nukoSentAt: DateTime.Utc | undefined;
+    const nukoRequeued =
+      command.steerFollowUpOfRunId !== undefined &&
+      nukoRunsNextHoweverTheTurnEnds(projection.thread, command); // nuko:
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
-      stoppedFollowUp =
-        source !== undefined && (yield* stopReachedRun(command, command.threadId, source.id));
+      const nukoOnlyWaited = nukoCameWithTheStart(
+        yield* projectionStore
+          .getTurnItem({
+            threadId: command.threadId,
+            itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+          })
+          .pipe(mapDispatchError(command)),
+      );
+      const nukoNeverDropped = nukoRequeued || nukoOnlyWaited; // nuko: a Stop drops only steers
+      if (nukoOnlyWaited)
+        nukoSentAt = projection.messages.find(({ id }) => id === command.messageId)?.createdAt;
+      const nukoStop =
+        nukoNeverDropped && source !== undefined
+          ? yield* nukoStopOf(command.threadId, source.id).pipe(mapDispatchError(command))
+          : undefined;
+      nukoReplacedByTheOwner = nukoStop !== undefined && nukoIsOwnersNextMessage(nukoStop); // nuko:
+      stoppedFollowUp = nukoNeverDropped
+        ? nukoStop !== undefined && nukoIsOwnersOwnStop(nukoStop) // nuko:
+        : source !== undefined && (yield* stopReachedRun(command, command.threadId, source.id));
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -9672,7 +9992,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (stoppedFollowUp && !launchNotice)
+        (stoppedFollowUp && !launchNotice && !nukoNeverDropped) // nuko:
       ) {
         yield* emit(
           events,
@@ -9701,6 +10021,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
       command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;
+    // nuko: this session became active again without reading what another provider did.
+    const nukoReader = dispatchProviderThread(projection, command, command.freshContext === true);
+    const nukoMayMiss =
+      askingSession === undefined &&
+      command.nukoHolder === undefined &&
+      command.freshContext !== true &&
+      nukoReader !== undefined &&
+      nukoSharesThread(projection, nukoReader) &&
+      (yield* projectionStore
+        .nukoWorkedElsewhere(nukoReader, command.threadId)
+        .pipe(mapDispatchError(command)));
     // A provider switch or a steer changing models can create a new native thread.
     // Its handoff reaches back to the last delivery on that thread.
     if (
@@ -9722,6 +10053,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (provider.providerInstanceId !== destination.instanceId ||
               provider.providerInstanceId !== queuedDestination.instanceId),
         ) ||
+        nukoMayMiss || // nuko:
         (command.notification === undefined &&
           command.delegatedCompletion === undefined &&
           projection.runs.some(
@@ -9730,6 +10062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
+    const nukoMissedTurns = nukoMayMiss && nukoMissedWork(projection, nukoReader); // nuko:
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
       const failure = latestRootProviderFailure(source ?? null, projection.turnItems);
@@ -10051,7 +10384,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
-    let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    const nukoHeld = nukoHeldElsewhere(projection.thread, command.nukoHolder); // nuko:
+    let modelSelection =
+      command.modelSelection ?? nukoHeld?.modelSelection ?? projection.thread.modelSelection; // nuko:
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -10139,6 +10474,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nukoWaitsFor = refusal;
         dispatchMode = { type: "queue_after_active" };
       }
+    }
+    // nuko: a card's answer that nobody confirms to have read runs next instead. A turn that is
+    // only starting has no session to ask yet: the answer is checked again when it runs.
+    const nukoTargetId =
+      dispatchMode.type === "steer_active" ? dispatchMode.targetRunId : undefined;
+    const nukoTarget = projection.runs.find((run) => run.id === nukoTargetId);
+    if (
+      nukoTarget !== undefined &&
+      nukoTarget.status !== "preparing" &&
+      nukoTarget.status !== "starting" &&
+      nukoIsQuestionAnswerMessage(command.messageId) &&
+      nukoIsOwnerMessage(command) &&
+      !(yield* nukoConfirmsReading(projection, nukoTarget.id))
+    )
+      dispatchMode = { type: "queue_after_active" };
+    // nuko: the owner's messages arrive in the order they were sent, so none joins past an earlier
+    // one that waits. When that one is about to join, this one joins after it.
+    let nukoJoinsAfterEarlier = false;
+    if (
+      dispatchMode.type === "steer_active" &&
+      command.deliveryIntent === "auto" &&
+      nukoOwnerSends(command)
+    ) {
+      const queued = projection.runs.filter((run) => run.status === "queued");
+      const waiting = nukoOwnersWaiting(
+        queued,
+        queued.length === 0
+          ? new Map()
+          : yield* projectionStore
+              .getMessagesById(
+                command.threadId,
+                queued.map((run) => run.userMessageId),
+              )
+              .pipe(mapDispatchError(command)),
+      );
+      nukoJoinsAfterEarlier = waiting.length > 0;
+      if (waiting.some((run) => run.steerWhenReadyRunId !== nukoTarget?.id))
+        dispatchMode = { type: "queue_after_active" };
     }
     // An agent's automatic send must not overtake its own earlier message still queued
     // (e.g. behind /compact), or the agent receives them out of send order. A message it
@@ -10483,6 +10856,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
       }
+      // nuko: the turn this result was sent into ended meanwhile, so its sender tries again.
+      if (
+        delegatedCompletion !== undefined &&
+        dispatchMode.type !== "steer_active" &&
+        nukoNextTurnStarts(projection, yield* DateTime.now)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The next turn is starting. Delegated completion delivery joins it once it runs.",
+        });
+      }
     }
     const notification =
       command.manualContinuationOfRunId === undefined
@@ -10553,9 +10938,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
       if (
-        (target?.status === "preparing" ||
-          target?.status === "starting" ||
-          (target?.status === "running" &&
+        target !== undefined && // nuko:
+        (nukoJoinsAfterEarlier || // nuko:
+          target.status === "preparing" ||
+          target.status === "starting" ||
+          (target.status === "running" &&
             !projection.providerTurns.some(
               (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
             ))) &&
@@ -10576,8 +10963,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .get(target.providerInstanceId)
             .pipe(mapDispatchError(command));
           const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
-          // nuko: an agent's message never joins by a restart, so this one waits.
-          if (nukoSendNow && !capabilities.turns.supportsActiveSteering) nukoWaitsFor = "turn";
+          // nuko: only an explicit steer of the owner joins by a restart, so any other one waits.
+          if (
+            (nukoSendNow && !capabilities.turns.supportsActiveSteering) ||
+            (command.deliveryIntent === "auto" &&
+              (!capabilities.turns.supportsActiveSteering ||
+                !modelSelectionsEqual(target.modelSelection, modelSelection) ||
+                (command.attachments.length > 0 &&
+                  capabilities.turns.activeSteeringAcceptsAttachments === false)))
+          )
+            nukoWaitsFor = "turn";
           else {
             yield* commandPolicy
               .decideSteeringExecution({
@@ -10639,7 +11034,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The session was checked above; the projection may have been read again since.
     const activeProviderThread =
       askingProviderThreadId === undefined
-        ? dispatchProviderThread(projection, { ...command, delegatedCompletion }, freshContext)
+        ? (projection.providerThreads.find(
+            ({ id }) => id === command.nukoHolder?.providerThreadId, // nuko:
+          ) ??
+          dispatchProviderThread(projection, { ...command, delegatedCompletion }, freshContext))
         : projection.providerThreads.find((candidate) => candidate.id === askingProviderThreadId);
     const activeRun = projection.runs.find(isActiveRun);
     // Messages after failed or stopped worktree setup must wait for a worktree,
@@ -10949,15 +11347,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Card answers and fresh task occurrences must not inherit another message's hold.
       // Stop on the active turn still holds answers, scheduled runs and buffered wakes.
       const skipsInheritedHold =
-        !worktreeSetupUnresolved &&
-        activeRun !== undefined &&
-        queueIsHeld &&
-        ((sentByUserFromClient && options?.preserveQueueHold) ||
-          (command.createdBy === "agent" && command.creationSource === "provider") ||
-          (freshContext &&
-            command.scheduledTaskId !== undefined &&
-            command.scheduledTaskId === scheduledRunTaskId(activeRun, projection.turnItems))) &&
-        !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+        (nukoRequeued && !worktreeSetupUnresolved && !queueIsWorkspaceHeld) || // nuko:
+        (!worktreeSetupUnresolved &&
+          activeRun !== undefined &&
+          queueIsHeld &&
+          ((sentByUserFromClient && options?.preserveQueueHold) ||
+            (command.createdBy === "agent" && command.creationSource === "provider") ||
+            (freshContext &&
+              command.scheduledTaskId !== undefined &&
+              command.scheduledTaskId === scheduledRunTaskId(activeRun, projection.turnItems))) &&
+          !(yield* stopReachedRun(command, command.threadId, activeRun.id)));
       const existingItem =
         projection.turnItems.find(
           (item) => item.type === "user_message" && item.messageId === command.messageId,
@@ -10970,7 +11369,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
               })
               .pipe(mapDispatchError(command)));
-      let steerFollowUpQueuePosition = nukoCardAnswerPosition(projection, command); // nuko:
+      const nukoPosition = nukoOwnerPosition(projection, command); // nuko:
+      let steerFollowUpQueuePosition = nukoPosition; // nuko:
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
@@ -10992,9 +11392,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               )
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
+        if (nukoPosition !== undefined && nukoPosition < steerFollowUpQueuePosition)
+          steerFollowUpQueuePosition = nukoPosition; // nuko: before every Bot's message
+        const nukoFront = queuedRunsInDeliveryOrder(projection)[0]; // nuko:
+        if (nukoReplacedByTheOwner && nukoFront?.id === nukoOwnersNextRun(projection)?.id)
+          steerFollowUpQueuePosition = Math.max(
+            steerFollowUpQueuePosition,
+            (nukoFront?.queuePosition ?? nukoFront?.ordinal ?? 0) + 1,
+          ); // nuko: the message that replaced the turn goes first
       }
-      // nuko:
-      if (command.createdBy === "agent" && (nukoSendNow || command.creationSource === "mcp"))
+      const nukoOwnerNow = nukoOwnerSends(command); // nuko: what they send shows why it waits
+      if (
+        nukoOwnerNow ||
+        (command.createdBy === "agent" && (nukoSendNow || command.creationSource === "mcp"))
+      )
         nukoWaitsFor ??=
           steerWhenReadyRunId !== undefined
             ? "starting"
@@ -11005,7 +11416,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : activeRun !== undefined &&
                     (yield* stopReachedRun(command, command.threadId, activeRun.id))
                   ? "stopping"
-                  : nukoSendNow
+                  : nukoSendNow || nukoOwnerNow // nuko:
                     ? "turn"
                     : undefined;
       const run: OrchestrationV2Run = {
@@ -11023,6 +11434,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         ...(nukoWaitsFor === undefined ? {} : { nukoWaitsFor }), // nuko:
         ...(command.nukoAutoBotReply === true ? { nukoAutoBotReply: true as const } : {}), // nuko:
+        ...(command.nukoHolder === undefined ? {} : { nukoHolder: command.nukoHolder }), // nuko:
         ...(nukoResting === undefined ? {} : { nukoRestingSince: nukoResting }), // nuko:
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides (Bots follow continueAfterRestart).
         ...(nukoHoldOnRestart || // nuko:
@@ -11144,7 +11556,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,
         streaming: false,
-        createdAt: now,
+        createdAt: nukoSentAt ?? now, // nuko: a message back in the queue was sent when it was sent
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(askingProviderThreadId === undefined ? {} : { askingProviderThreadId }),
@@ -11330,11 +11742,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
-    const nukoThread = nukoThreadAfter(
-      projection.thread,
-      modelSelection,
-      command.nukoOntoBackup ?? (command.modelSelection === undefined ? undefined : now),
-    ); // nuko:
+    const nukoThread =
+      command.nukoHolder === undefined
+        ? nukoThreadAfter(
+            projection.thread,
+            modelSelection,
+            command.nukoOntoBackup ?? (command.modelSelection === undefined ? undefined : now),
+          )
+        : undefined; // nuko:
     if (nukoThread !== undefined) {
       yield* emit(
         events,
@@ -11372,7 +11787,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
-    const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
+    // nuko: latestHandoffRun is read below, because it depends on the target session.
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
@@ -11380,6 +11795,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const isProviderSwitch =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
+    const nukoHandover = isProviderSwitch || nukoMissedTurns; // nuko:
     // Account overlays share native history. Selection commands may already
     // have updated the app thread, so classify against the native thread's owner.
     const providerSwitchPlan = isProviderSwitch
@@ -11399,8 +11815,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command))
       : null;
+    const nukoRetired =
+      nukoMissedTurns &&
+      activeProviderThread !== undefined &&
+      (yield* readProviderThreadsRetiredByCompaction(projection)).has(activeProviderThread.id); // nuko:
     const canResumeAcrossInstances =
       !freshContext &&
+      !nukoRetired && // nuko:
       isProviderSwitch &&
       activeProviderThread.nativeThreadRef !== null &&
       providerSwitchPlan?.transition.type === "restart_and_resume";
@@ -11436,7 +11857,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       pendingForkTransfer === undefined &&
       pendingMergeBackTransfer === undefined &&
-      (!isProviderSwitch || freshContext)
+      (!nukoHandover || freshContext) // nuko:
     ) {
       const reusableProviderThread = freshContext ? undefined : activeProviderThread;
       const adapter = yield* providerAdapters.get(modelSelection.instanceId).pipe(
@@ -11539,6 +11960,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
+        ...(command.nukoHolder === undefined ? {} : { nukoHolder: command.nukoHolder }), // nuko:
         queuePosition: null,
         requestedAt: now,
         startedAt: null,
@@ -11919,7 +12341,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
     const targetProviderThread =
-      isProviderSwitch && !canResumeAcrossInstances
+      nukoRetired || (isProviderSwitch && !canResumeAcrossInstances) // nuko:
         ? rootProviderThreadsForProvider(
             projection,
             modelSelection.instanceId,
@@ -12196,12 +12618,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread === undefined
         ? undefined
         : lastDeliveredRunForProviderThread(projection, targetProviderThread.id);
+    const latestHandoffRun = projection.runs.findLast((run) =>
+      nukoHandsOver(run, targetProviderThread),
+    ); // nuko:
     const providerSwitchCoveredRuns =
-      !isProviderSwitch || canResumeAcrossInstances || latestHandoffRun === undefined
+      !nukoHandover || // nuko:
+      (canResumeAcrossInstances && !nukoMissedTurns) || // nuko:
+      latestHandoffRun === undefined
         ? []
         : projection.runs.filter(
             (run) =>
-              isHandoffSourceRun(run) &&
+              nukoHandsOver(run, targetProviderThread) && // nuko:
               run.ordinal >= contextBoundary &&
               run.ordinal >
                 (requiresFullProviderSwitchContext ? 0 : (targetLastCompletedRun?.ordinal ?? 0)) &&
@@ -12212,7 +12639,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
     const providerSwitchInheritedItems =
-      isProviderSwitch &&
+      nukoHandover && // nuko:
       !canResumeAcrossInstances &&
       providerSwitchNeedsFullContext &&
       contextBoundary === 0 &&
@@ -15299,6 +15726,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ...answerSender, // nuko:
               }
             : undefined;
+      // nuko: saved as delivered, an answer the agent never took would be lost with its turn. Only
+      // a thread that accepts messages can send it again.
+      const replyWaits =
+        userReply !== undefined &&
+        runtimeRequest.kind === "user_input" &&
+        providerSessionId !== null &&
+        requestNode?.runId != null &&
+        !isProviderNativeSubagentThread(
+          yield* projectionStore.getThread(command.threadId).pipe(mapDispatchError(command)),
+        );
       if (userReply !== undefined) {
         const { messageId } = userReply;
         // Record the reply for every client without dispatching a prompt to the parent agent.
@@ -15353,10 +15790,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
                 ),
               ),
-            status: "completed",
+            status: replyWaits ? "pending" : "completed", // nuko:
             title: null,
             startedAt: now,
-            completedAt: now,
+            completedAt: replyWaits ? null : now, // nuko:
             updatedAt: now,
             type: "user_message",
             messageId,
@@ -15535,6 +15972,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
             ...(answerContext.live === undefined ? {} : { answers: answerContext.live }), // nuko:
+            ...(replyWaits ? { messageId: userReply.messageId } : {}), // nuko:
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
@@ -15572,6 +16010,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { ...request, deliveryStatus: "delivered" },
     });
   });
+
+  // nuko: the agent took it. A message that already waits as its own turn is no longer a steer.
+  const dispatchMessageDeliveryConfirm = Effect.fn("Orchestrator.dispatchMessageDeliveryConfirm")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "message.delivery.confirm" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const item = yield* projectionStore
+        .getTurnItem({
+          threadId: command.threadId,
+          itemId: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+        })
+        .pipe(mapDispatchError(command));
+      if (item === null || !isUnreadSteer(item)) return;
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: { ...item, status: "completed", completedAt: now, updatedAt: now },
+      });
+    },
+  );
 
   /**
    * Respond resolves the request before delivery, and a failed delivery cannot
@@ -15883,6 +16352,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return yield* unattendedRefusal;
     }
+    // nuko: a card's answer joins only when its reading is confirmed, and one that waits for a turn
+    // of its own only where it counts. Nobody else writes in a turn that is all the owner's and
+    // holds one.
+    const nukoIsCardAnswer =
+      nukoIsQuestionAnswerMessage(queuedMessage.id) && nukoIsOwnerMessage(queuedMessage);
+    if (
+      target !== undefined &&
+      isActiveRun(target) &&
+      (nukoIsCardAnswer
+        ? (queuedRun.explicitQueue === true && !nukoApprovalCountsIn(projection, target.id)) ||
+          !(yield* nukoConfirmsReading(projection, target.id))
+        : !nukoIsOwnerMessage(queuedMessage) && nukoHoldsCardAnswer(projection, target.id))
+    )
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: nukoIsCardAnswer
+          ? "This answer counts only in a turn of its own, so it runs when this turn ends." // nuko:
+          : "This turn holds an approval, so the message stays queued and runs after it.",
+      });
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
       target !== undefined &&
@@ -17444,12 +17933,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const pendingItems = (yield* Ref.get(events)).flatMap((event) =>
       event.type === "turn-item.updated" ? [event.payload] : [],
     );
-    if (
-      pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request") ||
-      (yield* stopReachedRun(command, thread.id, run.id))
-    ) {
+    if (pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request"))
       return;
-    }
+    // nuko: the owner's Stop stays on record, also when an agent had stopped the run first.
+    const nukoRecorded = yield* nukoStopOf(thread.id, run.id).pipe(mapDispatchError(command));
+    const nukoOwnerStopsNow = nukoIsOwnersOwnStop({
+      stoppedBy: command.stoppedBy,
+      message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
+    });
+    if (nukoRecorded !== undefined && (!nukoOwnerStopsNow || nukoIsOwnersOwnStop(nukoRecorded)))
+      return;
     yield* emit(
       events,
       command,
@@ -17467,10 +17960,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: run.id,
         nodeId: run.rootNodeId,
         providerThreadId: run.providerThreadId,
-        providerTurnId: null,
+        providerTurnId: nukoRecorded?.providerTurnId ?? null, // nuko:
         nativeItemRef: null,
         parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems }),
+        ordinal:
+          nukoRecorded?.ordinal ??
+          (yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems })), // nuko:
         status: "completed",
         title: "Interrupt requested",
         startedAt: now,
@@ -17479,6 +17974,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "run_interrupt_request",
         message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
         ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+        ...(nukoRecorded?.unresponsiveAt === undefined
+          ? {}
+          : { unresponsiveAt: nukoRecorded.unresponsiveAt }), // nuko:
       },
     });
   });
@@ -17625,6 +18123,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const bufferedMessageIds = new Set(
       queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
     );
+    const nukoKeepsWaiting = new Set(
+      nukoIsOwnersOwnStop({
+        stoppedBy: input.command.stoppedBy,
+        message: input.command.reason ?? RUN_STOPPED_BY_USER_REASON,
+      })
+        ? []
+        : queuedMessages
+            .filter((message) => nukoRunsNextHoweverTheTurnEnds(thread, message))
+            .map((message) => message.id),
+    ); // nuko:
     for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
@@ -17657,18 +18165,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             runId: run.id,
             providerInstanceId: run.providerInstanceId,
             occurredAt: input.now,
-            payload: nukoManualQueueHold(run),
+            payload: nukoManualQueueHold(run, input.now), // nuko:
           });
         }
         continue;
       }
+      if (nukoKeepsWaiting.has(run.userMessageId)) continue; // nuko:
       yield* emitEvent({
         type: "run.updated",
         threadId: thread.id,
         runId: run.id,
         providerInstanceId: run.providerInstanceId,
         occurredAt: input.now,
-        payload: nukoManualQueueHold(run), // nuko:
+        payload: nukoManualQueueHold(run, input.now), // nuko:
       });
     }
     const pullRequests = thread.pullRequests ?? [];
@@ -18161,6 +18670,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
 
     const emitEvent = emit(events, command);
+    // nuko: a run keeps one request, so an agent's later one must not hide the owner's Stop.
+    const nukoFirstStop = yield* nukoStopOf(command.threadId, run.id).pipe(
+      mapDispatchError(command),
+    );
+    const nukoOwnerStoppedFirst = nukoFirstStop !== undefined && nukoIsOwnersOwnStop(nukoFirstStop);
     const interruptRequestItem: OrchestrationV2TurnItem = {
       id: idAllocator.derive.runSignalTurnItem({
         runId: run.id,
@@ -18180,8 +18694,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: now,
       updatedAt: now,
       type: "run_interrupt_request",
-      message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
-      ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+      ...(nukoOwnerStoppedFirst
+        ? { message: RUN_STOPPED_BY_USER_REASON }
+        : {
+            message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
+            ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+          }), // nuko:
     };
 
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
@@ -19521,7 +20039,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // timer keeps their process pinned.
           if (
             progress.state !== "result_available" ||
-            child.providerThreads.some((thread) => (thread.pendingBackgroundTasks ?? []).length > 0)
+            child.providerThreads.some(
+              (thread) => (thread.pendingBackgroundTasks ?? []).length > 0,
+            ) ||
+            (yield* hasDetachedWork(childThreadId)) // nuko:
           )
             return;
           const { providerSessions } = yield* projectionStore.getThreadRecords(childThreadId, [
@@ -20569,6 +21090,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
         if (
+          hasKeptCommand(thread.id) || // nuko: settling would end it
           thread.settledOverride === "settled" ||
           (thread.settledOverride === "active" &&
             (command.settledAt === undefined ||
@@ -20576,7 +21098,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               DateTime.isLessThanOrEqualTo(thread.snoozedUntil, yield* DateTime.now))) ||
           thread.botConfig != null ||
           (projectionStore.hasOutstandingLaunch !== undefined &&
-            (yield* projectionStore.hasOutstandingLaunch(thread.id))) ||
+            (yield* projectionStore.hasOutstandingLaunch(thread.id, undefined, true))) || // nuko: an unlinked launch can still report
           DateTime.toEpochMillis(thread.updatedAt) > DateTime.toEpochMillis(command.snapshotAt)
         ) {
           return yield* new OrchestratorDispatchError({
@@ -21213,6 +21735,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "runtime-request.delivery.confirm": // nuko:
         yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
         break;
+      case "message.delivery.confirm": // nuko:
+        yield* dispatchMessageDeliveryConfirm(command, events);
+        break;
       case "runtime-request.release-to-message":
         yield* dispatchRuntimeRequestReleaseToMessage(command, events, effects);
         break;
@@ -21455,7 +21980,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* mapDispatchError(command)(
         requeueUnreadSteers(command.threadId).pipe(
-          Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
+          Effect.andThen(
+            startNextQueuedRun(command.threadId, {
+              latestRunEnded: true,
+              nukoBackupDecides: command.manualContinuationOfRunId !== undefined, // nuko:
+            }),
+          ),
         ),
       );
     }
@@ -21505,6 +22035,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
             cause._tag === "OrchestratorNewerMessageError" || // nuko:
+            (command.type === "message.dispatch" && command.nukoAutoBotReply === true) || // nuko:
             (command.type === "thread.auto-settle" &&
               command.strictAutoSettle === true &&
               cause._tag === "OrchestratorDispatchError") // nuko:
@@ -21749,7 +22280,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.handoff === null || command.handoff.state === "failed"))
     ) {
       yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, { latestRunEnded: true }),
+        startNextQueuedRun(command.threadId, {
+          latestRunEnded: true,
+          nukoBackupDecides: command.type === "message.dispatch", // nuko:
+        }),
       );
     }
 
@@ -21785,7 +22319,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // committed move must drop the launch failure of the workspace it left.
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
     const [command] = args;
-    const dispatch = dispatchCommandWithReceipt(...args);
+    const dispatch = dispatchCommandWithReceipt(...args).pipe(
+      Effect.tap((result) => Effect.sync(() => nukoStopKeptCommands(command, result))), // nuko:
+    );
     if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
     return dispatch.pipe(
       Effect.tap((result) => {
@@ -22198,6 +22734,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         logged,
       );
   };
+  // nuko: a Bot whose own queue is on hold hears nothing: a turn there would release what Stop holds
+  const nukoSayQueuePaused = Effect.fn("Orchestrator.nukoSayQueuePaused")(
+    function* (threadId: ThreadId, since: string) {
+      const notices = yield* threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const { runs, thread } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+            runStatuses: ["queued"],
+            includeLatestExecutedRun: true,
+          });
+          const messages = yield* projectionStore.getMessagesById(
+            threadId,
+            runs.map((queued) => queued.userMessageId),
+          );
+          const queued = queuedRunsInDeliveryOrder({ runs, messages: [...messages.values()] });
+          return nukoPausedQueueNotices(thread, queued, messages, latestExecutedRun(runs), since);
+        }),
+      );
+      for (const notice of notices)
+        yield* threadDispatch.withLock(
+          notice.threadId,
+          Effect.gen(function* () {
+            const held = yield* projectionStore.getHeldQueuedRuns(notice.threadId);
+            if (held.length === 0) yield* nukoTellBot(notice); // nuko:
+          }),
+        );
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not say that a paused queue holds a message", { cause }),
+    ),
+  );
+  // nuko: the notices a server stop cut off
+  const nukoSayPausedBefore = Effect.fn("Orchestrator.nukoSayPausedBefore")(function* (
+    threadId: ThreadId,
+  ) {
+    const held = (yield* projectionStore.getHeldQueuedRuns(threadId)).filter(
+      nukoWaitsInPausedQueue,
+    );
+    const pauses = new Set(held.flatMap(({ nukoHeldSince }) => nukoHeldSince ?? []));
+    yield* Effect.forEach(pauses, (since) => nukoSayQueuePaused(threadId, since), {
+      discard: true,
+    });
+  });
   // Only these reactions tell a parent about its child before a restart; a dropped one leaves its task running.
   const updateDelegatedParentTask = Effect.fn("Orchestrator.updateDelegatedParentTask")(function* (
     childThreadId: ThreadId,
@@ -22236,6 +22815,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stored.event.type !== "run.updated") return;
       const threadId = stored.event.threadId;
       const run = stored.event.payload;
+      const nukoSince = nukoWaitsInPausedQueue(run) ? run.nukoHeldSince : undefined; // nuko:
+      if (nukoSince !== undefined) yield* nukoSayQueuePaused(threadId, nukoSince); // nuko:
       // Take parent and child locks sequentially, never nested: delegation holds the parent
       // while writing child events, so nesting parent inside child would invert the order.
       // The keyed semaphores are neither reentrant nor deadlock-aware.
@@ -22290,6 +22871,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           ),
         );
+        // nuko: what the agent took at the last moment is recorded before the rest is queued.
+        if (run.status === "completed")
+          yield* effectOutbox
+            .listUnsettledSteerEffectIds(threadId, undefined, run.id)
+            .pipe(
+              Effect.flatMap(Effect.forEach(effectOutbox.awaitSettled, { discard: true })),
+              Effect.ignore,
+              Effect.timeoutOption("10 seconds"),
+            );
         yield* threadDispatch
           .withLock(
             threadId,
@@ -22314,6 +22904,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   yield* startNextQueuedRun(threadId, {
                     endedRunId: run.id,
                     ...(run.status === "failed" ? { failedRunId: run.id } : {}),
+                    nukoBackupDecides: true, // nuko:
                   });
                 }),
               ),
@@ -22447,14 +23038,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               checkedSteers.set(threadId, turn.runAttemptId);
             const nukoSentBy = yield* projectionStore.getMessagesById(
               threadId,
-              pending.map((queued) => queued.userMessageId),
-            ); // nuko:
+              [run, ...pending].map((queued) => queued.userMessageId), // nuko:
+            );
+            // nuko: what the owner sent later never joins past an earlier one that could not.
+            const nukoOpener = nukoSentBy.get(run.userMessageId);
+            let nukoOwnerStillWaits = false;
             for (const queued of pending) {
-              yield* dispatchWithReceiptEffect({
+              // nuko: an agent's message here neither waits for the owner's nor holds one back.
+              const nukoSent = nukoSentBy.get(queued.userMessageId);
+              const nukoByOwner = nukoSent !== undefined && nukoIsOwnerMessage(nukoSent);
+              if (nukoByOwner && nukoOwnerStillWaits) continue;
+              const nukoJoined = yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",
-                ...(nukoSentBy.get(queued.userMessageId)?.createdBy === "agent"
+                ...(nukoSentBy.get(queued.userMessageId)?.createdBy === "agent" ||
+                (nukoOpener !== undefined && !nukoIsOwnerMessage(nukoOpener))
                   ? { unattended: true as const }
-                  : {}), // nuko: an agent's message never restarts or stops the turn it joins
+                  : {}), // nuko: no agent's message, and none in an agent's turn, restarts that turn
                 commandId: CommandId.make(
                   `command:deferred-steer:${queued.id}:${run.id}:${turn.runAttemptId}`,
                 ),
@@ -22462,14 +23061,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 queuedRunId: queued.id,
                 targetRunId: run.id,
               }).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to deliver a deferred steer", {
-                    threadId,
-                    runId: queued.id,
-                    cause,
-                  }),
+                Effect.as(true), // nuko:
+                Effect.catchCause(
+                  (cause) =>
+                    Effect.logWarning("Failed to deliver a deferred steer", {
+                      threadId,
+                      runId: queued.id,
+                      cause,
+                    }).pipe(Effect.as(false)), // nuko:
                 ),
               );
+              if (nukoByOwner && !nukoJoined) nukoOwnerStillWaits = true; // nuko:
             }
           },
           (effect, stored) => threadDispatch.withLock(stored.event.threadId, effect),
@@ -22727,7 +23329,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       runId: run.id,
                       providerInstanceId: run.providerInstanceId,
                       occurredAt: now,
-                      payload: { ...nukoManualQueueHold(run), nukoHeldByRestart: true as const }, // nuko:
+                      payload: {
+                        ...nukoManualQueueHold(run),
+                        nukoHeldByRestart: true as const,
+                      }, // nuko:
                     })),
                 );
                 return;
@@ -22754,6 +23359,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getRecoveryThreadIds("nuko-restart-holds")
       .pipe(
         Effect.flatMap(Effect.forEach(nukoSayWhatWaits, { discard: true })),
+        Effect.ignoreCause({ log: true }),
+      ); // nuko:
+    yield* projectionStore
+      .getRecoveryThreadIds("nuko-paused-queues")
+      .pipe(
+        Effect.flatMap(Effect.forEach(nukoSayPausedBefore, { discard: true })),
         Effect.ignoreCause({ log: true }),
       ); // nuko:
   });
@@ -23048,6 +23659,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return threadDispatch.withLock(threadId, effect);
     }), // nuko:
+    // nuko: like the end of a turn, but no longer waiting for the Bot's backup
+    nukoStartQueue: Effect.fn("OrchestratorV2.nukoStartQueue")(
+      function* (threadId, failedRunId) {
+        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+          runStatuses: ["preparing", "starting", "running", "waiting"],
+          includeLatestExecutedRun: true,
+        });
+        if (latestExecutedRun(runs)?.id !== failedRunId) return;
+        yield* requeueUnreadSteers(threadId);
+        yield* startNextQueuedRun(threadId, { latestRunEnded: true });
+      },
+      (effect, threadId) =>
+        threadDispatch.withLock(threadId, effect).pipe(Effect.ignoreCause({ log: true })),
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,
@@ -23258,6 +23883,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
     ),
     awaitActiveSteerDelivery,
+    awaitAnswerTaken, // nuko:
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {
         return projectionStore
@@ -23416,6 +24042,7 @@ export const layer: Layer.Layer<
   | ProjectionStoreV2
   | RuntimePolicyV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient // nuko:
   | TaskFolderStore.TaskFolderStore
   | ThreadForkServiceV2
 > = Layer.effect(OrchestratorV2, makeOrchestrator()).pipe(

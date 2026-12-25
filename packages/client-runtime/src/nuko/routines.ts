@@ -298,13 +298,15 @@ export function dreamSaveInput(
 }
 
 /**
- * What one run of a routine came to. `nothing`: it found nothing to tell. `reported`: it passed a
+ * What one run of a routine came to. `nothing`: it found nothing to tell. `blind`: it found
+ * nothing, but could not have seen anything new. `reported`: it passed a
  * result to the Bot. `needsYou`: the owner has to look, because the result says NEEDS <NAME> NOW or the
  * run waits on his answer. `abandoned`: it stopped before it had a result.
  */
 export type RoutineRunStatus =
   | "running"
   | "nothing"
+  | "blind"
   | "reported"
   | "needsYou"
   | "failed"
@@ -326,6 +328,7 @@ export interface RoutineRunView {
   readonly summary: string | null;
 }
 
+const ANY_NEEDS_NOW_LINE = /^NEEDS [A-Z]+(?: [A-Z]+)* NOW$/u;
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
 /**
@@ -346,7 +349,8 @@ function routineRunSummary(run: RoutineRun): string | null {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  const lines = (runNeedsOwnerNow(run) ? nonEmpty.slice(1) : nonEmpty).filter(
+  const marked = runNeedsOwnerNow(run) && ANY_NEEDS_NOW_LINE.test(nonEmpty[0] ?? "");
+  const lines = (marked ? nonEmpty.slice(1) : nonEmpty).filter(
     (line) => !isRoutineNeedsNowLine(line, null),
   );
   const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];
@@ -388,6 +392,7 @@ export function routineRunStatus(
   if (run.state === "skipped") return view("skipped");
   if (run.state === "abandoned") return view("abandoned");
   if (run.resultKind === "nothing") return view("nothing");
+  if (run.resultKind === "blind") return view("blind");
   if (run.resultKind === "attention") {
     return runNeedsOwnerNow(run) && !handled
       ? { ...view("needsYou", true), needsYou: "result" }
@@ -400,6 +405,7 @@ export function routineRunStatus(
 const RUN_STATUS_LABELS: Record<RoutineRunStatus, string | Msg> = {
   running: msg({ context: "routine run state" })`Running`,
   nothing: msg({ context: "routine run result" })`Nothing new`,
+  blind: msg({ context: "routine run result" })`Couldn't see`,
   reported: msg({ context: "routine run result" })`Reported`,
   needsYou: msg({ context: "routine run result" })`Needs you`,
   failed: msg({ context: "routine run result" })`Failed`,
@@ -419,6 +425,12 @@ export function routineRunHelp(view: RoutineRunView, resolve: M = mSource): stri
       return resolve(msg("This run is still going."));
     case "nothing":
       return resolve(msg("The run checked and found nothing to tell you."));
+    case "blind":
+      return resolve(
+        msg(
+          "The run found nothing, but it could not see a mailbox it checks, so new mail may be waiting there.",
+        ),
+      );
     case "reported":
       return resolve(msg("The run found something and reported it."));
     case "needsYou":

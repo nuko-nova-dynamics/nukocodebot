@@ -21,7 +21,14 @@ import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { followLinkedWorker, LINKED_WORKER_WATCH_INTERVAL } from "../linkedWorkerWatches.ts";
 import { restartContinuations } from "../restartContinuation.testkit.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
-import { ensureOpenWorkTable, makeOpenWorkStore, workerLaunchClaims } from "./openWorkStore.ts";
+import { workerEndWakeKey } from "../workerRunTold.ts";
+import { type OpenWork } from "./OpenWorkService.ts";
+import {
+  ensureOpenWorkTable,
+  expectRead,
+  makeOpenWorkStore,
+  workerLaunchClaims,
+} from "./openWorkStore.ts";
 import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 import { swapNukoOwner } from "../owner.ts";
@@ -51,12 +58,14 @@ import {
   delegateA,
   delegateB,
   startDelegates,
+  endsTurn,
 } from "./OpenWorkService.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
 it.effect("reminds with the id, refuses a mark Alex never heard, and settles a real report", () =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const w = world();
     yield* TestClock.setTime(START);
     let id = "";
@@ -66,6 +75,7 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         id = openWorkOf(w.shells.get(bot))[0]!.id;
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(worker, workerRun));
+        endsTurn(w);
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
       }),
@@ -82,6 +92,12 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         assert.strictEqual(listed?.unreported, true);
         assert.isDefined(listed?.listedAt);
         assert.deepStrictEqual(w.messaged, []);
+        const [log] = yield* sql<{ events: number; stamped: number }>`
+          SELECT COUNT(*) AS events, SUM(payload_json LIKE '%"messagedAt"%') AS stamped
+          FROM orchestration_events
+        `;
+        assert.isAbove(log!.events, 0);
+        assert.strictEqual(log!.stamped, 0);
         const wakeRun = RunId.make("run-bot-wake");
         w.shells.get(bot)!.activeRunId = wakeRun;
         w.starts.set(`${bot}:${wakeRun}`, {
@@ -122,6 +138,170 @@ it.effect("reminds with the id, refuses a mark Alex never heard, and settles a r
         );
         assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
       }),
+    );
+  }).pipe(provideSql),
+);
+
+const linkedEndTold = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  w: ReturnType<typeof world>,
+  service: OpenWork["Service"],
+  toldIn: RunId,
+  how: "update" | "message" = "update",
+) {
+  yield* service.linkedOpened({
+    ...linkedAt,
+    title: "Audit",
+    machine: "mac",
+    callerRun: { id: botRun, enteredAt: START },
+    kind: "assignment",
+  });
+  yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
+  yield* ensureBotWakeBatch(sql);
+  const key = workerEndWakeKey({ ...linkedAt, local: false });
+  yield* sql`INSERT INTO nuko_bot_wakes
+    (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
+    VALUES (${key}, ${bot}, '', '{}', ${START}, ${START}, ${how === "update" ? "end-batch" : null})`;
+  const told = {
+    id: MessageId.make(how === "update" ? "bot-wake:end-batch" : "worker-says"),
+    role: "user" as const,
+    text: "Linked worker's turn completed.",
+    createdBy: "agent" as const,
+    creationSource: how === "update" ? ("server" as const) : ("mcp" as const),
+    at: START,
+  };
+  w.runUserMessages.set(`${bot}:${toldIn}`, [told]);
+});
+
+it.effect("a Bot that took a worker's end is reminded once before the report is overdue", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const w = world();
+    yield* TestClock.setTime(START);
+    w.ownerRuns.add(botRun);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        const told = RunId.make("run-bot-took-end");
+        w.runs.set(`${bot}:${told}`, { ordinal: 2, status: "completed" });
+        w.starts.set(`${bot}:${told}`, {
+          text: "Linked worker's turn completed.",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        yield* linkedEndTold(sql, w, service, told);
+        w.shells.get(bot)!.activeRunId = null;
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* service.sweep;
+        assert.deepStrictEqual(
+          w.wakes.map((wake) => wake.notification.summary),
+          ["Audit ended unreported"],
+        );
+        assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.unreported);
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* service.sweep;
+        assert.lengthOf(w.wakes, 1);
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect.each([
+  { took: "the end update", by: "update", restarted: false, open: 0 },
+  { took: "the end update before a restart", by: "update", restarted: true, open: 0 },
+  { took: "only a message from the worker", by: "message", restarted: false, open: 1 },
+] as const)(
+  "once Alex's own turn took $took and replied, $open linked results wait for a report",
+  ({ by, restarted, open }) =>
+    Effect.gen(function* () {
+      const w = world();
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(START);
+      w.ownerRuns.add(botRun);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* linkedEndTold(sql, w, service, botRun, by);
+          const replied = restarted ? RunId.make("run-bot-continued") : botRun;
+          if (restarted) {
+            w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "cancelled" });
+            w.continuations.set(botRun, replied);
+            w.starts.set(`${bot}:${replied}`, {
+              text: "Continue where you left off.",
+              createdBy: "agent",
+              creationSource: "server",
+            });
+          }
+          w.replies.set(`${bot}:${replied}`, [
+            { text: "The audit is done.", at: START + 2 * MINUTE },
+          ]);
+          w.runs.set(`${bot}:${replied}`, {
+            ordinal: 2,
+            status: "completed",
+            ...(restarted ? { restartContinuationOfRunId: botRun } : {}),
+          });
+          w.shells.get(bot)!.activeRunId = null;
+          yield* TestClock.adjust(2 * MINUTE);
+          yield* service.onMilestone(settled(bot, replied));
+          assert.lengthOf(openWorkOf(w.shells.get(bot)), open);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("a report the owner got stays reported when a restart cut the Bot's turn", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    w.ownerRuns.add(botRun);
+    w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "running" });
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        w.shells.get(worker)!.activeRunId = null;
+        yield* service.onMilestone(settled(worker, workerRun));
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        assert.deepStrictEqual(
+          yield* service.markReported({
+            botThreadId: bot,
+            id,
+            callerRun: { id: botRun, enteredAt: START },
+          }),
+          { status: "pending" },
+        );
+        const continued = RunId.make("run-bot-continued");
+        w.runs.set(`${bot}:${botRun}`, {
+          ordinal: 1,
+          status: "cancelled",
+          completedAt: DateTime.makeUnsafe(START + 1),
+        });
+        yield* service.onMilestone(settled(bot, botRun, "cancelled"));
+        w.starts.set(`${bot}:${continued}`, {
+          text: "Continue where you left off.",
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        w.continuations.set(botRun, continued);
+        w.runs.set(`${bot}:${continued}`, {
+          ordinal: 2,
+          status: "completed",
+          restartContinuationOfRunId: botRun,
+          completedAt: DateTime.makeUnsafe(START + MINUTE),
+        });
+        w.replies.set(`${bot}:${continued}`, [
+          { text: "The login test is fixed.", at: START + MINUTE },
+        ]);
+        w.shells.get(bot)!.activeRunId = null;
+        yield* TestClock.adjust(MINUTE);
+        yield* service.onMilestone(settled(bot, continued));
+        yield* TestClock.adjust(70 * MINUTE);
+        yield* service.sweep;
+        yield* service.sweep;
+      }),
+    );
+    assert.deepStrictEqual(
+      openWorkOf(w.shells.get(bot)).map(({ state, unreported }) => ({ state, unreported })),
+      [],
     );
   }).pipe(provideSql),
 );
@@ -217,8 +397,18 @@ it.effect(
       yield* add("aaa-expired", {
         updated: iso(START - OPEN_WORK_THRESHOLDS.keepSettledMs - 1),
       });
+      const store = makeOpenWorkStore(sql);
+      const nextJob = Effect.fnUntraced(function* (id: string, settledAs: "reported" | "closed") {
+        const next = { id, botThreadId: "owner", environmentId: "", threadId: id, runId: "run-2" };
+        yield* store.open({ ...next, title: id, machine: null, byOwner: 0, at }, "followUp");
+        const row = (yield* store.byId(id))!;
+        yield* store.transition(row.id, expectRead(row), settledAs, at);
+      });
+      yield* add("aaa-closed-then-reported", { state: "closed" });
+      yield* nextJob("aaa-closed-then-reported", "reported");
       const eligible = Array.from({ length: 19 }, (_, i) => `eligible-${i}`);
       for (const id of eligible) yield* add(id);
+      yield* nextJob("eligible-0", "closed");
       const batches = [];
       for (let minute = 0; minute < 4; minute++)
         batches.push(yield* claimReportedPullRequests(sql, START + minute * MINUTE));
@@ -300,10 +490,10 @@ it.effect("settles a mark in Alex's turn only on a finished reply of a completed
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         yield* service.onMilestone(settled(worker, workerRun));
-        for (const [name, reply, outcome, left] of [
-          ["run-alex-1", undefined, "completed", 1],
-          ["run-alex-2", "The login test is fixed.", "interrupted", 1],
-          ["run-alex-3", "The login test is fixed.", "completed", 0],
+        for (const [ordinal, name, reply, outcome, left] of [
+          [2, "run-alex-1", undefined, "completed", 1],
+          [3, "run-alex-2", "The login test is fixed.", "interrupted", 1],
+          [4, "run-alex-3", "The login test is fixed.", "completed", 0],
         ] as const) {
           const run = RunId.make(name);
           w.shells.get(bot)!.activeRunId = run;
@@ -318,6 +508,7 @@ it.effect("settles a mark in Alex's turn only on a finished reply of a completed
           );
           if (reply !== undefined)
             w.replies.set(`${bot}:${run}`, [{ text: reply, at: START + MINUTE }]);
+          w.runs.set(`${bot}:${run}`, { ordinal, status: outcome });
           yield* service.onMilestone(settled(bot, run, outcome));
           assert.lengthOf(openWorkOf(w.shells.get(bot)), left);
         }
@@ -374,6 +565,116 @@ it.effect("keeps a read or end of an earlier linked round from moving the curren
   }).pipe(provideSql),
 );
 
+const secondJob = Effect.fnUntraced(function* (
+  where: "this machine" | "a linked machine",
+  settledAs: "reported" | "closed",
+  askedBy: "owner" | "wake",
+) {
+  const w = world();
+  const [first, second] =
+    where === "this machine"
+      ? [workerRun, RunId.make("run-worker-2")]
+      : [remoteRun(1), remoteRun(2)];
+  const item = () => openWorkOf(w.shells.get(bot))[0];
+  const send = (service: OpenWork["Service"], runId: RunId, kind: "assignment" | "followUp") => {
+    if (where === "a linked machine")
+      return service.linkedOpened({
+        ...linkedAt,
+        runId,
+        title: "Audit",
+        machine: "builder",
+        callerRun: {
+          id: w.shells.get(bot)!.activeRunId!,
+          enteredAt: runId === first ? START : START + MINUTE,
+        },
+        kind,
+      });
+    w.runs.set(`${worker}:${runId}`, { ordinal: runId === first ? 1 : 2, status: "running" });
+    w.shells.get(worker)!.activeRunId = runId;
+    return service.onDomainEvent(sendMessage(bot, worker, runId, `message-${runId}`));
+  };
+  const end = (service: OpenWork["Service"], runId: RunId) => {
+    if (where === "a linked machine")
+      return service.linkedEnded({ ...linkedAt, runId, outcome: "completed" });
+    w.runs.set(`${worker}:${runId}`, { ordinal: runId === first ? 1 : 2, status: "completed" });
+    w.shells.get(worker)!.activeRunId = null;
+    return service.onMilestone(settled(worker, runId));
+  };
+  const mark = (service: OpenWork["Service"]) =>
+    service.markReported({ botThreadId: bot, id: item()!.id, callerRun: null });
+  yield* TestClock.setTime(START);
+  w.ownerRuns.add(botRun);
+  yield* w.start((service) =>
+    Effect.gen(function* () {
+      yield* send(service, first, "assignment");
+      yield* end(service, first);
+      w.sent.set(`${bot}:${botRun}`, [{ text: "The login test is fixed.", at: START + 1 }]);
+      if (settledAs === "reported")
+        assert.deepStrictEqual(yield* mark(service), { status: "reported" });
+      else yield* service.close({ botThreadId: bot, id: item()!.id, reason: "Done.", by: "bot" });
+      assert.isUndefined(item());
+      yield* TestClock.adjust(MINUTE);
+      const next = RunId.make("run-bot-2");
+      w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
+      w.runs.set(`${bot}:${next}`, { ordinal: 2, status: "running" });
+      w.shells.get(bot)!.activeRunId = next;
+      (askedBy === "owner" ? w.ownerRuns : w.wakeRuns).add(next);
+      yield* send(service, second, "followUp");
+      w.runs.set(`${bot}:${next}`, { ordinal: 2, status: "completed" });
+      w.shells.get(bot)!.activeRunId = null;
+    }),
+  );
+  return { w, item, mark, endSecond: (service: OpenWork["Service"]) => end(service, second) };
+});
+
+it.effect.each([
+  ["this machine", "reported"],
+  ["this machine", "closed"],
+  ["a linked machine", "reported"],
+  ["a linked machine", "closed"],
+] as const)(
+  "lists the second job of a worker on %s after its first was %s, also after a restart",
+  ([where, settledAs]) =>
+    Effect.gen(function* () {
+      const { w, item } = yield* secondJob(where, settledAs, "owner");
+      assert.strictEqual(item()?.state, "running");
+      yield* w.start((service) => service.sweep);
+      assert.strictEqual(item()?.state, "running");
+      assert.lengthOf(w.wakes, 0);
+    }).pipe(provideSql),
+);
+
+it.effect.each([
+  ["this machine", "owner"],
+  ["this machine", "wake"],
+  ["a linked machine", "owner"],
+  ["a linked machine", "wake"],
+] as const)(
+  "asks for the second job's own report, on %s, as work of the %s that asked for it",
+  ([where, askedBy]) =>
+    Effect.gen(function* () {
+      const { w, item, mark, endSecond } = yield* secondJob(where, "reported", askedBy);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* endSecond(service);
+          assert.property(yield* mark(service), "refused");
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* service.sweep;
+          assert.lengthOf(w.wakes, 1);
+          const says = { owner: "Alex asked for it", wake: "A routine result nobody asked for" };
+          assert.include(w.wakes[0]!.text, says[askedBy]);
+          assert.notInclude(w.wakes[0]!.text, says[askedBy === "owner" ? "wake" : "owner"]);
+          w.sent.set(`${bot}:run-bot-2`, [
+            { text: "Done too.", at: Date.parse(item()!.changedAt) + 1 },
+          ]);
+          assert.deepStrictEqual(yield* mark(service), { status: "reported" });
+          assert.isUndefined(item());
+        }),
+      );
+    }).pipe(provideSql),
+);
+
 it.effect("keeps a worker's local launch out of the task queue and fences a late finish", () =>
   Effect.gen(function* () {
     const w = world();
@@ -397,11 +698,11 @@ it.effect("keeps a worker's local launch out of the task queue and fences a late
         );
         yield* service.onDomainEvent(sent("run:thread:local:ordinal:3", "follow-up"));
         yield* claims.follow(worker, "", child, "run:thread:local:ordinal:2");
-        yield* claims.finish(original, true);
+        yield* claims.finish(original, "completed");
         const current = (yield* claims.pending)[0]!;
         assert.strictEqual(current.run_id, "run:thread:local:ordinal:3");
         assert.isFalse(yield* claims.current(original));
-        yield* claims.finish(current, true);
+        yield* claims.finish(current, "completed");
         assert.lengthOf(yield* claims.pending, 0);
       }),
     );
@@ -502,6 +803,7 @@ it.effect("retries refused wakes once available and never wakes an archived Bot"
       Effect.gen(function* () {
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         yield* service.onMilestone(settled(worker, workerRun));
+        endsTurn(w);
         w.refuseWakes.now = true;
         yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
@@ -535,6 +837,114 @@ it.effect("wakes a stalled worker's Bot once, also after a restart", () =>
     assert.lengthOf(w.wakes, 1);
     assert.include(w.wakes[0]!.text, "no activity");
   }).pipe(provideSql),
+);
+
+it.effect("a worker that waits on a helper between turns is called stuck only after 3 hours", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        const shell = w.shells.get(worker)!;
+        shell.activeRunId = null;
+        shell.latestRunId = workerRun;
+        shell.pendingBackgroundTasks = [{ taskId: "review", kind: "subagent" }];
+        w.runs.set(`${worker}:${workerRun}`, {
+          ordinal: 1,
+          status: "completed",
+          completedAt: DateTime.makeUnsafe(START),
+        });
+        yield* service.onMilestone(settled(worker, workerRun));
+        for (let check = 0; check < 3; check += 1) {
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* service.sweep;
+          assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.stalled);
+        }
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        assert.lengthOf(w.wakes, 0);
+
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* service.sweep;
+        yield* service.sweep;
+      }),
+    );
+    assert.deepStrictEqual(
+      w.wakes.map((wake) => wake.notification.summary),
+      ["Fix flaky login test looks stalled"],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("a worker that also waits for an approval still raises the 45-minute alarm", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        const shell = w.shells.get(worker)!;
+        shell.pendingBackgroundTasks = [{ taskId: "review", kind: "subagent" }];
+        shell.pendingRuntimeRequest = { id: "approval" };
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* service.sweep;
+      }),
+    );
+    assert.lengthOf(w.wakes, 1);
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "a linked worker that waits on a helper between turns is called stuck only after 3 hours",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.linkedOpened({
+            ...linkedAt,
+            title: "Audit",
+            machine: "mac",
+            callerRun: null,
+            kind: "assignment",
+          });
+          const read = peerRead(1, false);
+          const waiting = {
+            ...read,
+            thread: {
+              ...read.thread,
+              pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" as const }],
+            },
+            recentRuns: read.recentRuns.map((run) => ({ ...run, completedAt: iso(START) })),
+          };
+          const follow = (minutes: number) =>
+            TestClock.adjust(10 * MINUTE).pipe(
+              Effect.andThen(
+                followLinkedWorker(
+                  { readThread: () => Effect.succeed(waiting) },
+                  { wakeLinkedWorker: () => Effect.void },
+                  linkedScope,
+                  bot,
+                  linkedAt,
+                  0,
+                  service,
+                ),
+              ),
+              Effect.andThen(service.sweep),
+              Effect.repeat({ times: minutes / 10 - 1 }),
+              Effect.orDie,
+            );
+          yield* follow(170);
+          assert.lengthOf(w.wakes, 0);
+          yield* follow(30);
+        }),
+      );
+      assert.deepStrictEqual(
+        w.wakes.map((wake) => wake.notification.summary),
+        ["Audit looks stalled"],
+      );
+    }).pipe(provideSql),
 );
 
 it.effect(
@@ -571,14 +981,14 @@ it.effect(
           yield* service.linkedEnded({ ...launch, outcome: "completed" });
           yield* list;
           const [shown] = openWorkOf(w.shells.get(bot));
-          const [first] = yield* service.linkedEndedItems;
           const request = { threadId: bot, itemId: shown!.id, round: shown!.dismissRound! };
           assert.throws(() => decodeListedDismiss({ threadId: bot, itemId: request.itemId }));
           assert.deepStrictEqual(decodeListedDismiss(request), request);
 
-          assert.isTrue(yield* service.linkedResumed({ id: first!.id, round: first!.round }));
+          const again = { ...launch, runId: RunId.make("run-worker-2") };
+          yield* service.linkedResumed(again);
           assert.deepStrictEqual(yield* dismiss(request), unavailable);
-          yield* service.linkedEnded({ ...launch, outcome: "completed" });
+          yield* service.linkedEnded({ ...again, outcome: "completed" });
           yield* list;
           const nextRequest = { ...request, round: request.round + 1 };
           assert.deepStrictEqual(yield* dismiss(request), unavailable);
@@ -621,10 +1031,10 @@ it.effect("shows what a Bot closed with its reason, and prunes settled items aft
           ["closed", "Not needed", "bot"],
         );
         yield* service.onDomainEvent(sendMessage(bot, other, RunId.make("run-ana"), "ask"));
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
-        yield* service.sweep;
       }),
     );
+    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.keepSettledMs + MINUTE);
+    yield* w.start((service) => service.sweep);
     const rows = yield* sql<{ thread_id: string; state: string }>`
       SELECT thread_id, state FROM nuko_open_work
     `;
@@ -911,6 +1321,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
       const w = world();
       if (origin === "owner") w.ownerRuns.add(botRun);
       if (origin === "wake") w.wakeRuns.add(botRun);
+      if (origin === "unknown") w.shells.get(bot)!.activeRunId = null;
       yield* TestClock.setTime(START);
       yield* w.start((service) =>
         Effect.gen(function* () {
@@ -931,7 +1342,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
       );
       assert.lengthOf(w.wakes, 1);
       return w.wakes[0]!.text;
-    });
+    }, provideSql);
     const alex = yield* reminder("owner");
     assert.include(alex, "Alex asked for it");
     assert.notInclude(alex, "t3_bot_open_work_close");
@@ -949,7 +1360,7 @@ it.effect("reminds as Alex's request unless the work was attested as someone els
     assert.include(samWake, "If they asked for it or it needs them, tell them with send_to_user");
     assert.include(samWake, "and send them nothing.");
     assert.notInclude(sam + samWake, "Alex");
-  }).pipe(provideSql),
+  }),
 );
 
 it.effect(
@@ -970,14 +1381,13 @@ it.effect(
             kind: "assignment",
           });
           yield* service.linkedEnded({ ...at, outcome: "completed" });
+          endsTurn(w);
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
           yield* service.sweep;
           assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
-          const [ended] = yield* service.linkedEndedItems;
-          assert.isTrue(yield* service.linkedResumed({ id: ended!.id, round: ended!.round }));
-          assert.deepStrictEqual(yield* service.linkedEndedItems, []);
+          yield* service.linkedResumed({ ...at, runId: RunId.make("run-remote-2") });
           const [item] = openWorkOf(w.shells.get(bot));
           assert.deepStrictEqual(
             [item?.state, item?.unreported, item?.outcome],
@@ -1446,18 +1856,18 @@ it.effect(
               at: START + 2,
             },
           ]);
-          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
-          w.runs.set(`${bot}:${mixedRun}`, {
-            ordinal: 2,
-            status: "completed",
-            completedAt: DateTime.makeUnsafe(START + 3),
-          });
           const marked = yield* service.markReported({
             botThreadId: bot,
             id,
             callerRun: { id: mixedRun, enteredAt: START + 10 },
           });
           assert.deepStrictEqual(marked, { status: "pending" });
+          w.replies.set(`${bot}:${mixedRun}`, [{ text: "The login fix is out.", at: START + 3 }]);
+          w.runs.set(`${bot}:${mixedRun}`, {
+            ordinal: 2,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(START + 3),
+          });
           w.shells.get(bot)!.activeRunId = null;
           yield* service.onMilestone(settled(bot, mixedRun));
           assert.lengthOf(openWorkOf(w.shells.get(bot)), 0);

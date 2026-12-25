@@ -781,7 +781,7 @@ describe("dreamIntegration RSI bridge", () => {
           occurrenceId: "occ:skip-policy",
           startedAt: "2026-12-05T02:30:00.000Z",
           isolationOf: () => "claude",
-          managedHooks: Effect.succeed(false),
+          managedHooks: () => Effect.succeed(false),
         });
         assert.isTrue("skipReason" in skippedLaunch);
         if ("skipReason" in skippedLaunch) {
@@ -808,7 +808,7 @@ describe("dreamIntegration RSI bridge", () => {
           occurrenceId: "occ:run-1",
           startedAt: "2026-12-05T02:30:00.000Z",
           isolationOf: () => "claude",
-          managedHooks: Effect.succeed(false),
+          managedHooks: () => Effect.succeed(false),
         });
         assert.isFalse("skipReason" in launched);
         if (!("skipReason" in launched)) {
@@ -924,7 +924,7 @@ describe("dreamIntegration RSI bridge", () => {
           occurrenceId: "occ:tight-budget",
           startedAt: "2026-12-06T02:30:00.000Z",
           isolationOf: () => "claude",
-          managedHooks: Effect.succeed(false),
+          managedHooks: () => Effect.succeed(false),
         });
         assert.isFalse("skipReason" in tightLaunch);
         if (!("skipReason" in tightLaunch)) {
@@ -1010,7 +1010,7 @@ describe("dreamIntegration RSI bridge", () => {
           taskId,
           startedAt: "2026-12-05T02:30:00.000Z",
           // Managed hooks are Claude's; an OpenCode launch must not read them.
-          managedHooks: Effect.die("managed hooks read for an OpenCode dream"),
+          managedHooks: () => Effect.die("managed hooks read for an OpenCode dream"),
         } as const;
         const isolationOf = (selection: ModelSelection) =>
           selection.instanceId === openCodeModel.instanceId ? ("opencode" as const) : null;

@@ -644,6 +644,52 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 
+// nuko: a model cannot count its characters, so the refusal counts them.
+it.effect("says how long a refused text was, what fits and how much to cut", () => {
+  const limited = (max: number) => Schema.optional(Schema.String.check(Schema.isMaxLength(max)));
+  const NoteToolkit = Toolkit.make(
+    Tool.make("note", {
+      parameters: Schema.Struct({
+        note: limited(500),
+        options: Schema.optional(Schema.Array(Schema.Struct({ label: limited(80) }))),
+        tags: Schema.optional(Schema.Array(Schema.String).check(Schema.isMaxLength(1))),
+      }),
+      success: Schema.Struct({ kept: Schema.Boolean }),
+    }),
+  );
+  return Effect.gen(function* () {
+    const note = yield* Effect.flip(callTool("note", { note: "n".repeat(743) }));
+    expect(note.message).toContain(
+      'This text is 743 characters and at most 500 fit, so cut at least 243\n  at ["note"]',
+    );
+    expect(note.message).not.toContain("nnn");
+
+    const options = [{ label: "Yes" }, { label: "l".repeat(95) }];
+    const label = yield* Effect.flip(callTool("note", { options }));
+    expect(label.message).toContain(
+      'This text is 95 characters and at most 80 fit, so cut at least 15\n  at ["options"][1]["label"]',
+    );
+
+    const tags = yield* Effect.flip(callTool("note", { tags: ["a", "b"] }));
+    expect(tags.message).toContain("Expected a value with a length of at most 1");
+    expect((yield* callTool("note", { note: "n".repeat(500) })).isError).toBe(false);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.toolkitRegistration(
+        NoteToolkit,
+        McpToolAccess.toLayer(NoteToolkit, {
+          note: McpToolAccess.reads(() => Effect.succeed({ kept: true })),
+        }),
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(layerLiveThreadShell),
+        Layer.provide(makeLayerMcpSupport("t3-mcp-http-server-test-")),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  );
+});
+
 it.effect(
   "clamps t3_thread_read page sizes above their maximum instead of rejecting the call",
   () => {

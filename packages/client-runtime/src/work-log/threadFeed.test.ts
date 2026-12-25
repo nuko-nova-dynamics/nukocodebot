@@ -203,10 +203,12 @@ it("finds text an agent sent with send_to_user by its item id", () => {
     type: "dynamic_tool",
     toolName: "mcp__t3-code__send_to_user",
     input: {},
-    output: { sentMessage: "Draft plan" },
+    output: { sentMessage: "Draft plan", listOnly: true }, // nuko:
   };
   const feed = buildThreadFeed([projected(item, 0)]);
-  expect(feed).toMatchObject([{ type: "sent-message", itemId: item.id, text: "Draft plan" }]);
+  expect(feed).toMatchObject([
+    { type: "sent-message", itemId: item.id, text: "Draft plan", listOnly: true }, // nuko:
+  ]);
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
 });
 

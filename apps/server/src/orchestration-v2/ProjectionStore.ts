@@ -265,7 +265,8 @@ export type ProjectionRecoveryKind =
   | "subagent-results"
   | "delegated-completions"
   | "unread-steers"
-  | "nuko-restart-holds"; // nuko:
+  | "nuko-restart-holds" // nuko:
+  | "nuko-paused-queues"; // nuko:
 
 export type ProjectionLimitRecoveryCandidate = Pick<
   OrchestrationV2ThreadShell,
@@ -963,10 +964,25 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<{ readonly threadId: ThreadId; readonly title: string }>,
     ProjectionStoreV2Error
   >;
+  /**
+   * nuko: Every open question about an approval on this server, with the Bot that asked. A question
+   * belongs to its request, so it is found whoever leads the worker now, and a deleted Bot's still
+   * counts. Questions about linked machines' workers are left out.
+   */
+  readonly listApprovalQuestions: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly botId: ThreadId;
+      readonly threadId: ThreadId;
+      readonly requestId: RuntimeRequestId;
+      readonly question: string;
+    }>,
+    ProjectionStoreV2Error
+  >;
   /** True when a thread has a held worker end or scheduled/starting reminder blocking strict auto-settlement. */
   readonly hasOutstandingLaunch?: (
     threadId: ThreadId,
     ownerRuns?: readonly RunId[],
+    orUnlinked?: boolean, // nuko:
   ) => Effect.Effect<boolean>;
   readonly hasStrictAutoSettleBlocker?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
@@ -1126,6 +1142,11 @@ export interface ProjectionStoreV2Shape {
   readonly nukoProviderWorkedSince: (
     modelSelection: ModelSelection,
     since: DateTime.Utc,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** nuko: whether another provider worked here since this session last read a prompt. */
+  readonly nukoWorkedElsewhere: (
+    providerThread: Pick<OrchestrationV2ProviderThread, "id" | "providerInstanceId">,
+    threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
@@ -7852,6 +7873,34 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
+    // nuko: a turn that only collects a report reads no prompt.
+    const nukoWorkedElsewhere = Effect.fn("ProjectionStore.nukoWorkedElsewhere")(
+      function* (
+        providerThread: Pick<OrchestrationV2ProviderThread, "id" | "providerInstanceId">,
+        threadId: ThreadId,
+      ) {
+        const rows = yield* sql<{ readonly worked: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+              INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+            WHERE thread_id = ${threadId}
+              AND ordinal > COALESCE((
+                SELECT ordinal FROM orchestration_v2_projection_runs
+                  INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+                WHERE thread_id = ${threadId} AND provider_thread_id = ${providerThread.id}
+                  AND status = 'completed' AND json_extract(payload_json, '$.nukoHolder') IS NULL
+                ORDER BY ordinal DESC LIMIT 1
+              ), 0)
+              AND provider_instance_id <> ${providerThread.providerInstanceId}
+              AND (status IN ('completed', 'failed', 'interrupted')
+                OR (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NOT NULL))
+          ) AS worked
+        `;
+        return rows[0]?.worked === 1;
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
     const getLimitRecoveryWakeAt = Effect.fn("ProjectionStore.getLimitRecoveryWakeAt")(
       function* (now: DateTime.Utc) {
         const nowIso = DateTime.formatIso(now);
@@ -7924,6 +7973,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE active.thread_id = queued.thread_id
                       AND active.status IN ('preparing', 'starting', 'running', 'waiting')
                   )
+              `;
+            case "nuko-paused-queues": // nuko:
+              return sql`
+                SELECT thread_id FROM (${recoveryRuns}) AS held
+                WHERE status = 'queued'
+                  AND json_extract(payload_json, '$.nukoHeldSince') IS NOT NULL
               `;
             // nuko: a thread whose own prompt is sent again also has messages on hold.
             case "nuko-restart-holds":
@@ -10367,6 +10422,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) =>
           rows.map((row) => ({ threadId: ThreadId.make(row.threadId), title: row.title ?? "" })),
         ),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      ),
+    );
+    // nuko:
+    const listApprovalQuestions: ProjectionStoreV2Shape["listApprovalQuestions"] = Effect.fn(
+      "ProjectionStore.listApprovalQuestions",
+    )(() =>
+      sql<{
+        readonly botId: ThreadId;
+        readonly threadId: ThreadId;
+        readonly requestId: RuntimeRequestId;
+        readonly question: string;
+      }>`SELECT
+          bot.thread_id AS "botId",
+          json_extract(asked.value, '$.threadId') AS "threadId",
+          json_extract(asked.value, '$.requestId') AS "requestId",
+          json_extract(asked.value, '$.question') AS "question"
+        FROM orchestration_v2_projection_threads AS bot,
+          json_each(bot.payload_json, '$.botConfig.approvalQuestions') AS asked
+        WHERE json_extract(bot.payload_json, '$.botConfig') IS NOT NULL
+          AND json_extract(asked.value, '$.environmentId') IS NULL`.pipe(
         Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
       ),
     );
@@ -15401,8 +15477,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSubagentCount: readOnReader(getSubagentCount),
       listGroupedWorkerIds: readOnReader(listGroupedWorkerIds),
       listBots: readOnReader(listBots),
+      listApprovalQuestions: readOnReader(listApprovalQuestions), // nuko:
       // Read on the writer connection so a reminder inserted right before the lock is always visible.
-      hasOutstandingLaunch: (threadId, ownerRuns) => hasLaunchClaim(sql, threadId, ownerRuns),
+      hasOutstandingLaunch: (...launch) => hasLaunchClaim(sql, ...launch), // nuko:
       hasStrictAutoSettleBlocker,
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
@@ -15418,6 +15495,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
+      nukoWorkedElsewhere: readOnReader(nukoWorkedElsewhere), // nuko:
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       nukoProviderWorkedSince: readOnReader(nukoProviderWorkedSince), // nuko:
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),

@@ -1582,7 +1582,8 @@ describe("AcpAdapter", () => {
   );
 
   // The agent declines a model change it must confirm and keeps reporting its own model.
-  it.effect("reports a model the agent kept so a declined change is not replayed", () =>
+  // nuko: The pick is asked for again, and the chat says so once.
+  it.effect("asks again for a model the agent declined, and tells the owner once", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-declined-model");
       const modelOption = selectOpt("model", "Agent", "model", "agent", [
@@ -1606,10 +1607,24 @@ describe("AcpAdapter", () => {
       });
       yield* acp.thread.turn("first", { modelSelection: { instanceId, model: "agent" } });
       yield* acp.thread.turn("second", { modelSelection: { instanceId, model: "beta" } });
+      yield* acp.thread.turn("third", { modelSelection: { instanceId, model: "beta" } }); // nuko:
       assert.deepStrictEqual(
         acp.eventsOf("thread_model_selection.updated").map((e) => e.modelChange),
-        [{ from: "beta", to: "agent" }],
+        [
+          { from: "beta", to: "agent" },
+          { from: "beta", to: "agent" },
+        ], // nuko:
       );
+      // nuko:
+      const writes = acp.controller().configWrites();
+      assert.deepEqual(
+        writes.filter(({ configId }) => configId === "model").map(({ value }) => value),
+        ["agent", "beta", "beta"],
+      );
+      const notices = acp
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) => (turnItem.type === "system_notice" ? [turnItem.title] : []));
+      assert.deepEqual(notices, ["The agent used Current, not Beta"]);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -5186,12 +5201,29 @@ describe("AcpAdapter", () => {
         yield* Deferred.await(firstStarted);
         yield* t1.steer("Also say PINEAPPLE");
         yield* Deferred.await(steerSent);
+        // nuko: the first prompt is still open, so its output does not show that the steer was read.
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "call-before-steer",
+          kind: "read",
+          title: "Read a file",
+          status: "completed",
+        });
+        yield* acp.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.nativeItemRef?.nativeId === "call-before-steer",
+        );
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
         const stop = outcome === "stopped" ? yield* Effect.forkChild(t1.interrupt()) : undefined;
         if (stop) yield* Effect.yieldNow;
         yield* Deferred.succeed(releaseSteer, undefined);
         const terminal = yield* t1.awaitTerminal();
         if (stop) yield* Fiber.join(stop);
         assert.equal(terminal.status, outcome === "stopped" ? "interrupted" : "completed");
+        assert.deepEqual(
+          acp.eventsOf("steer.updated").map((e) => e.status),
+          outcome === "stopped" ? [] : ["completed"],
+        ); // nuko:
         if (outcome === "superseded")
           assert.isTrue(
             acp.eventsOf("message.updated").some((e) => e.message.text.includes("after the steer")),
@@ -5335,6 +5367,23 @@ describe("AcpAdapter", () => {
         });
         yield* Fiber.join(injectedFiber);
         assert.include(steeredTexts.at(-1) ?? "", tag("Note D"));
+
+        // nuko: a steer the agent reads after the call returned is reported then, not before.
+        const lateSent = yield* Deferred.make<void>();
+        steerOutcomes.push({ _tag: "waitId", steerId: "steer-late-1", sent: lateSent });
+        const lateFiber = yield* t3.steer("Late steer").pipe(Effect.forkScoped);
+        yield* Deferred.await(lateSent);
+        yield* TestClock.adjust("2 seconds");
+        const messageId = yield* Fiber.join(lateFiber);
+        assert.deepEqual(acp.eventsOf("steer.updated"), []);
+        yield* acp.controller().emitSessionUpdate({
+          sessionUpdate: "session_info_update",
+          _meta: { injectedSteerId: "steer-late-1" },
+        });
+        assert.deepInclude(yield* acp.harness.awaitEventOf("steer.updated", () => true), {
+          messageId,
+          status: "completed",
+        });
         yield* Deferred.succeed(g3.gate, END_TURN);
         yield* t3.awaitTerminal();
 

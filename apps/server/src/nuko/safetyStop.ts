@@ -134,6 +134,8 @@ export interface NukoSafetyCut {
   readonly at: string | undefined;
   readonly tools: ReadonlyArray<string>;
   readonly droppedMessage: boolean;
+  readonly removedIds: ReadonlyArray<string>;
+  readonly emptiedCompaction: string | undefined;
 }
 
 const toolLabel = (block: unknown): string => {
@@ -199,10 +201,23 @@ export function nukoSafetyCut(
     ...calls,
     ...callsOf(new Set(refusedHere)).filter((block) => ran.has(field(block, "id"))),
   ].map(toolLabel);
+  const at = text(field(chain[last], "uuid"));
   return {
     after: called ? "tool" : "message",
-    at: text(field(chain[last], "uuid")),
+    at,
     tools,
+    removedIds: removed.flatMap((entry) =>
+      [field(entry, "uuid"), field(field(entry, "attachment"), "source_uuid")].flatMap(
+        (id) => text(id) ?? [],
+      ),
+    ),
+    emptiedCompaction:
+      at !== undefined &&
+      at === field(preserved, "anchorUuid") &&
+      Array.isArray(uuids) &&
+      uuids.length > 0
+        ? text(field(whole[boundary], "uuid"))
+        : undefined,
     droppedMessage:
       called &&
       removed.some(
@@ -214,6 +229,16 @@ export function nukoSafetyCut(
             blockIds(entry, "tool_result").length === 0),
       ),
   };
+}
+
+export function nukoWithoutKeptMessages(line: string, compaction: string): string {
+  if (!line.includes(compaction) || !line.includes('"preservedMessages"')) return line;
+  const entry: unknown = JSON.parse(line);
+  const metadata = field(entry, "compactMetadata");
+  if (field(entry, "uuid") !== compaction || typeof metadata !== "object" || metadata === null)
+    return line;
+  Reflect.deleteProperty(metadata, "preservedMessages");
+  return JSON.stringify(entry);
 }
 
 export interface NukoSafetyEnd {
@@ -300,7 +325,7 @@ export const nukoSafetyLines = {
 };
 
 export function nukoContinueText(
-  cut: NukoSafetyCut,
+  cut: Pick<NukoSafetyCut, "after" | "tools" | "droppedMessage">,
   background: boolean,
   endedBackgroundWork: boolean,
   earlier: RemovedSteps | undefined,

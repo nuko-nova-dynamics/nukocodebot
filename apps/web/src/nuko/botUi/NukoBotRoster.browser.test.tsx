@@ -87,6 +87,8 @@ function pointer(type: string, values: PointerEventInit = {}) {
 
 function Harness(props: {
   readonly roster: NukoRoster<EnvironmentThreadShell>;
+  readonly whole?: NukoRoster<EnvironmentThreadShell>;
+  readonly leading?: ReadonlyArray<EnvironmentThreadShell>;
   readonly canEdit?: boolean;
   readonly speaking?: ReadonlySet<string>;
   readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
@@ -101,6 +103,8 @@ function Harness(props: {
       <div style={{ width: 140 }}>
         <NukoBotRoster
           roster={props.roster}
+          {...(props.whole === undefined ? {} : { whole: props.whole })}
+          {...(props.leading === undefined ? {} : { leading: props.leading })}
           canEdit={props.canEdit ?? true}
           {...(props.speaking === undefined ? {} : { speaking: props.speaking })}
           render={{
@@ -163,6 +167,40 @@ describe("NukoBotRoster thread context drag", () => {
       <Harness roster={roster} speaking={new Set([bo!.key, di!.key])} onDrop={() => undefined} />,
     );
     expect(names()).toEqual(["Bo", "Cy", "Di"]);
+  });
+
+  it("keeps the place of a Bot that leads the list for now when another is moved", async () => {
+    const [ada, bo, cy] = ["Ada", "Bo", "Cy"].map((name) =>
+      makeEntry(makeBot(name.toLowerCase(), name)),
+    );
+    const rest = { pinned: [], sections: [], hidden: [] };
+    await using screen = await render(
+      <Harness
+        roster={{ ...rest, unassigned: [bo!, cy!] }}
+        whole={{ ...rest, unassigned: [ada!, bo!, cy!] }}
+        onDrop={() => undefined}
+      />,
+    );
+    mocks.moveBotThenUnpin.mockReset();
+    const middle = (name: string) => {
+      const rect = screen.getByRole("button", { name }).element().getBoundingClientRect();
+      return { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    };
+    const from = middle("Cy");
+    await act(() => {
+      screen
+        .getByRole("button", { name: "Cy" })
+        .element()
+        .dispatchEvent(pointer("pointerdown", from));
+      document.dispatchEvent(pointer("pointermove", { ...from, clientY: from.clientY - 12 }));
+    });
+    const over = middle("Bo");
+    await act(() => document.dispatchEvent(pointer("pointermove", over)));
+    await releaseAt({ x: over.clientX, y: over.clientY });
+    const edit = mocks.moveBotThenUnpin.mock.calls[0]![1];
+    const now = "2026-12-24T00:00:00.000Z";
+    const before = { ...nukoEmptySidebarLayout(now), unassigned: [ada!.key, bo!.key, cy!.key] };
+    expect(edit(before, now).unassigned).toEqual([ada!.key, cy!.key, bo!.key]);
   });
 
   it("drops the same ScopedThreadRef payload as a thread row for a Bot row", async () => {
@@ -244,6 +282,35 @@ describe("NukoBotRoster thread context drag", () => {
       [scopeThreadRef(pinnedBot.environmentId, pinnedBot.id)],
       [scopeThreadRef(hiddenBot.environmentId, hiddenBot.id)],
     ]);
+  });
+
+  it("drags a Bot that leads the list for now into a chat", async () => {
+    const leading = makeBot("bot-waits", "Waiting Ada");
+    const rest = { pinned: [], sections: [], unassigned: [], hidden: [] };
+    const dropped: Array<ReadonlyArray<ThreadContextDropRef>> = [];
+    await using screen = await render(
+      <Harness
+        roster={rest}
+        whole={{ ...rest, unassigned: [makeEntry(leading)] }}
+        leading={[leading]}
+        onDrop={(refs) => dropped.push(refs)}
+      />,
+    );
+    const box = screen.getByTestId("composer-drop").element().getBoundingClientRect();
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    await dragElementTo(screen.getByRole("button", { name: "Waiting Ada" }).element(), point);
+    await releaseAt(point);
+    expect(dropped).toEqual([[scopeThreadRef(leading.environmentId, leading.id)]]);
+
+    mocks.pinThread.mockClear();
+    mocks.moveBotThenUnpin.mockClear();
+    const row = screen.getByRole("button", { name: "Waiting Ada" }).element();
+    const { left, top, height } = row.getBoundingClientRect();
+    const beside = { x: left + 30, y: top + height / 2 };
+    await dragElementTo(row, beside);
+    await releaseAt(beside);
+    expect(mocks.pinThread).not.toHaveBeenCalled();
+    expect(mocks.moveBotThenUnpin).not.toHaveBeenCalled();
   });
 
   it("still drags a Bot into the composer when roster editing is disabled", async () => {

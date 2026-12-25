@@ -591,9 +591,15 @@ export const captureViewport = async (
 ) => {
   const timeoutMs = options.timeoutMs ?? SCREENSHOT_TIMEOUT_MS;
   const deadline = performance.now() + timeoutMs;
-  const capture = cdp.send("Page.captureScreenshot", {
-    format: options.format,
-    ...(options.quality === undefined ? {} : { quality: options.quality }),
+  const take = () =>
+    cdp.send("Page.captureScreenshot", {
+      format: options.format,
+      ...(options.quality === undefined ? {} : { quality: options.quality }),
+    });
+  // nuko: Chromium refuses about one picture in a thousand from a new page; the next one works.
+  const capture = take().catch((error: unknown) => {
+    if (!String(error).includes("Unable to capture screenshot")) throw error;
+    return take();
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {

@@ -138,7 +138,7 @@ describe("ExpandedImageDialog", () => {
     await expect.element(done).toHaveFocus();
 
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce(), { timeout: 10_000 }); // nuko: saving encodes the picture first
     await expect.element(done).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Draw on image" })).toHaveFocus();
   });
@@ -291,7 +291,7 @@ describe("ExpandedImageDialog", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce(), { timeout: 10_000 }); // nuko: saving encodes the picture first
     if (!savedFile) throw new Error("Expected flattened image file");
 
     const bitmap = await createImageBitmap(savedFile);

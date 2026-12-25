@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts/nuko/routines";
 import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
 import { ScheduledTaskError } from "@t3tools/contracts/scheduledTask";
-import type { ServerSettings } from "@t3tools/contracts/settings";
+import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -18,12 +18,15 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Random from "effect/Random";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -39,6 +42,7 @@ import {
   isMorningBrief,
   lastBriefAt,
   MORNING_BRIEF_PROMPT,
+  BRIEF_FACTS_UNREAD,
   morningBriefRunText,
   nukoBriefReadsMail,
   BRIEF_MAIL_MANAGED_HOOKS,
@@ -47,13 +51,13 @@ import {
   readMorningBriefFacts,
   recordPendingBriefMailThreads,
 } from "../morningBrief.ts";
-import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
-import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
+import { behestReader, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
-import { NukoRoutineModelUnavailableError, nukoResolveRoutineModel } from "../backupModel.ts";
+import { nukoResolveRoutineModel } from "../backupModel.ts";
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import { searchKnowledge } from "../rsi/knowledge.ts";
 import {
@@ -85,6 +89,8 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
+import { lateRoutineSlot, routineSchedule } from "./missedSlot.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -97,8 +103,8 @@ import {
   lastStartedAt,
   markOccurrence,
   launchFailureReason,
-  type Occurrence,
   recordLaunchFailure,
+  recordMissedRun,
   resetRoutineFailures,
   type RoutineOwnerRow,
   updateRoutineOwner,
@@ -118,14 +124,33 @@ import {
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
 import { isRenderedForKnownOwner, renderOwnerText } from "../owner.ts";
-
-// A launch claimed this long ago that never reached a worker died with its server.
-const STALE_LAUNCH_MS = 10 * 60_000;
+import { watcherReadsEventsAgain } from "./acceptedEvents.ts";
+import {
+  decideOccurrence,
+  isRunForWaitingEvents,
+  keepEvent,
+  stillRunning,
+  takenEventsText,
+  recordRunEvents,
+  takeWaitingEvents,
+} from "./keptEvents.ts";
 
 /** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
 const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
 /** Manual "Run now" fires end in `:manual` and always bypass unchanged-state skip gates. */
 const isManualFire = (commandId: string) => commandId.endsWith(":manual");
+const isTimedFire = (commandId: string) => commandId.endsWith(":scheduled");
+
+const HALF_MINUTES_IN_A_DAY = 24 * 60 * 2;
+
+class RoutineOwnerUnreadableError extends Schema.TaggedError<RoutineOwnerUnreadableError>()(
+  "RoutineOwnerUnreadableError",
+  { what: Schema.Literals(["Bot", "project"]), cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `The routine's ${this.what} could not be read.`;
+  }
+}
 
 const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =>
   new ThreadLaunchService.ThreadLaunchError({
@@ -164,21 +189,6 @@ export const routineRunPrompt = (
 };
 
 /**
- * The Behest server mail is read from: an agent of its own with a reader policy, when the owner saved
- * one, keeps these reads off the chief's agent; otherwise the chief's token reads.
- */
-const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers"] }) => {
-  const reader = current.mcpServers["behest-reader"];
-  const servers = reader === undefined ? current.mcpServers : { behest: reader };
-  return {
-    access: behestAccess(servers),
-    server: findBehestServer(
-      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
-    ),
-  };
-};
-
-/**
  * the owner's sent mail for the brief, read here through Behest's API with the token saved for its MCP
  * server, so the brief run itself needs no mail tool and cannot act on what it reads.
  */
@@ -197,7 +207,7 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
     // Links point at the server that was read.
     const { access, server } = behestReader(current);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
-    // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
+    // The run turns hooks and servers off, but an administrator's still run beside the mail.
     if (access !== null && (yield* managedHooks)) {
       return { sentMail: BRIEF_MAIL_MANAGED_HOOKS };
     }
@@ -363,6 +373,11 @@ export const routineLaunches = Layer.effect(
     const projects = yield* ProjectService.ProjectService;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
+    const goesOn = {
+      continuationEnd: yield* makeRestartContinuationEnd,
+      reportTurns: yield* ProviderContinuationRequests,
+    };
+    const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
     const random = yield* SecureRandom.SecureRandom;
     const models = {
       settings: yield* Effect.serviceOption(ServerSettingsService),
@@ -379,18 +394,7 @@ export const routineLaunches = Layer.effect(
     yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
     yield* ensureVoiceCheckTable(sql);
-    const files = Option.all({
-      fs: yield* Effect.serviceOption(FileSystem.FileSystem),
-      path: yield* Effect.serviceOption(Path.Path),
-    });
-    // Unknown when files can't be read here: the brief then leaves the mail out.
-    const managedHooks = Option.isNone(files)
-      ? Effect.succeed(true)
-      : nukoClaudeManagedHooks().pipe(
-          Effect.provideService(FileSystem.FileSystem, files.value.fs),
-          Effect.provideService(Path.Path, files.value.path),
-          Effect.orElseSucceed(() => true),
-        );
+    const managedHooks = nukoClaudeManaged(models.registry);
     const maintenance = Option.all({
       config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
       fs: yield* Effect.serviceOption(FileSystem.FileSystem),
@@ -408,12 +412,10 @@ export const routineLaunches = Layer.effect(
     /** Why this routine cannot run now under its Bot, if it cannot. */
     const ownerProblem = Effect.fn("RoutineLaunch.ownerProblem")(function* (
       owner: RoutineOwnerRow,
+      bot: Effect.Success<ReturnType<typeof projections.findThread>>,
       input: ThreadLaunchService.ThreadLaunchInput,
     ) {
       if (owner.disabledReason !== null) return owner.disabledReason;
-      const bot = yield* projections
-        .findThread(owner.botThreadId)
-        .pipe(Effect.orElseSucceed(() => null));
       if (!nukoIsBot(bot) || bot.deletedAt !== null) {
         return "The routine's Bot was deleted.";
       }
@@ -421,24 +423,11 @@ export const routineLaunches = Layer.effect(
       if (yield* managedFolders.isScratchProject(input.projectId)) return null;
       const project = yield* projects
         .getById(input.projectId)
-        .pipe(Effect.orElseSucceed(() => Option.none()));
+        .pipe(
+          Effect.mapError((cause) => new RoutineOwnerUnreadableError({ what: "project", cause })),
+        );
       if (Option.isNone(project)) return "The routine's project was deleted.";
       return null;
-    });
-
-    /** A run still in progress, judged by its worker's turn, not only by the row. */
-    const stillRunning = Effect.fn("RoutineLaunch.stillRunning")(function* (
-      occurrence: Occurrence,
-      nowMs: number,
-    ) {
-      if (occurrence.threadId === null || occurrence.state === "launching") {
-        return nowMs - Date.parse(occurrence.startedAt) < STALE_LAUNCH_MS;
-      }
-      const { runs } = yield* threads
-        .getThreadRecords(occurrence.threadId, ["runs"])
-        .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-      const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
-      return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
     });
 
     const skip = Effect.fn("RoutineLaunch.skip")(function* (
@@ -447,15 +436,19 @@ export const routineLaunches = Layer.effect(
       startedAt: string,
       reason: string,
     ) {
-      yield* insertOccurrence(sql, {
-        occurrenceId: input.commandId,
-        taskId: owner.taskId,
-        threadId: null,
-        messageId: null,
-        state: "skipped",
-        startedAt,
-        skipReason: reason,
-      });
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        insertOccurrence(sql, {
+          occurrenceId: input.commandId,
+          taskId: owner.taskId,
+          threadId: null,
+          messageId: null,
+          state: "skipped",
+          startedAt,
+          skipReason: reason,
+        }),
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* refused(input, reason);
     });
@@ -474,7 +467,7 @@ export const routineLaunches = Layer.effect(
 
       const bot = yield* projections
         .findThread(owner.botThreadId)
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(Effect.mapError((cause) => new RoutineOwnerUnreadableError({ what: "Bot", cause })));
       // A heartbeat the Bot gave a model of its own runs on its task's model, not the Settings one.
       const heartbeatOwnModel =
         owner.kind === "heartbeat" && owner.ownModel === true
@@ -504,7 +497,7 @@ export const routineLaunches = Layer.effect(
               Option.isNone(providers) ? [] : yield* providers.value.getProviders,
               modelSelection,
             ),
-            managedHooks,
+            managedHooks(modelSelection),
           );
           const fullFacts = { ...facts, ...mail };
           yield* recordPendingBriefMailThreads(sql, input.commandId, fullFacts, startedAt).pipe(
@@ -514,7 +507,7 @@ export const routineLaunches = Layer.effect(
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
-            Effect.as(prompt),
+            Effect.as(`${prompt}\n\n${BRIEF_FACTS_UNREAD}`),
           ),
         ),
       );
@@ -529,7 +522,7 @@ export const routineLaunches = Layer.effect(
         return yield* nukoVoiceReplies(
           drafts,
           onClaude,
-          managedHooks,
+          managedHooks(modelSelection),
           Effect.gen(function* () {
             return yield* readDraftReplies(
               Option.isNone(models.settings)
@@ -645,7 +638,7 @@ export const routineLaunches = Layer.effect(
           ? yield* briefText(modelSelection)
           : voice
             ? yield* voiceText(modelSelection, preloadedVoice?.replies)
-            : catchUpRunText(prompt);
+            : catchUpRunText((yield* takenEventsText(sql, input.commandId)) ?? prompt);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {
@@ -712,6 +705,11 @@ export const routineLaunches = Layer.effect(
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
+      const kept = isWebhookFire(input.commandId) && !(yield* watcherReadsEventsAgain(sql, taskId));
+      const eventsWaitForAnotherRun = kept && recorded?.state === "abandoned";
+      if (eventsWaitForAnotherRun) {
+        return yield* refused(input, recorded.skipReason ?? "This run never started.");
+      }
       if (recorded?.threadId != null) {
         if (owner.kind === "dream") {
           const persisted = yield* findDreamRun(sql, input.commandId);
@@ -731,7 +729,7 @@ export const routineLaunches = Layer.effect(
             return yield* refused(input, DREAM_NEEDS_ISOLATING_PROVIDER_REASON);
           }
           // Managed hooks are Claude's; an OpenCode run never starts them.
-          if (isolation === "claude" && (yield* managedHooks)) {
+          if (isolation === "claude" && (yield* managedHooks(persisted.modelSelection))) {
             return yield* refused(input, DREAM_MANAGED_HOOKS_REASON);
           }
           return yield* routine(
@@ -770,15 +768,50 @@ export const routineLaunches = Layer.effect(
           Effect.ignore,
         );
 
-      const problem = yield* ownerProblem(owner, input);
+      const problem = yield* ownerProblem(owner, bot, input);
       if (problem !== null) {
         yield* PubSub.publish(events.ownersChanged, undefined);
         return yield* skip(input, owner, startedAt, problem);
       }
+      if (kept && !isRunForWaitingEvents(input.commandId)) {
+        yield* keepEvent(sql, {
+          occurrenceId: input.commandId,
+          taskId,
+          text: message.text,
+          receivedAt: startedAt,
+        });
+      }
+      const waits = kept ? " Its event waits for the next run." : "";
       const active = yield* activeOccurrences(sql, taskId);
+      const leftLaunching = active.filter(
+        (occurrence) =>
+          isTimedFire(input.commandId) &&
+          occurrence.state === "launching" &&
+          !events.startsInProgress.has(occurrence.occurrenceId),
+      );
+      const neverStarted = yield* Effect.filter(leftLaunching, ({ threadId }) =>
+        threadId === null
+          ? Effect.succeed(true)
+          : threads.getThreadShell(threadId).pipe(
+              Effect.map((shell) => shell === null),
+              Effect.orElseSucceed(() => false),
+            ),
+      );
+      const once =
+        neverStarted.length > 0 && (yield* routineSchedule(sql, taskId))?.type === "once";
+      for (const occurrence of neverStarted) {
+        if (once && occurrence.startedAt < serverStartedAt) {
+          return yield* skip(input, owner, startedAt, "The run a restart cut off starts again.");
+        }
+        yield* markOccurrence(sql, occurrence.occurrenceId, "abandoned", "This run never started.");
+      }
       for (const occurrence of active) {
-        if (yield* stillRunning(occurrence, nowMs)) {
-          const reason = "The last run was still working.";
+        if (neverStarted.includes(occurrence)) continue;
+        const started = leftLaunching.includes(occurrence)
+          ? { ...occurrence, state: "running" as const }
+          : occurrence;
+        if (yield* stillRunning(threads, goesOn, started, nowMs)) {
+          const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
@@ -787,13 +820,29 @@ export const routineLaunches = Layer.effect(
       if (isWebhookFire(input.commandId) && everyMs > 0) {
         const last = yield* lastStartedAt(sql, taskId);
         if (last !== null && nowMs - Date.parse(last) < everyMs) {
-          const reason =
+          const limit =
             everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
               ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
               : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`;
+          const reason = `${limit}${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
         }
+      }
+
+      const late = isTimedFire(input.commandId) ? yield* lateRoutineSlot(sql, taskId, now) : null;
+      if (late !== null && late.notMadeUp !== null) {
+        const reason = yield* recordMissedRun(sql, {
+          occurrenceId: input.commandId,
+          taskId,
+          title: input.title,
+          startedAt,
+          ...late,
+          notMadeUp: late.notMadeUp,
+        });
+        yield* PubSub.publish(events.launchFailureWakes, input.commandId);
+        yield* PubSub.publish(events.changed, undefined);
+        return yield* refused(input, reason);
       }
 
       const heartbeatProviders =
@@ -1055,17 +1104,30 @@ export const routineLaunches = Layer.effect(
           ),
         );
       }
-      yield* insertOccurrence(sql, {
+      const claimed = insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
         threadId,
         messageId: message.messageId ?? null,
         state: "launching",
         startedAt,
+        dueAt: late?.dueAt,
         checklistParts: defaultChecklistParts,
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
+      const launching = kept
+        ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
+        : claimed;
+      yield* decideOccurrence(
+        sql,
+        input.commandId,
+        isWebhookFire(input.commandId)
+          ? launching.pipe(
+              Effect.andThen(recordRunEvents(sql, { id: input.commandId, taskId, startedAt })),
+            )
+          : launching,
+      );
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
         threadId,
@@ -1082,45 +1144,84 @@ export const routineLaunches = Layer.effect(
       );
     });
 
-    const modelUnavailable = Effect.fn("RoutineLaunch.modelUnavailable")(function* (
-      input: ThreadLaunchService.ThreadLaunchInput,
-      error: NukoRoutineModelUnavailableError,
-    ) {
-      const taskId = input.initialMessage?.scheduledTaskId;
-      yield* Effect.gen(function* () {
+    const recordStartFailure = Effect.fn("RoutineLaunch.recordStartFailure")(
+      function* (
+        input: ThreadLaunchService.ThreadLaunchInput,
+        reason: string,
+        wakeAtOnce: boolean,
+      ) {
+        const taskId = input.initialMessage?.scheduledTaskId;
         if (taskId === undefined) return;
         const at = DateTime.formatIso(yield* DateTime.now);
-        if ((yield* findOccurrence(sql, input.commandId)) === null) {
-          yield* insertOccurrence(sql, {
-            occurrenceId: input.commandId,
-            taskId,
-            threadId: null,
-            messageId: null,
-            state: "launching",
-            startedAt: at,
-          });
-        }
-        const recorded = yield* recordLaunchFailure(sql, {
-          occurrenceId: input.commandId,
-          title: input.title,
-          reason: error.message,
-          at,
-          wakeAtOnce: true,
-        });
+        const recorded = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            if ((yield* findOccurrence(sql, input.commandId)) === null) {
+              yield* insertOccurrence(sql, {
+                occurrenceId: input.commandId,
+                taskId,
+                threadId: null,
+                messageId: null,
+                state: "launching",
+                startedAt: at,
+              });
+            }
+            return yield* recordLaunchFailure(sql, {
+              occurrenceId: input.commandId,
+              title: input.title,
+              reason,
+              at,
+              wakeAtOnce,
+            });
+          }),
+        );
         if (recorded.wake) yield* PubSub.publish(events.launchFailureWakes, input.commandId);
         yield* PubSub.publish(events.changed, undefined);
-      }).pipe(Effect.ignoreCause({ log: true }));
-      return yield* refused(input, error.message);
+      },
+      (write, { commandId }) =>
+        write.pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not save a routine's failed start.", { commandId, cause }),
+          ),
+          Effect.retry({
+            while: () => isTimedFire(commandId),
+            schedule: Schedule.spaced("30 seconds"),
+            times: HALF_MINUTES_IN_A_DAY,
+          }),
+          Effect.ignoreCause({ log: true }),
+        ),
+    );
+
+    const couldNotPrepare = (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      reason: string,
+      wakeAtOnce: boolean,
+    ) =>
+      recordStartFailure(input, reason, wakeAtOnce).pipe(
+        Effect.andThen(Effect.fail(refused(input, reason))),
+      );
+
+    const couldNotRead = Effect.fn("RoutineLaunch.couldNotRead")(function* (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      reason: string,
+    ) {
+      const recorded = yield* findOccurrence(sql, input.commandId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const senderMustRetry = isWebhookFire(input.commandId) && recorded === null;
+      if (senderMustRetry) return yield* refused(input, reason);
+      return yield* couldNotPrepare(input, reason, false);
     });
 
-    return ThreadLaunchService.ThreadLaunchService.of({
+    const launches = ThreadLaunchService.ThreadLaunchService.of({
       ...base,
       launch: Effect.fn("RoutineLaunch.launch")(function* (input) {
         const prepared = yield* prepare(input).pipe(
           Effect.catchTags({
             SqlError: (cause) =>
-              Effect.fail(refused(input, `Could not record the routine run: ${cause.message}`)),
-            NukoRoutineModelUnavailableError: (error) => modelUnavailable(input, error),
+              couldNotRead(input, `Could not record the routine run: ${cause.message}`),
+            RoutineOwnerUnreadableError: (error) => couldNotRead(input, error.message),
+            NukoRoutineModelUnavailableError: (error) =>
+              couldNotPrepare(input, error.message, true),
           }),
         );
         if (prepared === null) return yield* base.launch(input);
@@ -1128,18 +1229,7 @@ export const routineLaunches = Layer.effect(
           Effect.tapError((error) =>
             Effect.all([
               // A routine that cannot start is a failure its Bot hears about, not a quiet skip.
-              Effect.gen(function* () {
-                const recorded = yield* recordLaunchFailure(sql, {
-                  occurrenceId: input.commandId,
-                  title: input.title,
-                  reason: launchFailureReason(error),
-                  at: DateTime.formatIso(yield* DateTime.now),
-                });
-                if (recorded.wake) {
-                  yield* PubSub.publish(events.launchFailureWakes, input.commandId);
-                }
-                yield* PubSub.publish(events.changed, undefined);
-              }).pipe(Effect.ignoreCause({ log: true })),
+              recordStartFailure(input, launchFailureReason(error), false),
               discardPendingRoutinePreCheckSnapshot(sql, input.commandId).pipe(Effect.ignore),
               discardPendingRoutineShadowPredictions(sql, input.commandId).pipe(Effect.ignore),
             ]),
@@ -1150,8 +1240,18 @@ export const routineLaunches = Layer.effect(
         return launched;
       }),
     });
+    return ThreadLaunchService.ThreadLaunchService.of({
+      ...launches,
+      launch: Effect.fn("RoutineLaunch.trackStart")((input) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => events.startsInProgress.add(input.commandId)),
+          () => launches.launch(input),
+          () => Effect.sync(() => events.startsInProgress.delete(input.commandId)),
+        ),
+      ),
+    });
   }),
-);
+).pipe(Layer.provide(EffectOutbox.layer));
 
 export const routineScheduledTasks = <E, R, E2, R2>(
   inner: Layer.Layer<ScheduledTaskService.ScheduledTaskService, E, R>,

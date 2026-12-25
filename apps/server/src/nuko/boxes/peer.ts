@@ -429,22 +429,32 @@ export const attachChild = Effect.fn("Nuko.boxAttachChild")(function* (
     }
   })();
   if (parsed === null) return yield* failWith("delegate", "the request lost its task");
-  const started = yield* runtime.deliver(
-    {
-      scope,
-      callerThreadId: row.thread_id as ThreadId,
-      size: nukoIsBoxSize(row.size) ? row.size : 4,
-      repository: decodeRepository(row.repository_json) ?? {
-        remoteUrl: "",
-        title: row.box_name,
-        branch: null,
+  const delivered = yield* runtime
+    .deliver(
+      {
+        scope,
+        callerThreadId: row.thread_id as ThreadId,
+        size: nukoIsBoxSize(row.size) ? row.size : 4,
+        repository: decodeRepository(row.repository_json) ?? {
+          remoteUrl: "",
+          title: row.box_name,
+          branch: null,
+        },
+        input: parsed,
+        requestId: row.id,
+        switchSize: null,
       },
-      input: parsed,
-      requestId: row.id,
-      switchSize: null,
-    },
-    { environmentId: target, projectId, boxName: row.box_name, requestId: row.id },
-  );
+      { environmentId: target, projectId, boxName: row.box_name, requestId: row.id },
+    )
+    .pipe(Effect.result);
+  if (delivered._tag === "Failure")
+    yield* runtime.wake({
+      threadId: row.thread_id as ThreadId,
+      key: `nuko-box:${row.id}:unknown`,
+      outcome: "unknown",
+      text: `Nuko does not know whether the task on box ${row.box_name} started: the box did not answer. Call t3_thread_list with environmentId "${target}" and allProjects true. A thread there is the task: follow it with t3_thread_wait. Call delegate_task with target { environmentId: "${target}", projectId: "${projectId}" } only if that list is empty. Request ${row.id}.`,
+    });
+  const started = delivered._tag === "Success" && delivered.success;
   const now = iso(yield* Clock.currentTimeMillis);
   const current = yield* readRequest(runtime.sql, row.id);
   // Not started: the box is linked here and the thread was told to start the task on it.

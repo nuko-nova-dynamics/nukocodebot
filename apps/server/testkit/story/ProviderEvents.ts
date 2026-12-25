@@ -20,6 +20,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { nukoRunsNextHoweverTheTurnEnds } from "../../src/nuko/ownerRunsNext.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -205,7 +206,11 @@ export const ProviderEvents = {
       }),
     ),
 
-  assistantMessage: (threadId: ThreadId, text: string) =>
+  assistantMessage: (
+    threadId: ThreadId,
+    text: string,
+    options: { readonly phase?: "commentary" | "final_answer"; readonly delivery?: "async" } = {}, // nuko:
+  ) =>
     builder(
       threadId,
       `assistant ${JSON.stringify(clip(text, 28))}`,
@@ -252,6 +257,7 @@ export const ProviderEvents = {
                 title: null,
                 messageId,
                 text,
+                ...options, // nuko:
                 streaming: false,
                 startedAt: now,
                 completedAt: now,
@@ -448,7 +454,12 @@ export const ProviderEvents = {
 
   userInputRequest: (
     threadId: ThreadId,
-    input: { readonly id: string; readonly responseMode?: "live" | "message" },
+    input: {
+      readonly id: string;
+      readonly responseMode?: "live" | "message";
+      /** nuko: shows a card with this question, whose id is `question`. */
+      readonly question?: string;
+    },
   ) =>
     builder(
       threadId,
@@ -456,8 +467,11 @@ export const ProviderEvents = {
       Effect.fn("Story.Provider.userInputRequest")(function* (turn) {
         const now = yield* DateTime.now;
         const requestId = RuntimeRequestId.make(input.id);
-        if (input.responseMode !== "message") {
-          const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
+        const live = input.responseMode !== "message"; // nuko:
+        const capability = live
+          ? { type: "live" as const, providerSessionId: turn.providerSessionId }
+          : { type: "message" as const };
+        if (live && input.question === undefined) {
           return {
             events: [runtimeRequest(turn, requestId, "user_input", capability, now)],
             ingested: runtimeRequestIs(turn, requestId),
@@ -466,7 +480,7 @@ export const ProviderEvents = {
         const itemId = TurnItemId.make(`item:${input.id}`);
         return {
           events: [
-            runtimeRequest(turn, requestId, "user_input", { type: "message" }, now),
+            runtimeRequest(turn, requestId, "user_input", capability, now), // nuko:
             {
               type: "turn_item.updated",
               driver: turn.driver,
@@ -484,8 +498,18 @@ export const ProviderEvents = {
                 status: "waiting",
                 title: null,
                 requestId,
-                questions: [],
-                responseMode: "message",
+                questions:
+                  input.question === undefined
+                    ? []
+                    : [
+                        {
+                          id: "question",
+                          header: "Question",
+                          question: input.question,
+                          options: [],
+                        },
+                      ],
+                ...(live ? {} : { responseMode: "message" as const }), // nuko:
                 startedAt: now,
                 completedAt: null,
                 updatedAt: now,
@@ -1109,7 +1133,10 @@ export const ProviderEvents = {
       threadId,
       `steer ${input.status}${input.atPromptStart === true ? " at prompt start" : ""}`,
       Effect.fn("Story.Provider.steerUpdated")(function* (turn, ctx) {
-        const { turnItems, messages, runs } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const { thread, turnItems, messages, runs } = yield* projectionOf(
+          ctx.orchestrator,
+          turn.threadId,
+        ); // nuko: the thread says whether the message is sent again
         const run = runs.find((candidate) => candidate.id === turn.runId);
         const steer = turnItems.findLast(
           (item) =>
@@ -1142,7 +1169,15 @@ export const ProviderEvents = {
           ],
           // A repeated status, or a launch notice dropped unread, changes nothing.
           ...(steer.status === input.status ||
-          (steer.type === "notification" && input.status === "cancelled")
+          (steer.type === "notification" && input.status === "cancelled") ||
+          // nuko: nor does what a person wrote, dropped unread without their Stop
+          (steer.type === "user_message" &&
+            input.status === "cancelled" &&
+            (nukoRunsNextHoweverTheTurnEnds(thread, steer) ||
+              (steer.createdBy === "user" &&
+                !turnItems.some(
+                  (item) => item.type === "run_interrupt_request" && item.runId === steer.runId,
+                ))))
             ? {}
             : {
                 ingested: (event: OrchestrationV2DomainEvent) =>

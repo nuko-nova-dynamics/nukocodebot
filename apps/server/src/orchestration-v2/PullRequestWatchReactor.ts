@@ -38,6 +38,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import {
@@ -50,6 +51,7 @@ import {
   holdPassUntilAllFinished,
   isPullRequestPassHoldDue,
 } from "../nuko/pullRequestWatchHold.ts";
+import { makePullRequestWatchNews } from "../nuko/pullRequestWatchNews.ts"; // nuko:
 import { withoutOutdatedBotFindings } from "../nuko/pullRequestWatchRemarks.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -63,6 +65,7 @@ import {
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  type PullRequestWatchReport, // nuko:
 } from "./pullRequestWatch.ts";
 
 /**
@@ -327,6 +330,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
+  const nukoNews = makePullRequestWatchNews(yield* SqlClient.SqlClient); // nuko: drops news the thread has
+  const nukoWatched = ({ thread, link, watch }: WatchTarget) => ({
+    threadId: thread.id,
+    repository: link.repository,
+    number: link.number,
+    url: link.url,
+    watch,
+  });
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -633,7 +644,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const finished = (
     groupKey: string,
     target: WatchTarget,
-    detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">,
+    detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy"> &
+      Partial<Pick<PullRequestDetail, "viewer">>, // nuko:
   ) => {
     const reason = detail.state === "merged" ? "merged" : "closed";
     const agentCommands = agentEndsOf(target);
@@ -642,19 +654,22 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     const endedByAgent = agentCommands.some(({ succeeded }) => succeeded);
     // A running command can still fail because someone else ended it first. Its end reads again.
     if (!endedByAgent && agentCommands.length > 0) return Effect.void;
-    return endedByAgent
-      ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
-      : hold({
-          groupKey,
-          target,
-          next: null,
-          wake: pullRequestWatchEndMessage({
-            number: target.link.number,
-            url: target.link.url,
-            detail,
-          }),
-          reason,
-        });
+    const endQuietly = record(target, null).pipe(Effect.tap(() => ended(target, reason)));
+    const tell = hold({
+      groupKey,
+      target,
+      next: null,
+      wake: pullRequestWatchEndMessage({
+        number: target.link.number,
+        url: target.link.url,
+        detail,
+      }),
+      reason,
+    });
+    // nuko: what the thread or its Bot did itself wakes nobody.
+    return Effect.flatMap(nukoNews.endsQuietly(nukoWatched(target), detail), (quietly) =>
+      quietly || endedByAgent ? endQuietly : tell,
+    );
   };
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
@@ -907,14 +922,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       status: fingerprint?.status ?? null,
       remarks: fingerprint?.remarks ?? null,
     });
-    yield* eachTarget({ ...group, targets }, (target) => {
-      const report = holdPassUntilAllFinished(
-        target.watch,
-        evaluatePullRequestWatch(target.watch, detail, remarks, now),
-        detail.checks,
-        remarks,
-        now,
-      ); // nuko:
+    // nuko: a function of its own, so the news can be sorted before it is sent.
+    const sendReport = (target: WatchTarget, report: PullRequestWatchReport) => {
       if (report.changes.length > 0) {
         const wake = {
           ...pullRequestWatchMessage({
@@ -941,7 +950,23 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         );
       }
       return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
-    });
+    };
+    yield* eachTarget({ ...group, targets }, (target) =>
+      // nuko: one wake when everything has finished, and none for a conflict only main caused.
+      nukoNews
+        .sort(
+          nukoWatched(target),
+          holdPassUntilAllFinished(
+            target.watch,
+            evaluatePullRequestWatch(target.watch, detail, remarks, now),
+            detail.checks,
+            remarks,
+            now,
+          ),
+          detail.baseBranch,
+        )
+        .pipe(Effect.flatMap((report) => sendReport(target, report))),
+    );
   });
 
   const pollChecks = Effect.fn("PullRequestWatchReactor.pollChecks")(function* (group: WatchGroup) {

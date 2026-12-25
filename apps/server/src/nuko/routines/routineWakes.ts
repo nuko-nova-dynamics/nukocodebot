@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as BotService from "../../bots/BotService.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as BotChatCas from "../botChatCas.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
@@ -17,6 +18,7 @@ import { loopDaemon } from "../rsi/loopDaemon.ts";
 import * as Rsi from "../rsi/RsiService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
+import * as MailSight from "../sight/MailSightDaemon.ts";
 import * as RoutineService from "./RoutineService.ts";
 
 /**
@@ -58,7 +60,12 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
               event.runId,
             );
           }
-          if (handled && event.type === "thread.run_settled" && event.threadId !== null)
+          if (
+            handled &&
+            event.type === "thread.run_settled" &&
+            event.threadId !== null &&
+            !(yield* routines.awaitsResult(event.threadId))
+          )
             yield* bots.forgetWorkerEnd(event.threadId, event.runId);
           if (!handled) yield* bots.handleMilestone(event, recovered);
         }),
@@ -75,10 +82,14 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
   OpenWork.layer.pipe(
     Layer.provideMerge(
       decorateBots(bots).pipe(
-        Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(
+          RoutineService.layer.pipe(
+            Layer.provide(Layer.merge(EffectOutbox.layer, restartPauseLayer)),
+          ),
+        ),
         Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(
-          Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon).pipe(
+          Layer.mergeAll(Rsi.daemon, loopDaemon, pagingCheckDaemon, MailSight.daemon).pipe(
             Layer.provideMerge(Rsi.layer.pipe(Layer.provide(restartPauseLayer))),
           ),
         ),

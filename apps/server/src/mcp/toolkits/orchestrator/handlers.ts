@@ -48,9 +48,10 @@ const groupsHidden = Effect.map(
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
 
 const UNMATCHED_WAIT_CODES = {
-  finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
 } as const;
+const NUKO_FINISHED_WAIT_NOTE =
+  "Nothing here is still running and at least one ID already finished, so no wait was registered and nothing will wake you. Read the finished output now. For other work, pass the ID of a running task."; // nuko:
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -116,6 +117,15 @@ const handlers = {
           needsUserAction: input.needsUserAction === true,
         })
         .pipe(
+          Effect.catchIf(
+            (cause) => cause.unmatchedKind === "finished",
+            () =>
+              Effect.succeed({
+                matched: [],
+                unmatched: input.taskIds,
+                note: NUKO_FINISHED_WAIT_NOTE,
+              }),
+          ), // nuko: finished work is an answer, not an error
           Effect.mapError((cause) => {
             const failure = new OrchestratorMcpFailure({
               code:
@@ -127,7 +137,7 @@ const handlers = {
               message: cause.message,
             });
             // The agent reads one failure; analytics also learns whether the id was ever a task.
-            return cause.unmatchedKind === undefined
+            return cause.unmatchedKind !== "never_listed" // nuko: finished work is answered above
               ? failure
               : Object.defineProperty(failure, ToolFailures.FailureCode, {
                   value: UNMATCHED_WAIT_CODES[cause.unmatchedKind],

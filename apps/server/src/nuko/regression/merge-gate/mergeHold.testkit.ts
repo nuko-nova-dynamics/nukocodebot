@@ -7,6 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { evaluateSingleOwnerMessage } from "../../constitution/lineage.ts";
 import {
   nukoPropagateRuleBundleAroundLaunch,
   nukoReconcileLocalWorkerTaskGrant,
@@ -16,8 +17,11 @@ import {
   resetConstitutionStoreForTest,
   setConstitutionStoreForTest,
 } from "../../constitution/store.ts";
+import { nukoSubjectKey } from "../../botChat/askSource.ts";
+import { NukoBotChat } from "../../botChat/BotChatService.ts";
 import { world } from "../../openWork/OpenWorkService.testkit.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
+import type { OwnerAnswer } from "../../pullRequests/ownerAnswers.ts";
 import { nukoBotMergeCheckAction } from "../../pullRequests/tools.ts";
 import { answers, input, withGh } from "../../pullRequests/tools.testkit.ts";
 
@@ -26,6 +30,13 @@ export const checkout = ThreadId.make("worker-checkout");
 export const menu = ThreadId.make("worker-menu");
 
 export const pm = (hour: number, minute = 0) => Date.UTC(2026, 11, 23, hour + 17, minute);
+
+export type Reading = (text: string) => Omit<OwnerAnswer, "messageId">;
+
+const atFaceValue: Reading = (text) => {
+  const { mergeWithheld, explicitLift } = evaluateSingleOwnerMessage(text);
+  return { means: mergeWithheld ? "holds" : explicitLift ? "allows" : "nothing" };
+};
 
 interface Said {
   readonly id: MessageId;
@@ -53,6 +64,14 @@ const shellOf = (id: ThreadId, title: string, botConfig: object | null) => ({
 export const makeHoldWorld = () => {
   const shells = new Map([[harbor, shellOf(harbor, "Harbor", { enabled: true })]]);
   const said: Array<Said> = [];
+  const ended = new Map<RunId, DateTime.Utc>();
+  const continues = new Map<RunId, RunId>();
+  const workerRun = new Map<ThreadId, RunId>();
+  const endOf = (threadId: ThreadId, id: RunId) => {
+    const last = said.findLastIndex(({ runId }) => runId === id);
+    const next = said.slice(last + 1).find((one) => one.threadId === threadId);
+    return ended.get(id) ?? next?.createdAt ?? null;
+  };
   const runsOf = (threadId: ThreadId) =>
     [...new Set(said.filter((one) => one.threadId === threadId).map(({ runId }) => runId))].map(
       (id, index) => ({
@@ -60,7 +79,8 @@ export const makeHoldWorld = () => {
         ordinal: index + 1,
         userMessageId: said.find(({ runId }) => runId === id)!.id,
         startedAt: said.find(({ runId }) => runId === id)!.createdAt,
-        completedAt: null,
+        completedAt: endOf(threadId, id),
+        ...(continues.has(id) ? { restartContinuationOfRunId: continues.get(id) } : {}),
       }),
     );
   const threads = {
@@ -68,13 +88,20 @@ export const makeHoldWorld = () => {
     getThreadRecords: (
       threadId: ThreadId,
       _fields: unknown,
-      filter: { readonly messageRunIds?: ReadonlyArray<RunId>; readonly turnItemRunId?: RunId },
+      filter: {
+        readonly messageRunIds?: ReadonlyArray<RunId>;
+        readonly turnItemRunId?: RunId;
+        readonly recentMessageLimit?: number;
+      },
     ) =>
       Effect.succeed({
         runs: runsOf(threadId),
-        messages: said.filter(
-          (one) => one.threadId === threadId && (filter.messageRunIds?.includes(one.runId) ?? true),
-        ),
+        messages: said
+          .filter(
+            (one) =>
+              one.threadId === threadId && (filter.messageRunIds?.includes(one.runId) ?? true),
+          )
+          .slice(-(filter.recentMessageLimit ?? said.length)),
         turnItems: said
           .filter((one) => one.threadId === threadId && one.runId === filter.turnItemRunId)
           .map((one, index) => ({
@@ -98,6 +125,7 @@ export const makeHoldWorld = () => {
     turn: string,
     text: string,
     atMs: number,
+    fields: Partial<Pick<Said, "id" | "senderThreadId">> = {},
   ) {
     yield* TestClock.setTime(atMs + 1);
     const message: Said = {
@@ -110,6 +138,7 @@ export const makeHoldWorld = () => {
       createdBy: by === "owner" ? "user" : "agent",
       creationSource: by === "owner" ? "web" : by === "bot" ? "mcp" : "server",
       ...(by === "bot" ? { senderThreadId: harbor } : {}),
+      ...fields,
     };
     said.push(message);
     shells.get(chat)!.activeRunId = message.runId;
@@ -127,6 +156,7 @@ export const makeHoldWorld = () => {
     worker: ThreadId,
     title: string,
     atMs: number,
+    whileItRuns = false,
   ) {
     yield* TestClock.setTime(atMs);
     const service = yield* OpenWork;
@@ -134,6 +164,7 @@ export const makeHoldWorld = () => {
     const bot = shells.get(harbor)!;
     if (launching) {
       shells.set(worker, shellOf(worker, title, null));
+      openWork.shells.set(worker, shells.get(worker) as never);
       yield* nukoPropagateRuleBundleAroundLaunch(
         bot as never,
         worker,
@@ -143,12 +174,16 @@ export const makeHoldWorld = () => {
     } else {
       yield* nukoReconcileLocalWorkerTaskGrant(worker);
     }
-    const runId = RunId.make(`run-${worker}-${atMs}`);
+    const runId = (whileItRuns && workerRun.get(worker)) || RunId.make(`run-${worker}-${atMs}`);
+    workerRun.set(worker, runId);
     openWork.runs.set(`${worker}:${runId}`, {
-      ordinal: launching ? 1 : 2,
+      ordinal:
+        openWork.runs.get(`${worker}:${runId}`)?.ordinal ??
+        1 + [...openWork.runs.keys()].filter((key) => key.startsWith(`${worker}:`)).length,
       status: "running",
     });
-    const starter = said.find((one) => one.runId === bot.activeRunId);
+    const startedIn = bot.activeRunId === null ? null : continues.get(bot.activeRunId);
+    const starter = said.find((one) => one.runId === (startedIn ?? bot.activeRunId));
     yield* service.onDomainEvent({
       type: "message.updated",
       threadId: worker,
@@ -163,21 +198,107 @@ export const makeHoldWorld = () => {
         creationSource: "mcp",
         nukoBotTurn: {
           bot: "Harbor",
-          ...(starter?.createdBy === "user" ? { personRunId: starter.runId } : {}),
+          ...(starter?.createdBy === "user" ? { personRunId: bot.activeRunId! } : {}),
         },
       },
     } as unknown as OrchestrationV2DomainEvent);
   }, asBot(harbor));
 
-  const check = (worker: ThreadId, path = "apps/web/src/components/Footer.tsx") =>
-    nukoBotMergeCheckAction({ ...input, workerThreadId: worker }).pipe(
+  const tapped = new Map<string, number>();
+  const subjects = new Map<string, string>();
+  const cards = {
+    delivery: {
+      find: (questionId: string) =>
+        Effect.succeed({
+          botThreadId: harbor,
+          answer: {},
+          closed: false,
+          shared: null,
+          subjectKey: subjects.get(questionId) ?? null,
+          answeredAt: tapped.has(questionId)
+            ? DateTime.formatIso(DateTime.makeUnsafe(tapped.get(questionId)!))
+            : null,
+        }),
+      openOwnTurn: () => Effect.succeed(false),
+    },
+  } as unknown as NukoBotChat["Service"];
+  const taps = (
+    question: string,
+    turn: string,
+    text: string,
+    tappedAtMs: number | undefined,
+    atMs: number,
+    subject?: string,
+  ) => {
+    if (subject !== undefined) subjects.set(question, nukoSubjectKey(subject)!);
+    if (tappedAtMs !== undefined) tapped.set(question, tappedAtMs);
+    return says("owner", harbor, turn, text, atMs, {
+      id: MessageId.make(`nuko-question-answer:${question}`),
+    });
+  };
+
+  const checkWith = (
+    worker: ThreadId | undefined,
+    ownerMeant?: ReadonlyArray<OwnerAnswer>,
+    path = "apps/web/src/components/Footer.tsx",
+  ) =>
+    nukoBotMergeCheckAction({
+      ...input,
+      ...(worker === undefined ? {} : { workerThreadId: worker }),
+      ...(ownerMeant === undefined ? {} : { ownerMeant }),
+    }).pipe(
       withGh(answers(path)).provide,
       asBot(harbor),
+      Effect.provideService(NukoBotChat, cards),
     );
 
-  const endTurn = Effect.sync(() => {
-    shells.get(harbor)!.activeRunId = null;
+  const check = Effect.fnUntraced(function* (
+    worker: ThreadId,
+    path?: string,
+    read: Reading = atFaceValue,
+  ) {
+    const { ownerSaid = [] } = yield* checkWith(worker, undefined, path);
+    return yield* checkWith(
+      worker,
+      ownerSaid.map(({ messageId }) => ({
+        messageId,
+        ...read(said.find(({ id }) => id === messageId)!.text),
+      })),
+      path,
+    );
   });
+
+  const endTurn = DateTime.now.pipe(
+    Effect.map((now) => {
+      const bot = shells.get(harbor)!;
+      if (bot.activeRunId !== null) ended.set(bot.activeRunId, now);
+      bot.activeRunId = null;
+    }),
+  );
+
+  const restartsInto = (turn: string, next: string, atMs: number) => {
+    continues.set(RunId.make(next), RunId.make(turn));
+    return says("report", harbor, next, "Continue.", atMs, {
+      id: MessageId.make(`message:restart-continuation:${turn}`),
+    });
+  };
+
+  const whileStillRunning = <A, E, R>(turn: string, use: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      shells.get(harbor)!.activeRunId = RunId.make(turn);
+      return use;
+    }).pipe(
+      Effect.tap(() => DateTime.now.pipe(Effect.map((now) => ended.set(RunId.make(turn), now)))),
+    );
+
+  const restart = <A, E>(
+    after: Effect.Effect<A, E, OpenWork | ThreadManagementService.ThreadManagementService>,
+  ) =>
+    withHoldStore(
+      openWork.start((service) =>
+        after.pipe(Effect.provideService(OpenWork, service), Effect.provide(layerThreads)),
+      ),
+    );
 
   const play = <A, E>(
     story: Effect.Effect<A, E, OpenWork | ThreadManagementService.ThreadManagementService>,
@@ -190,7 +311,18 @@ export const makeHoldWorld = () => {
       ),
     );
 
-  return { says, messages, check, endTurn, play };
+  return {
+    says,
+    taps,
+    messages,
+    check,
+    checkWith,
+    endTurn,
+    restartsInto,
+    whileStillRunning,
+    restart,
+    play,
+  };
 };
 
 export const withHoldStore = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

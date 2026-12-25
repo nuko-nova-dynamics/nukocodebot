@@ -333,9 +333,9 @@ export const VOICE_REPLIES_NEED_CLAUDE: DraftReplies = {
   gap: "mail is read only when the voice check runs on a Claude model; set the routine or its Bot to one",
 };
 
-/** What the run gets on a machine whose Claude managed settings run hooks, which would see the mail. */
+/** What the run gets where an administrator's Claude hooks or MCP servers could see the mail. */
 export const VOICE_REPLIES_MANAGED_HOOKS: DraftReplies = {
   pairs: [],
   skipped: { unsent: 0, unchanged: 0, ambiguous: 0, gone: 0 },
-  gap: "this machine's Claude managed settings run hooks that would see it, so it was left out",
+  gap: "this machine's administrator manages Claude's hooks or MCP servers, or Claude did not say whether it does, so it was left out",
 };

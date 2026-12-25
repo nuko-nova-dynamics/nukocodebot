@@ -366,7 +366,11 @@ function SpeakingRow(props: {
       <View
         className={cn(
           "min-w-0 flex-1 rounded-[22px] rounded-bl-md px-4 py-2",
-          onLightGlass ? "bg-white/75" : "bg-foreground/15",
+          onLightGlass
+            ? "bg-white/75"
+            : themeAppearance === "light"
+              ? "bg-foreground/15"
+              : "bg-foreground/25",
         )}
       >
         <View className="flex-row items-baseline gap-2">
@@ -393,7 +397,7 @@ function SpeakingRow(props: {
             </>
           )}
         </View>
-        <Text className="font-t3-bold text-base text-foreground" numberOfLines={1}>
+        <Text className="font-t3-bold text-base text-foreground" numberOfLines={2}>
           {speech.text}
         </Text>
       </View>
@@ -467,7 +471,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
     pinned ? gt({ context: "a Bot pinned to the top of the list" })`Pinned` : null,
     ...(speech === undefined
       ? [
-          view.unread ? gt`Unread` : null,
+          view.unread && !botsFirst ? gt`Unread` : null,
           markText,
           failedText,
           previewText,

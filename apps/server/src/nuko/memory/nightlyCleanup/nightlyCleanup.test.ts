@@ -10,6 +10,7 @@ import { vi } from "vite-plus/test";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import type { DayReviewResolved } from "../../dayReview/types.ts";
 import * as BotMemory from "../BotMemory.ts";
+import { recordForgetTombstone, resetMemoryControlStoreForTest } from "../controlRules.ts";
 import type { EngineName, MemoryEngine, StoredFact } from "../engines.ts";
 import { isoDayEndMs, nearDuplicate, untilDayFromText } from "../hygiene.ts";
 import {
@@ -25,11 +26,13 @@ import {
   makeProjectTitleResolver,
   partitionCleanupBots,
 } from "./routine.ts";
+import { memoryRemovals } from "./removals.ts";
 import { GRAPHITI_NOT_CLEANED, runNightlyCleanup, undoCleanupRemoval } from "./stage.ts";
 import {
   acquireCleanupLease,
   CLEANUP_LEASE_MS,
   listCleanupEntries,
+  listRecentCleanupEntries,
   reserveCleanupEntry,
 } from "./store.ts";
 
@@ -657,6 +660,80 @@ describe("nightly memory cleanup", () => {
       yield* TestClock.setTime(NOW + DAY);
       const next = yield* run(world.memory, { startedAt: isoAt(NOW + DAY) });
       assert.strictEqual(next.removed, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  });
+
+  it.effect("a Bot's recent removals span its nights, and a restored line stays back", () => {
+    const first = "The Vercel release freeze is on (until 2026-12-05)";
+    const second = "The Netlify preview banner is on (until 2026-12-06)";
+    const stored = [own("h1", first, NOW - 8 * DAY)];
+    const world = makeWorld(stored);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const recent = Effect.map(listRecentCleanupEntries(sql, nico.id), (entries) =>
+        entries.map(({ text, status }) => [text, status]),
+      );
+      yield* TestClock.setTime(NOW);
+      yield* run(world.memory);
+      stored.push(own("h2", second, NOW - 8 * DAY));
+      yield* TestClock.setTime(NOW + DAY);
+      yield* run(world.memory, { startedAt: isoAt(NOW + DAY) });
+      assert.deepStrictEqual(yield* recent, [
+        [second, "removed"],
+        [first, "removed"],
+      ]);
+      assert.deepStrictEqual(yield* listRecentCleanupEntries(sql, "bot:other"), []);
+
+      const [entry] = yield* listRecentCleanupEntries(sql, nico.id);
+      yield* undoCleanupRemoval({ sql, memory: world.memory, entryId: entry!.id });
+      yield* TestClock.setTime(NOW + 2 * DAY);
+      yield* run(world.memory, { startedAt: isoAt(NOW + 2 * DAY) });
+      assert.deepStrictEqual(yield* recent, [
+        [second, "restored"],
+        [first, "removed"],
+      ]);
+
+      yield* TestClock.setTime(NOW + 20 * DAY);
+      assert.deepStrictEqual(yield* recent, []);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  });
+
+  it.effect("a Bot lists its removals and puts one back, but never another Bot's", () => {
+    const text =
+      "[Scope: service=vercel; account=acme] The Vercel release freeze is on (until 2026-12-05)";
+    const claim = "The Vercel release freeze is on";
+    const stored = [own("h1", text, NOW - 8 * DAY)];
+    const world = makeWorld(stored);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const removals = (bot: ThreadId, undo?: string) =>
+        memoryRemovals({ sql, memory: world.memory, botThreadId: bot, undo });
+      yield* TestClock.setTime(NOW);
+      yield* run(world.memory);
+      const [line] = (yield* removals(nico.id)).lines;
+      assert.deepInclude(line!, { text, reason: "until-passed", backInMemory: false });
+
+      const other = ThreadId.make("bot:other");
+      assert.deepStrictEqual((yield* removals(other)).lines, []);
+      const refused = yield* removals(other, line!.id).pipe(Effect.flip);
+      assert.strictEqual(refused.code, "invalid_request");
+      assert.strictEqual(stored[0]!.state, "invalidated");
+
+      const forget = (account: string) =>
+        recordForgetTombstone(
+          { botThreadId: nico.id, claim, scope: { account }, reason: "Wrong." },
+          sql,
+        );
+      yield* forget("globex");
+      assert.lengthOf((yield* removals(nico.id)).lines, 1);
+      yield* forget("acme");
+      assert.deepStrictEqual((yield* removals(nico.id)).lines, []);
+      assert.strictEqual((yield* removals(nico.id, line!.id).pipe(Effect.flip)).code, refused.code);
+      assert.strictEqual(stored[0]!.state, "invalidated");
+      resetMemoryControlStoreForTest();
+
+      assert.isTrue((yield* removals(nico.id, line!.id)).lines[0]!.backInMemory);
+      assert.strictEqual(stored[0]!.state, "valid");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory));
   });
 

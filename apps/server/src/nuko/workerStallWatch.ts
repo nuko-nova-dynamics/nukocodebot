@@ -496,6 +496,7 @@ export interface ActiveRunActivitySnapshot {
   readonly nukoLastActivityAt?: string;
   readonly nukoLastItem?: NukoWorkerLastItem;
   readonly nukoAwaitingBackgroundWork?: boolean;
+  readonly nukoCommandRunning?: boolean;
   readonly nukoRecentToolOutcomes?: ReadonlyArray<WorkerToolOutcome>;
 }
 
@@ -1142,8 +1143,11 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
   /** Opt-in extraction of the bounded 24-row settled tool outcome window (only for stall/livelock watchers). */
   readonly includeRecentToolOutcomes?: boolean | undefined;
 }): Effect.fn.Return<ActiveRunActivitySnapshot> {
+  const threadAwaitsBackgroundWork = backgroundWorkHoldsCompletion(
+    input.shell.pendingBackgroundTasks ?? [],
+  );
   if (input.activeRun === undefined || !ACTIVE_RUN_STATUSES.has(input.activeRun.status)) {
-    return {};
+    return threadAwaitsBackgroundWork ? { nukoAwaitingBackgroundWork: true } : {};
   }
   const includeRecentToolOutcomes = input.includeRecentToolOutcomes === true;
   const runStartedAt = input.activeRun.startedAt ?? input.activeRun.requestedAt;
@@ -1204,7 +1208,7 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
           lastItemUpdatedAtMs = updatedMs;
           lastItem = summarizeTurnItem(item);
         }
-        if (item.type === "command_execution") {
+        if (item.type === "command_execution" && IN_FLIGHT_ITEM_STATUSES.has(item.status)) {
           activeCommandItemIds.push(item.id);
         } else if (
           item.type === "subagent" &&
@@ -1260,7 +1264,7 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
 
   const awaitingBackgroundWork =
     input.shell.blockedOnThreadWait === true ||
-    backgroundWorkHoldsCompletion(input.shell.pendingBackgroundTasks ?? []) ||
+    threadAwaitsBackgroundWork ||
     hasActiveSubagent ||
     providerAwaitingBackground;
 
@@ -1270,6 +1274,7 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
       : {}),
     ...(lastItem === undefined ? {} : { nukoLastItem: lastItem }),
     ...(awaitingBackgroundWork ? { nukoAwaitingBackgroundWork: true } : {}),
+    ...(activeCommandItemIds.length > 0 ? { nukoCommandRunning: true } : {}),
     ...(includeRecentToolOutcomes && recentToolOutcomes.length > 0
       ? { nukoRecentToolOutcomes: recentToolOutcomes }
       : {}),
@@ -1284,6 +1289,7 @@ export interface WorkerStallObservation {
   readonly lastItem: NukoWorkerLastItem | undefined;
   readonly waitingForInput: boolean;
   readonly awaitingBackgroundWork: boolean;
+  readonly commandRunning?: boolean | undefined;
   readonly nowMs: number;
   /** Bounded rolling window of settled tool outcomes for active retry-livelock detection. */
   readonly recentToolOutcomes?: ReadonlyArray<WorkerToolOutcome> | undefined;
@@ -1465,7 +1471,11 @@ export const makeWorkerStallTracker = (
     }
 
     const quietMs = sample.nowMs - entry.quietSinceMs;
-    if (quietMs < thresholdMs) return undefined;
+    const limitMs =
+      sample.commandRunning === true
+        ? Math.max(thresholdMs, OPEN_WORK_THRESHOLDS.stalledMs)
+        : thresholdMs;
+    if (quietMs < limitMs) return undefined;
     if (entry.alertedActivityAtMs === entry.lastActivityAtMs) return undefined;
     entry.alertedActivityAtMs = entry.lastActivityAtMs;
     return {
@@ -1678,6 +1688,7 @@ export const makeLocalWorkerStallWatcher = (deps: {
             lastItem,
             waitingForInput: shell.pendingRuntimeRequest != null,
             awaitingBackgroundWork: activity.nukoAwaitingBackgroundWork === true,
+            commandRunning: activity.nukoCommandRunning,
             nowMs,
             recentToolOutcomes: activity.nukoRecentToolOutcomes,
           });

@@ -49,6 +49,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
+import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoWithoutBotImageBytes } from "../nuko/fileRead/storedImage.ts"; // nuko:
 import { nukoSettleSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { capToolItemForStorage } from "./toolItemStorage.ts";
@@ -665,7 +666,7 @@ export const layer: Layer.Layer<
               ];
             }
             case "thread_model_selection.updated": {
-              const { instanceId, modelChange, changes } = input.event;
+              const { instanceId, changes } = input.event; // nuko:
               const thread = yield* projections.getThread(input.event.threadId).pipe(
                 Effect.catchTags({
                   ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
@@ -673,8 +674,7 @@ export const layer: Layer.Layer<
               );
               const current = thread?.modelSelection;
               if (thread === null || current?.instanceId !== instanceId) return [];
-              const model = modelChange?.from === current.model ? modelChange.to : current.model;
-              let changed = model !== current.model;
+              let changed = false; // nuko: only the owner's pick changes the model.
               const options = current.options?.map((option) => {
                 const change = changes.find(
                   (candidate) => candidate.id === option.id && candidate.from === option.value,
@@ -691,7 +691,7 @@ export const layer: Layer.Layer<
                   threadId: thread.id,
                   payload: {
                     ...thread,
-                    modelSelection: { ...current, model, ...(options ? { options } : {}) },
+                    modelSelection: { ...current, ...(options ? { options } : {}) }, // nuko:
                     updatedAt: now,
                   },
                   occurredAt: now,
@@ -882,7 +882,22 @@ export const layer: Layer.Layer<
                 input.event.status,
                 input.event.unconfirmedCleanup === true,
               ); // nuko:
-              if (item.status === input.event.status) {
+              const status =
+                input.event.status === "cancelled" &&
+                item.type === "user_message" &&
+                (nukoRunsNextHoweverTheTurnEnds(
+                  yield* projections.findThread(input.event.threadId),
+                  item,
+                ) ||
+                  // A person's message elsewhere waits too, unless their Stop dropped it.
+                  (item.createdBy === "user" &&
+                    !(yield* projections.hasRunInterruptRequest(
+                      input.event.threadId,
+                      input.event.runId,
+                    ))))
+                  ? "pending"
+                  : input.event.status; // nuko:
+              if (item.status === status) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
@@ -892,8 +907,8 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status, // nuko: "pending" again for what the owner wrote
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,

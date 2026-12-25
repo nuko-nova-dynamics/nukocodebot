@@ -16,6 +16,7 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
+import { nukoNeedsOwnersTurn } from "./answersOwnTurn.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { NukoListedProject, makeProjectDescriber } from "./botProjects.ts";
 import { renderOwnerText } from "./owner.ts";
@@ -90,12 +91,13 @@ export const NukoBotProjectLookup = Tool.make("t3_bot_project_lookup", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-const notFromOwner = () =>
-  failure(
+const notFromOwner = (...caller: readonly [...Parameters<typeof nukoCallerTurn>]) =>
+  nukoNeedsOwnersTurn(
+    ...caller,
     renderOwnerText(
       "Only a turn {{owner's}} own message started can change a Bot's projects. Ask {{owner}}, and change it when {{they}} {{verb:says|say}} so.",
     ),
-  );
+  ).pipe(Effect.flatMap(failure));
 
 const notABot = new OrchestratorMcpFailure({
   code: "capability_denied",
@@ -166,7 +168,7 @@ export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(f
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
   const turn = yield* nukoCallerTurn(threads, callerId);
-  if (!turn.byOwner) return yield* notFromOwner();
+  if (!turn.byOwner) return yield* notFromOwner(threads, callerId);
 
   const targetId = input.botThreadId ?? callerId;
   if (targetId !== callerId) {

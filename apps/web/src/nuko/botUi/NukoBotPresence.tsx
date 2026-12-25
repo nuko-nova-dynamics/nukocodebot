@@ -3,6 +3,7 @@ import {
   nukoBotPresenceActivity,
   nukoBotPresencePose,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import { useGT } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
@@ -19,6 +20,7 @@ import type { NukoBotStep } from "./botSteps.logic";
 import { nukoOnComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { NukoBotStatusGlyph, NukoBotWorkingLine } from "./NukoBotSteps";
+import { useNukoWaitingOnBots } from "./useNukoWaitingOnBots";
 
 // Down and toward the composer, where the user is typing.
 const COMPOSER_GAZE = { x: 0.35, y: 0.9 };
@@ -70,21 +72,21 @@ function StatusLine(props: { text: ReactNode; shimmer: boolean }) {
  * glances at the composer while the user types; typing, it looks up at the reply it writes. When a turn ends it celebrates once and settles.
  */
 export function NukoBotPresenceRow(props: {
-  threadId: string;
+  threadId: ThreadId;
   avatar: BotAvatarChoice | null;
   presence: NukoBotPresence;
   steps: ReadonlyArray<NukoBotStep> | undefined;
 }) {
   const gt = useGT();
-  const reaction = useBotAvatarReaction(props.threadId, nukoBotPresenceActivity(props.presence));
-  const pose = reaction.pose === "done" ? "done" : nukoBotPresencePose(props.presence);
+  const presence = useNukoWaitingOnBots(props.threadId, props.presence);
+  const reaction = useBotAvatarReaction(props.threadId, nukoBotPresenceActivity(presence));
+  const pose = reaction.pose === "done" ? "done" : nukoBotPresencePose(presence);
   const watching = useWatchesComposer(props.threadId);
   const [hovered, setHovered] = useState(false);
   // At rest it does something of its own now and then; busy, it shows its work instead.
-  const fidgeting = useBotFidget(props.presence.kind === "idle", 12000, 10000);
+  const fidgeting = useBotFidget(presence.kind === "idle", 12000, 10000);
   // Waiting on the owner, the avatar gets the amber dot the sidebar uses, as the row has no badge.
-  const needsYou = useBotMarkPresence(props.presence.kind === "waiting");
-  const { presence } = props;
+  const needsYou = useBotMarkPresence(presence.kind === "waiting");
   const status =
     presence.kind === "thinking"
       ? gt({ context: "a Bot is working out its answer" })`Thinking it through`
@@ -92,15 +94,17 @@ export function NukoBotPresenceRow(props: {
         ? gt({ context: "a Bot is writing its reply" })`Typing…`
         : presence.kind === "waiting"
           ? gt({ context: "a Bot is waiting for the user's answer or approval" })`Waiting for you`
-          : presence.kind === "working"
+          : presence.kind === "working" || presence.kind === "waiting-on-bots"
             ? presence.action
             : null;
   const statusIcon =
     presence.kind === "waiting"
       ? "waiting"
-      : presence.kind === "working"
-        ? presence.icon
-        : undefined;
+      : presence.kind === "waiting-on-bots"
+        ? "message"
+        : presence.kind === "working"
+          ? presence.icon
+          : undefined;
   const rawTool = presence.kind === "working" ? presence.rawTool : undefined;
   const statusNode =
     status === null ? null : (

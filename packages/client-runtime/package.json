@@ -290,6 +290,10 @@
       "types": "./src/state/botFiles.ts",
       "default": "./src/state/botFiles.ts"
     },
+    "./nuko/queue-groups": {
+      "types": "./src/nuko/queueGroups.ts",
+      "default": "./src/nuko/queueGroups.ts"
+    },
     "./nuko/routines": {
       "types": "./src/nuko/routines.ts",
       "default": "./src/nuko/routines.ts"
@@ -409,6 +413,10 @@
     "./nuko/standby-chat": {
       "types": "./src/nuko/standbyChat.ts",
       "default": "./src/nuko/standbyChat.ts"
+    },
+    "./nuko/memory-cleanup": {
+      "types": "./src/nuko/memoryCleanup.ts",
+      "default": "./src/nuko/memoryCleanup.ts"
     },
     "./nuko/boxes": {
       "types": "./src/nuko/boxes.ts",

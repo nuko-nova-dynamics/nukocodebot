@@ -25,12 +25,17 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
       description:
         "true only when the user must act on it now. From a Bot, it alerts their phone as Time Sensitive.",
     }),
+    // nuko:
+    listOnly: Schema.optional(Schema.Boolean).annotate({
+      description: "From a Bot, true lists it without a notification.",
+    }),
   }),
   success: Schema.Struct({
     sentMessage: Schema.String,
     message: Schema.String,
     urgent: Schema.optional(Schema.Literal(true)),
     pushed: Schema.optional(Schema.Literal(true)), // nuko: APNs took the urgent alert in this call
+    listOnly: Schema.optional(Schema.Literal(true)), // nuko:
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

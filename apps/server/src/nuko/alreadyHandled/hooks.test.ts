@@ -472,7 +472,10 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
             remote: () => Effect.succeed([]),
             mirror: () => Effect.void,
             follow: () => Effect.void,
+            waiting: Effect.succeed([]),
+            end: () => Effect.succeed(true),
           },
+          delivery: { find: () => Effect.succeed(null) },
           ask: () =>
             Effect.sync(() => {
               askCalls += 1;

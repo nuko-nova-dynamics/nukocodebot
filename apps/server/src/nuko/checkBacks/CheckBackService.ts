@@ -19,6 +19,8 @@ import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
+import { nukoCheckBackCanWait, nukoWantsMoreAfterMerge } from "./ended.ts";
+import { noticeFate, noticeForLater } from "../wakeNews.ts";
 import { deliverNukoBotWake, deliverNukoThreadReminder } from "../wakeDelivery.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -26,6 +28,7 @@ import {
   CHECK_BACK_LATE_THRESHOLD_MS,
   CHECK_BACK_MAX_DELAY_MS,
   CHECK_BACK_MIN_DELAY_MS,
+  CHECK_BACK_NOTE_MAX_CHARS,
   type CheckBackRecord,
   claimCheckBack,
   claimMetCheckBack,
@@ -34,9 +37,11 @@ import {
   insertCheckBackIfUnderCap,
   listBotCheckBacks,
   listDueOrStartingCheckBacks,
+  listCheckBacksWaitingInQueue,
   listWaitingCheckBacks,
   MAX_SCHEDULED_CHECK_BACKS_PER_BOT,
   recordUntilCheck,
+  recordUntilEnded,
 } from "./store.ts";
 import {
   CheckBackProbes,
@@ -215,7 +220,7 @@ const formatCheckBackWakeText = (row: CheckBackRecord, nowMs: number): string =>
         "Silent reminder (noSync): stay on this thread and do not message {{owner}} unless something needs {{them}}.",
       )
     : null;
-  const safeNote = maskSecretsIn(nukoClip(row.note, 500)).text;
+  const safeNote = maskSecretsIn(nukoClip(row.note, CHECK_BACK_NOTE_MAX_CHARS)).text;
   return [
     header,
     ...(lateLine === null ? [] : [lateLine]),
@@ -257,6 +262,17 @@ const make = Effect.gen(function* () {
     nowMs: number,
   ) {
     const text = formatCheckBackWakeText(row, nowMs);
+    const fate = noticeFate({ known: false, canWait: yield* nukoCheckBackCanWait(sql, row) });
+    if (fate === "later") {
+      yield* noticeForLater(
+        sql,
+        row.targetThreadId ?? row.botThreadId,
+        `check-back:${row.checkBackId}`,
+        text,
+      );
+      yield* finishCheckBack(sql, row, "dropped", nowIso);
+      return;
+    }
     const outcome =
       row.targetThreadId !== null && row.targetThreadId !== row.botThreadId
         ? yield* deliverNukoThreadReminder({
@@ -287,39 +303,65 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const endedMeanwhile = Effect.fn("CheckBackService.endedMeanwhile")(function* (
+    row: CheckBackRecord,
+    pullRequest: CheckBackProbes["Service"]["pullRequest"],
+  ) {
+    if (row.until?.type !== "pr_checks_done" || nukoWantsMoreAfterMerge(row.note)) return false;
+    const { endedAt } = yield* pullRequest(row.until.pr);
+    if (endedAt === null || Date.parse(endedAt) <= Date.parse(row.createdAt)) return false;
+    yield* recordUntilEnded(sql, row, endedAt);
+    return true;
+  });
+
+  const checkCondition = Effect.fn("CheckBackService.checkCondition")(function* (
+    row: CheckBackRecord,
+  ) {
+    if (row.until === null) return;
+    const read = yield* Effect.cached(
+      "pr" in row.until ? probes.pullRequest(row.until.pr) : Effect.never,
+    );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const observed = (yield* endedMeanwhile(row, () => read))
+      ? "The pull request was merged or closed first."
+      : yield* evaluateUntil(
+          row.until,
+          row.createdAt,
+          { ...probes, pullRequest: () => read },
+          nowMs,
+        );
+    if (observed !== null)
+      // Claim with the clock read now, so a result seen before the deadline counts
+      // and one first seen after it never does.
+      return yield* claimMetCheckBack(sql, row, DateTime.formatIso(yield* DateTime.now), observed);
+    if (row.untilError !== null) yield* recordUntilCheck(sql, row, null);
+  });
+
   /** Checks each waiting condition and claims a met one at once; delivery happens with due wakes. */
   const checkConditions = Effect.fn("CheckBackService.checkConditions")(function* () {
-    const rows = yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now));
+    const waiting = yield* listWaitingCheckBacks(sql, DateTime.formatIso(yield* DateTime.now));
+    const queued = yield* listCheckBacksWaitingInQueue(sql);
     // Checks run side by side and each is bounded, so one slow host cannot hold up the others.
     yield* Effect.forEach(
-      rows,
+      waiting,
       (row) =>
-        row.until === null
-          ? Effect.void
-          : evaluateUntil(row.until, row.createdAt, probes).pipe(
-              Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
-              Effect.flatMap((observed) =>
-                observed === null
-                  ? row.untilError === null
-                    ? Effect.void
-                    : recordUntilCheck(sql, row, null)
-                  : // Claim with the clock read now, so a result seen before the deadline counts
-                    // and one first seen after it never does.
-                    DateTime.now.pipe(
-                      Effect.flatMap((now) =>
-                        claimMetCheckBack(sql, row, DateTime.formatIso(now), observed),
-                      ),
-                    ),
-              ),
-              Effect.catchCause((cause) => {
-                const error = Cause.squash(cause);
-                const message = nukoClip(
-                  error instanceof Error ? error.message : String(error),
-                  300,
-                );
-                return recordUntilCheck(sql, row, message);
-              }),
-            ),
+        checkCondition(row).pipe(
+          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause);
+            const message = nukoClip(error instanceof Error ? error.message : String(error), 300);
+            return recordUntilCheck(sql, row, message);
+          }),
+        ),
+      { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
+    );
+    yield* Effect.forEach(
+      queued,
+      (row) =>
+        endedMeanwhile(row, probes.pullRequest).pipe(
+          Effect.timeout(CHECK_BACK_CONDITION_TIMEOUT),
+          Effect.ignoreCause({ log: true }),
+        ),
       { concurrency: CHECK_BACK_CONDITION_CONCURRENCY, discard: true },
     );
   });
@@ -503,7 +545,7 @@ const make = Effect.gen(function* () {
           botThreadId: input.botThreadId,
           targetThreadId: input.targetThreadId ?? null,
           runAt,
-          note: nukoClip(input.note, 500),
+          note: nukoClip(input.note, CHECK_BACK_NOTE_MAX_CHARS),
           noSync,
           setBy: input.setBy,
           createdAt: nowIso,

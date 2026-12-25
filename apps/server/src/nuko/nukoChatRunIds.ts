@@ -1,5 +1,5 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { NUKO_OWNER_RELAY_PREFIX } from "@t3tools/contracts/bots";
+import { NUKO_OWNER_RELAY_PREFIX, nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -183,8 +183,11 @@ export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* (
   chatRunIds: ReadonlyArray<RunId>,
 ) {
   if (chatRunIds.length === 0) return [] as ReadonlyArray<RunId>;
-  const rows = yield* sql<{ readonly runId: RunId }>`
-    SELECT run_id AS "runId" FROM orchestration_v2_projection_runs
+  const rows = yield* sql<{ readonly runId: RunId; readonly wasPrivate: number }>`
+    SELECT run_id AS "runId",
+      json_extract(payload_json, '$.nukoVisibility') IS NOT 'owner_final_only'
+        AND json_extract(payload_json, '$.nukoOwnerJoinedItemId') IS NOT NULL AS "wasPrivate"
+    FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${encodeRunIds(chatRunIds)}))
       AND (
         json_extract(payload_json, '$.nukoVisibility') = 'owner_final_only'
@@ -195,7 +198,9 @@ export const readNukoFinalAnswerOnlyRunIds = Effect.fnUntraced(function* (
         )
       )
   `;
-  return rows.map(({ runId }) => runId);
+  return rows.flatMap(({ runId, wasPrivate }) =>
+    wasPrivate === 1 ? [runId, nukoPrivateUntilJoined(runId)] : [runId],
+  );
 });
 
 export const nukoChatOwnedSources = Effect.fnUntraced(function* <

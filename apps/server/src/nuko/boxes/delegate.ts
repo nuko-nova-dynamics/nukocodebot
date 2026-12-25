@@ -25,7 +25,12 @@ import { taskPrompt } from "../../mcp/delegatedTaskModes.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import type { BoxDelegateInput, BoxDelegateRequest, BoxPlace } from "./controller.ts";
+import {
+  askBoxToStart,
+  type BoxDelegateInput,
+  type BoxDelegateRequest,
+  type BoxPlace,
+} from "./controller.ts";
 import { MAX_BOX_DEPTH } from "./limits.ts";
 import { checkoutPublished, readCheckout } from "./repository.ts";
 import { insertRequest, readRequest } from "./requests.ts";
@@ -309,10 +314,9 @@ export const nukoBoxDelegate = Effect.fn("Nuko.boxDelegateRequest")(function* (
 const WOKEN_TURN_WAIT = Duration.seconds(90);
 
 /**
- * Starts a box child's task on its ready box through `RemoteDelegation`, which records it on the
- * parent like any task in a linked environment. Recording needs a running parent turn: when the
- * parent's turn has ended, it is woken first and the task starts once that turn runs. If that
- * fails, the parent is told how to start the task there itself.
+ * Starts a box child's task through `RemoteDelegation`, which records it on the parent; that needs
+ * a running parent turn, so an ended one is woken first. A task that did not start is handed to
+ * the parent. This fails when the box never said whether it started: its own threads then decide.
  */
 export const makeDeliver =
   (deps: {
@@ -328,7 +332,7 @@ export const makeDeliver =
       taskId: NodeId,
     ) => Effect.Effect<void>;
   }) =>
-  (request: BoxDelegateRequest, place: BoxPlace): Effect.Effect<boolean> =>
+  (request: BoxDelegateRequest, place: BoxPlace): Effect.Effect<boolean, OrchestratorMcpFailure> =>
     Effect.gen(function* () {
       const callerThreadId = request.callerThreadId;
       const target = request.input.target ?? {};
@@ -379,10 +383,13 @@ export const makeDeliver =
         ),
         Effect.orElseSucceed(() => false),
       );
-      if (!(yield* parentRunning)) {
+      let wakes = 0;
+      const parentAwake = Effect.gen(function* () {
+        if (yield* parentRunning) return;
+        wakes += 1;
         yield* deps.wake({
           threadId: callerThreadId,
-          key: `nuko-box:${place.requestId}:ready`,
+          key: `nuko-box:${place.requestId}:starting-${wakes}`,
           outcome: "completed",
           text: `Box ${place.boxName} is ready; its task is starting there now. Its completion wakes this thread. Do not delegate it again. Request ${place.requestId}.`,
         });
@@ -393,22 +400,35 @@ export const makeDeliver =
           Effect.retry({ schedule: Schedule.spaced(Duration.seconds(1)) }),
           Effect.timeoutOption(WOKEN_TURN_WAIT),
           Effect.map(Option.isSome),
+          Effect.orElseSucceed(() => false),
         );
-        if (!woke) {
-          yield* manual("this thread's turn had ended and did not start again.");
-          return false;
-        }
-      }
-      const started = yield* deps.remote
-        .delegate(request.scope, {
-          ...request.input,
-          // The box is the isolation; the task's completion always wakes the parent.
-          mode: "async",
-          clientRequestId: `nuko-box:${place.requestId}`,
-          target: startTarget,
-        })
-        .pipe(Effect.result);
+        if (!woke)
+          return yield* new OrchestratorMcpFailure({
+            code: "parent_not_active",
+            message: "this thread's turn had ended and did not start again.",
+          });
+      });
+      let replyLost = false;
+      const started = yield* askBoxToStart(
+        parentAwake.pipe(
+          Effect.andThen(
+            deps.remote.delegate(request.scope, {
+              ...request.input,
+              // The box is the isolation; the task's completion always wakes the parent.
+              mode: "async",
+              clientRequestId: `nuko-box:${place.requestId}`,
+              target: startTarget,
+            }),
+          ),
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              replyLost ||= error.code === "orchestration_error";
+            }),
+          ),
+        ),
+      ).pipe(Effect.result);
       if (started._tag === "Failure") {
+        if (replyLost) return yield* started.failure;
         yield* manual(started.failure.message);
         return false;
       }
@@ -425,11 +445,7 @@ export const makeDeliver =
           yield* deps.recorded(place.requestId, child, started.success.taskId);
       }
       return true;
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Could not start a box child's task.", { cause }).pipe(Effect.as(false)),
-      ),
-    );
+    });
 
 /** A thread scope for a box request made before a restart, as the remote follower builds one. */
 export const rebuiltScope = (

@@ -212,7 +212,8 @@ it("queues a steer for a provider that cannot steer either way", () => {
   );
 });
 
-it("queues Bot requests and automatic owner follow-ups separately while preserving explicit steers", () => {
+// nuko: what the owner sends joins a turn that a Bot started
+it("queues Bot requests separately, and lets the owner join the turn", () => {
   const base = dispatchProjection(baseCapabilities);
   const projection = {
     ...base,
@@ -239,13 +240,11 @@ it("queues Bot requests and automatic owner follow-ups separately while preservi
     }),
     { type: "queue_after_active" },
   );
-  assert.deepEqual(CommandPolicy.resolveMessageDispatch(projection, owner), {
-    type: "queue_after_active",
-  });
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatch(projection, { ...owner, deliveryIntent: "steer" }),
-    { type: "steer_active", targetRunId: activeRunId },
-  );
+  for (const deliveryIntent of ["auto", "steer"] as const)
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatch(projection, { ...owner, deliveryIntent }),
+      { type: "steer_active", targetRunId: activeRunId },
+    ); // nuko:
 });
 
 // regression: #32606 a slash command steered into a running turn replaced the task

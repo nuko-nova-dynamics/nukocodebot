@@ -105,6 +105,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
+    /** nuko: the answer as saved in the thread, pending until the agent takes it. */
+    messageId: Schema.optional(MessageId),
     /** The answer releases a question that now waits for a message, so it stays pending. */
     releasedToMessage: Schema.optional(Schema.Literal(true)),
   }),
@@ -153,6 +155,15 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("nuko.bot-reply"),
     runId: RunId,
   }),
+  // nuko: a session took this thread's background work with it; the thread that delegated it hears.
+  Schema.Struct({
+    type: Schema.Literal("nuko.lost-work"),
+    key: Schema.String,
+    message: Schema.String,
+    continues: Schema.Boolean,
+    /** nuko: the thread itself hears it, and starts its commands again. */
+    tellsThread: Schema.optional(Schema.Literal(true)),
+  }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
@@ -169,6 +180,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-title.generate",
   "delegated-tasks.stop",
   "nuko.bot-reply", // nuko: each send replays under its fixed message id
+  "nuko.lost-work", // nuko: as above
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -205,6 +217,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "attachment.cleanup": "housekeeping",
   "thread-content.purge": "housekeeping",
   "nuko.bot-reply": "turns",
+  "nuko.lost-work": "turns", // nuko:
 };
 
 const EFFECT_TYPES_BY_LANE: Record<
@@ -311,9 +324,11 @@ export interface EffectOutboxV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
+  /** nuko: hand-overs of messages and answers to a running turn; a message or run id picks its own. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
     messageId?: MessageId,
+    givenToRunId?: RunId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
@@ -549,6 +564,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            -- nuko: a second look at an unfinished turn waits to see whether another turn of this
+            -- thread continues it, so it cannot hold that turn back.
+            AND NOT (
+              active.effect_type = 'nuko.bot-reply'
+              AND active.status = 'pending'
+              AND active.attempt_count = 0
+              AND active.available_at > active.created_at
+            )
         )
       `;
 
@@ -640,14 +663,23 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
-        (threadId, messageId) =>
+        // nuko: a run's own hand-overs
+        (threadId, messageId, givenToRunId) =>
           sql<{ readonly effect_id: string }>`
             SELECT effect_id
             FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
-              AND effect_type = 'provider-turn.steer'
+              AND effect_type IN ('provider-turn.steer', 'runtime-request.respond') -- nuko:
               ${messageId === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') = ${messageId}`}
+              ${
+                givenToRunId === undefined
+                  ? sql``
+                  : sql`AND json_extract(payload_json, '$.messageId') IN (
+                      SELECT message_id FROM orchestration_v2_projection_messages
+                      WHERE thread_id = ${threadId} AND run_id = ${givenToRunId}
+                    )`
+              }
             ORDER BY created_at ASC, effect_id ASC
           `,
         (effect) =>

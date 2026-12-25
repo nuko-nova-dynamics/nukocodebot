@@ -12,7 +12,7 @@ import { classifyRoutineRun, routineRunText } from "./routineRunText.ts";
 import { botId, makeRoutineWorld } from "./RoutineTestkit.ts";
 
 describe("routine checklist and auto-pause", () => {
-  it("extracts 2 to 10 parts, flags unclosed checklist items, and rejects partial silence", () => {
+  it("extracts 2 to 10 parts, flags unclosed checklist items, and warns only without the marker", () => {
     const prompt = [
       "Daily check:",
       "1. Check billing alerts",
@@ -76,14 +76,14 @@ describe("routine checklist and auto-pause", () => {
       "This routine has 3 parts.",
     );
 
-    const partialSilence = classifyRoutineRun({
+    const partial = classifyRoutineRun({
       outcome: "completed",
-      finalReply: "1. Done: billing clean.\nNOTHING TO REPORT",
+      finalReply: "1. Done: billing clean.",
       prompt,
     });
-    assert.strictEqual(partialSilence.kind, "attention");
-    assert.include(partialSilence.text, "Part 2 (Check deploy queue)");
-    assert.include(partialSilence.text, "Part 3 (Check error budget)");
+    assert.strictEqual(partial.kind, "attention");
+    assert.include(partial.text, "Part 2 (Check deploy queue)");
+    assert.include(partial.text, "Part 3 (Check error budget)");
 
     const longPartial = classifyRoutineRun({
       outcome: "completed",
@@ -100,6 +100,46 @@ describe("routine checklist and auto-pause", () => {
       prompt,
     });
     assert.notInclude(plainProse.text, "Checklist incomplete");
+  });
+
+  it("keeps a run with nothing to report quiet unless one of its parts is blocked", () => {
+    const prompt = [
+      "1. Read the new mail",
+      "2. Read the new chats",
+      "3. Read the open requests",
+      "4. For each one that needs the owner, write an entry",
+      "5. Do not repeat an item from an earlier run",
+    ].join("\n");
+    const kindOf = (body: string, gap = "\n\n") =>
+      classifyRoutineRun({
+        outcome: "completed",
+        finalReply: `${body}${gap}NOTHING TO REPORT`,
+        prompt,
+      }).kind;
+    for (const quiet of [
+      "1. Done: no new mail.\n2. Done: no new chats.\n3. Skipped: none open.",
+      "1. Done: checked both inboxes.",
+      "1. Acme: nothing in the window\n2. Chats: none\n3. Requests: two open, both answered",
+      "1. Done: no new mail.\n2. Done: no new chats.\n3. Blocked: None\n4. Blocked: 0 items",
+      "| Mail | Done |\n| Chats | Blocked: None |",
+      "1. Done: no new mail.\n\n## Blocked\n- Nothing",
+      "1. Done: no new mail.\n\n> Last run: Blocked: signed out.\n\n2. Done: signed in again.",
+      "1. Done: blocked senders: 0.\n2. Blocked chats: none.\nNothing is blocked today.",
+    ]) {
+      assert.strictEqual(kindOf(quiet), "nothing", quiet);
+      assert.strictEqual(kindOf(quiet, "\n"), "nothing", quiet);
+    }
+    for (const blocked of [
+      "1. Done: no new mail.\n2. Blocked: no access to the chats.",
+      "1. Done: no new mail.\nPart 2. Blocked, the app is signed out.",
+      "1. Done: no new mail.\n2. Read the new chats [Blocked]",
+      "1. Done: no new mail.\n2. Chats: from customers — Blocked: signed out",
+      "1. Done: no new mail.\n2. Chats: checked — Blocked: signed out",
+      "1. Done: no new mail.\n2. Read the new chats: blocked by a sign-in.",
+      "1. Done: no new mail.\n2. Blocked: none of the accounts can sign in.",
+      "1. Done: no new mail.\n\n**Blocked**\n- The chat app is signed out.",
+    ])
+      assert.strictEqual(kindOf(blocked), "attention", blocked);
   });
 
   it("handles colon-containing part titles, markdown headings, and substantive section answers without false Checklist incomplete noise", () => {

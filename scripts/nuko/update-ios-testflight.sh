@@ -163,6 +163,28 @@ fi
 
 verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
+if [[ $branch == main ]]; then
+  after=""
+  if [[ -f $record ]]; then
+    # The uploaded build can come from another branch: never publish older main than it holds.
+    after=$(git -C "$repo" merge-base "$(cut -d + -f 1 "$record")" "$commit") || {
+      echo 'Could not compare the uploaded build with Nuko main.' >&2
+      exit 1
+    }
+    if [[ $commit == "$after" ]]; then after="$commit^1"; fi
+  fi
+  reason="$state/newest-passed.log"
+  status=0
+  tip=$commit
+  commit=$(mise exec "node@$node_version" -- node "$verifier" newest-passed "$repo" "$after" 2>"$reason") || status=$?
+  cat "$reason"
+  if [[ $status == 3 ]]; then exit 0; fi
+  if [[ $status != 0 || ! $commit =~ ^[a-f0-9]{40}$ ]]; then
+    echo 'Could not choose a commit whose checks passed.' >&2
+    exit 1
+  fi
+  build_identity=${build_identity/$tip/$commit}
+fi
 if ! mise exec "node@$node_version" -- node "$verifier" "$repo" "$commit" "$HOME/.nuko" 2>&1 | log_details; then
   echo 'The iOS release failed the upstream acceptance check. Run ~/.nuko/maintenance/nightly.sh accept on a Nuko host to verify and accept upstream commits on Nuko main now.' >&2
   exit 1

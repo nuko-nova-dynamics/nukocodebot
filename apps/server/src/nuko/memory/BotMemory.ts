@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { BankDenied, banksForBot, invalidBanks, isChiefBot } from "./banks.ts";
 import type { MemorySettings } from "./config.ts";
+import { activeConstitutionStore } from "../constitution/store.ts";
 import {
   type EngineName,
   guardSecrets,
@@ -31,6 +32,7 @@ import {
 import {
   clearForgetTombstonesForClaim,
   getAttachedMemoryControlSql,
+  isClaimHiddenFromRecall,
   isClaimSuppressedByControlRules,
   isGeneralText,
   listActiveControlRules,
@@ -40,7 +42,7 @@ import {
 import { recordMemoryExpiry } from "./expiries.ts";
 import { recordRecentRecall } from "./corrections.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
-import { isoDayEndMs, staleness, stripQuoteContext } from "./hygiene.ts";
+import { isoDayEndMs, recalledWords, staleness, stripQuoteContext } from "./hygiene.ts";
 import {
   hindsightDocumentId,
   hindsightEngine,
@@ -49,6 +51,7 @@ import {
   retain,
   retireInBank,
 } from "./hindsight.ts";
+import { retainOrQueue } from "./hindsightSaves.ts";
 import { classifyMemoryModality, mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
 import {
   type MemoryOriginClass,
@@ -60,7 +63,6 @@ import {
   type MemoryScope,
   parseScopedMemory,
   resolveForgetQuote,
-  sourceScopeCoveredByTarget,
 } from "./scope.ts";
 import { rankByQuestion } from "./recallRanking.ts";
 import { restoreRetiredObservations } from "./retiredObservations.ts";
@@ -231,6 +233,7 @@ export class BotMemory extends Context.Service<
       until?: string,
       options?: BotMemorySaveOptions,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
+    readonly activeBotInPlaceOf: (bot: ThreadId) => Effect.Effect<ThreadId | undefined>;
     readonly share: (
       caller: ThreadId,
       text: string,
@@ -460,20 +463,14 @@ export function make(
     );
     const everyRule = [...rulesByBot.values()].flat();
     const isVisible = (match: RecallResult["matches"][number]) => {
+      if (activeConstitutionStore().isRetiredRuleCopy(recalledWords(match.text))) return false;
       const rules =
         match.memory === "own" && match.bot !== undefined
           ? [caller, match.bot].flatMap((id) => rulesByBot.get(id) ?? [])
           : everyRule;
       const inferred = evaluateMemoryScope(match.text, query);
       const scope = inferred.status === "unscoped" ? match.scope : inferred.scope;
-      return !rules.some((rule) =>
-        isClaimSuppressedByControlRules(
-          [rule],
-          match.text,
-          scope !== undefined && sourceScopeCoveredByTarget(scope, rule.scope) ? rule.scope : scope,
-          settledAt,
-        ),
-      );
+      return !isClaimHiddenFromRecall(rules, match.text, scope, settledAt);
     };
     const lines = recalls.flatMap((recall) =>
       recall.groups.flatMap((group) =>
@@ -590,7 +587,7 @@ export function make(
 
   /**
    * Every check runs before any engine gets the text. Hindsight then saves before the tool
-   * answers; the other engines learn it in the background.
+   * answers, or queues the save while it is down; the other engines learn it in the background.
    */
   let episodeSaveSeq = 0;
   const save = Effect.fn("BotMemory.save")(function* (
@@ -679,13 +676,25 @@ export function make(
       } satisfies SaveReceipt;
     }
     if (hindsightBank !== undefined) {
-      yield* retain(
-        hindsightBank.config,
-        hindsightBank.bank,
-        text,
-        hindsightDocument,
-        until,
-        options?.occurredAt,
+      const callerRetriesItself = saveId?.startsWith("tsync-") === true;
+      yield* (
+        callerRetriesItself
+          ? retain(
+              hindsightBank.config,
+              hindsightBank.bank,
+              text,
+              hindsightDocument,
+              until,
+              options?.occurredAt,
+            )
+          : retainOrQueue(hindsightBank.config, hindsightBank.bank, {
+              bot: caller,
+              document: hindsightDocument!,
+              content: text,
+              saveId,
+              until,
+              occurredAt: options?.occurredAt,
+            })
       ).pipe(
         Effect.tapError(() =>
           expiresAtMs === undefined ? Effect.void : writeExpiry(undefined).pipe(Effect.ignore),
@@ -811,6 +820,15 @@ export function make(
     until?: string,
     options?: BotMemorySaveOptions,
   ) => save(caller, "own", text, saveId, until, options);
+  const activeBotInPlaceOf = Effect.fn("BotMemory.activeBotInPlaceOf")(function* (bot: ThreadId) {
+    if ((yield* findBotConfig(bot)) !== undefined) return bot;
+    const active = yield* listBots();
+    for (const id of active) {
+      const config = yield* findBotConfig(id);
+      if (config !== undefined && isChief(config)) return id;
+    }
+    return active[0];
+  });
   const share = (
     caller: ThreadId,
     text: string,
@@ -1020,6 +1038,7 @@ export function make(
   return BotMemory.of({
     recall,
     remember,
+    activeBotInPlaceOf,
     share,
     forget,
     list,

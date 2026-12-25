@@ -65,6 +65,8 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoReleasedTasks } from "../nuko/restartPause.ts"; // nuko:
+import { dropRefusedEvent, saveAcceptedEvent } from "../nuko/routines/acceptedEvents.ts"; // nuko:
+import { nukoOwedRoutineSlot } from "../nuko/routines/missedSlot.ts"; // nuko:
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -366,6 +368,11 @@ export class ScheduledTaskService extends Context.Service<
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
     ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
+    // nuko: a webhook run for events its routine kept, if `mayRun` holds once no delivery runs.
+    readonly nukoRunWaitingEvents?: <E>(
+      id: ScheduledTaskId,
+      mayRun: Effect.Effect<boolean, E>,
+    ) => Effect.Effect<void, ScheduledTaskError | E>;
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
@@ -2040,12 +2047,15 @@ export const layer = Layer.effect(
         yield* Effect.forEach(
           due,
           ({ task, dueAt }) =>
-            Effect.suspend(() => {
+            // nuko: a generator, so a routine's missed slot can be read below.
+            Effect.gen(function* () {
               // A missed slot does not skip a later one the server is back in time for.
               const slot = isMissedFixedTimeRun(task.schedule, dueAt, now)
-                ? currentFixedTimeSlot(task.schedule, now)
+                ? (currentFixedTimeSlot(task.schedule, now) ??
+                  (yield* nukoOwedRoutineSlot(sql, task, now))) // nuko: its launch decides
                 : dueAt;
-              return slot === null
+              // nuko: yielded, not returned.
+              yield* slot === null
                 ? rescheduleMissedRun(
                     task,
                     now,
@@ -2085,7 +2095,10 @@ export const layer = Layer.effect(
               const recoveryTime = Option.isSome(startedAt)
                 ? DateTime.max(DateTime.setZone(startedAt.value, now.zone), now)
                 : now;
-              const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
+              const slot = task.enabled
+                ? (currentFixedTimeSlot(task.schedule, recoveryTime) ??
+                  (yield* nukoOwedRoutineSlot(sql, task, recoveryTime))) // nuko:
+                : null;
               const scheduledNext =
                 task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
               // A slot still on time that came after the interrupted run started was never sent,
@@ -2935,6 +2948,13 @@ export const layer = Layer.effect(
 
     const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
       function* (deliveryId: string) {
+        yield* dropRefusedEvent(sql, deliveryId); // nuko: its routine never took it over.
+        // nuko: the routine saved this event for a later run, so the sender's retry is a duplicate.
+        const saved = yield* sql`
+          SELECT 1 FROM nuko_routine_kept_events
+          WHERE instr(occurrence_id, ${`:webhook:${deliveryId}`}) > 0
+        `.pipe(Effect.orElseSucceed(() => []));
+        if (saved.length > 0) return;
         yield* releaseReplay(deliveryId);
         yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
           SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
@@ -2947,6 +2967,18 @@ export const layer = Layer.effect(
       },
       (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
     );
+
+    // nuko: one step, so a stop in between cannot leave a refused event to run later.
+    const refuseDelivery = (deliveryId: string, reason: string) =>
+      sql
+        .withTransaction(
+          markDeliveryFailed(deliveryId, reason).pipe(
+            Effect.andThen(releaseFailedDelivery(deliveryId)),
+          ),
+        )
+        .pipe(
+          Effect.mapError((cause) => (isScheduledTaskError(cause) ? cause : dedupeError(cause))),
+        );
 
     const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* (
       task: ScheduledTask,
@@ -2963,16 +2995,14 @@ export const layer = Layer.effect(
         Effect.flatMap(({ dispatchFailed }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
-                Effect.andThen(releaseFailedDelivery(deliveryId)),
+                Effect.andThen(refuseDelivery(deliveryId, "The run failed to start.")), // nuko:
               )
             : runOutcome("started"),
         ),
         Effect.catchTags({
           WebhookDeliverySkipped: (skipped) =>
             runOutcome("skipped").pipe(
-              Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
-              Effect.andThen(releaseFailedDelivery(deliveryId)),
+              Effect.andThen(refuseDelivery(deliveryId, skipped.reason)), // nuko:
             ),
         }),
         Effect.as(true),
@@ -3009,6 +3039,25 @@ export const layer = Layer.effect(
         ),
       );
     });
+
+    // nuko: behind the same lock as deliveries, so none starts between `mayRun` and the run.
+    const nukoRunWaitingEvents: NonNullable<
+      ScheduledTaskService["Service"]["nukoRunWaitingEvents"]
+    > = (id, mayRun) =>
+      webhookPermit(id).pipe(
+        Effect.flatMap((permit) =>
+          Effect.gen(function* () {
+            const task = yield* findTask(id);
+            if (task?.enabled !== true || !(yield* mayRun)) return;
+            const key = yield* random
+              .uuidV4()
+              .pipe(
+                Effect.mapError((cause) => taskError("Could not generate delivery id.", { cause })),
+              );
+            yield* runWebhookDelivery(task, `delivery:nuko-kept:${key}`, task.prompt);
+          }).pipe(permit.withPermits(1)),
+        ),
+      );
 
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
@@ -3387,12 +3436,20 @@ export const layer = Layer.effect(
               if (outcome === "duplicate") {
                 if (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
                   yield* log("duplicate", { signatureVerified: signature !== null });
-              } else
+              } else {
                 yield* log("accepted", {
                   signatureVerified: signature !== null,
                   missing: rendered.missing,
                   renderedPrompt: rendered.prompt,
                 });
+                // nuko: until its launch starts, a routine's event lives only in the fiber below.
+                yield* saveAcceptedEvent(sql, {
+                  taskId: task.id,
+                  deliveryId,
+                  text: rendered.prompt,
+                  acceptedAt: iso(now),
+                });
+              }
               return outcome;
             }),
           ).pipe(Effect.onError(() => release));
@@ -3616,6 +3673,7 @@ export const layer = Layer.effect(
       listWebhookDeliveries,
       getWebhookDelivery,
       triggerWebhook,
+      nukoRunWaitingEvents, // nuko:
     });
   }),
 );

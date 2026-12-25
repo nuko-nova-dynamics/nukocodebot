@@ -1,4 +1,5 @@
 import { nukoBotPresence, nukoBotStepOf } from "@t3tools/client-runtime/nuko/bot-transcript";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
@@ -74,7 +75,12 @@ describe("NukoBotPresenceRow", () => {
     });
 
     await using screen = await render(
-      <NukoBotPresenceRow threadId="bot-nico" avatar={null} presence={presence} steps={steps} />,
+      <NukoBotPresenceRow
+        threadId={ThreadId.make("bot-nico")}
+        avatar={null}
+        presence={presence}
+        steps={steps}
+      />,
     );
 
     const collapsedText = screen.container.textContent ?? "";
@@ -101,7 +107,7 @@ describe("NukoBotPresenceRow", () => {
   it("shows Waiting for you when the Bot waits on the user", async () => {
     await using screen = await render(
       <NukoBotPresenceRow
-        threadId="bot-nico"
+        threadId={ThreadId.make("bot-nico")}
         avatar={null}
         presence={{ kind: "waiting" }}
         steps={undefined}

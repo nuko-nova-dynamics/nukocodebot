@@ -31,6 +31,7 @@ import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
+  sentListOnlyFromToolItem, // nuko:
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
@@ -147,6 +148,7 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
+      readonly listOnly?: boolean; // nuko:
     }
   | {
       readonly id: string;
@@ -755,6 +757,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         historyOrdinal: item.ordinal,
         runId: item.runId,
         text: sentMessage,
+        listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item), // nuko:
         ...attemptMetadata,
       });
       continue;

@@ -308,6 +308,49 @@ describe("Bot turn folds", () => {
     expect(nukoBotTurnFoldLabel(fold)).toBe("Worked, 1 worker");
   });
 
+  it("#27 leaves out the duration when only a steer of the turn is loaded", () => {
+    const steer = message("steer", "user", 30);
+    if (steer.kind !== "message") throw new Error("expected a message");
+    const rows = chatRows(
+      {
+        timelineEntries: [
+          worker("worker-a", 5, "Fix CI"),
+          { ...steer, message: { ...steer.message, inputIntent: "steer" } },
+          work("worker-done", 40, { itemType: "notification", tone: "info" }),
+          message("reply", "assistant", 50),
+        ],
+        isWorking: false,
+      },
+      null,
+      new Set([runId]),
+    );
+    expect(rows.find((row) => row.kind === "nuko-bot-turn-fold")).toMatchObject({
+      durationMs: null,
+      workers: [{ id: "worker-a" }],
+    });
+  });
+
+  it("#27 keeps the fold of a turn whose only loaded result is a page", () => {
+    const rows = chatRows(
+      {
+        timelineEntries: [
+          work("tests", 3, { label: "Ran command", command: "vp test" }),
+          {
+            id: "page",
+            kind: "html-render",
+            createdAt: at(4),
+            runId,
+            htmlRender: { artifactId: "page-1", title: "Seating plan" } as never,
+          },
+        ],
+        isWorking: false,
+      },
+      null,
+      new Set([runId]),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["turn-fold:turn-1", "page"]);
+  });
+
   it("folds no tool steps for a turn a wake started, which shows only its reply", () => {
     const wake = RunId.make("run-wake");
     const rows = chatRows(

@@ -10,7 +10,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import { nukoOwnsLinkedWorker, type NukoLinkedBotReply } from "../../botChat/linkedReply.ts";
 import { LINKED_REPLY_GIVE_UP_MS, makeLinkedReplyOutbox } from "../../botChat/linkedReplyOutbox.ts";
-import { mac, film, reply, offline, refused } from "../../botChat/linkedReplyOutbox.testkit.ts";
+import {
+  mac,
+  film,
+  notTold,
+  reply,
+  offline,
+  refused,
+} from "../../botChat/linkedReplyOutbox.testkit.ts";
 
 // Regression for c842f0898e
 it.effect("c842f0898e keeps an answer through a restart while its machine is offline", () =>
@@ -21,12 +28,12 @@ it.effect("c842f0898e keeps an answer through a restart while its machine is off
     const delivered: Array<string> = [];
     const deliver = (sent: NukoLinkedBotReply) =>
       online ? Effect.sync(() => void delivered.push(sent.requestId)) : Effect.fail(offline);
-    const before = yield* makeLinkedReplyOutbox(dir, deliver);
+    const before = yield* makeLinkedReplyOutbox(dir, deliver, notTold);
     const key = yield* before.send(reply);
     yield* before.attempt(key);
     assert.strictEqual(before.pending().length, 1);
     // A restart: a fresh outbox reads the same folder.
-    const after = yield* makeLinkedReplyOutbox(dir, deliver);
+    const after = yield* makeLinkedReplyOutbox(dir, deliver, notTold);
     online = true;
     yield* TestClock.adjust("1 minute");
     yield* after.retryDue();
@@ -40,7 +47,7 @@ it.effect("ef7daf0c94 keeps every answer when saves and failed tries overlap", (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* fs.makeTempDirectoryScoped();
-    const outbox = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline));
+    const outbox = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline), notTold);
     const replies = Array.from({ length: 20 }, (_, index) => ({
       ...reply,
       requestId: `${reply.requestId}:${index}`,
@@ -49,7 +56,7 @@ it.effect("ef7daf0c94 keeps every answer when saves and failed tries overlap", (
       concurrency: "unbounded",
       discard: true,
     });
-    const reloaded = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline));
+    const reloaded = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline), notTold);
     assert.strictEqual(reloaded.pending().length, replies.length);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -57,11 +64,19 @@ it.effect("ef7daf0c94 keeps every answer when saves and failed tries overlap", (
 // Regression for c842f0898e
 it.effect("c842f0898e drops an answer its machine refuses, and one that waited a day", () =>
   Effect.gen(function* () {
-    const refusing = yield* makeLinkedReplyOutbox(undefined, () => Effect.fail(refused));
+    const refusing = yield* makeLinkedReplyOutbox(
+      undefined,
+      () => Effect.fail(refused),
+      () => Effect.succeed(true),
+    );
     yield* refusing.attempt(yield* refusing.send(reply));
     assert.deepStrictEqual(refusing.pending(), []);
 
-    const unreachable = yield* makeLinkedReplyOutbox(undefined, () => Effect.fail(offline));
+    const unreachable = yield* makeLinkedReplyOutbox(
+      undefined,
+      () => Effect.fail(offline),
+      () => Effect.succeed(true),
+    );
     yield* unreachable.attempt(yield* unreachable.send(reply));
     assert.strictEqual(unreachable.pending()[0]?.attempts, 1);
     yield* TestClock.adjust(LINKED_REPLY_GIVE_UP_MS);

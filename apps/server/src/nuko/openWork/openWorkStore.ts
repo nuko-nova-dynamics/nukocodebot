@@ -35,8 +35,11 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["block_kind", "TEXT"],
   ["block_reason", "TEXT"],
   ["task_result", "TEXT"],
-  ["launch_linked_at", "TEXT"],
   ["launch_owner_run", "TEXT"],
+  ["came_from_json", "TEXT"],
+  ["ordered_run_id", "TEXT"],
+  ["origin_since", "TEXT"],
+  ["job_by_owner", "INTEGER"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -120,7 +123,7 @@ export type OpenWorkTaskState =
   | "completed"
   | "failed"
   | "canceled";
-export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState;
+export type OpenWorkRowState = OpenWorkLegacyRowState | OpenWorkTaskState | "unlinked";
 
 const OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS = 900;
 export const OPEN_WORK_TASK_LEASE_MIN_SECONDS = 30;
@@ -240,7 +243,18 @@ export interface OpenWorkRow {
   readonly block_kind: string | null;
   readonly block_reason: string | null;
   readonly task_result: string | null;
+  readonly came_from_json: string | null;
+  readonly ordered_run_id: string | null;
+  /**
+   * Who asked for the job a worker got after an earlier one was settled. Null while the row is on
+   * its first job. `by_owner` and `merge_grant_json` still cover the earlier jobs' pull requests,
+   * so they never say that the owner asked for this one: read `jobOrigin`.
+   */
+  readonly job_by_owner: OpenWorkOrigin | null;
 }
+
+export const jobOrigin = (row: Pick<OpenWorkRow, "by_owner" | "job_by_owner">): OpenWorkOrigin =>
+  row.job_by_owner ?? row.by_owner;
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
 const TASK_OPEN_STATES: ReadonlyArray<OpenWorkTaskState> = [
@@ -465,10 +479,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     `.pipe(Effect.map((rows) => rows[0]));
 
   /**
-   * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
-   * settled one. A follow-up only starts a new round of an item that is still open.
-   */
-  /**
    * Starts the next round of `existing`, only if the row is still as it was read. False when
    * something changed it meanwhile.
    */
@@ -479,10 +489,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly machine: string | null;
       /** Null keeps the item's origin, as a follow-up does. */
       readonly byOwner: OpenWorkOrigin | null;
+      readonly orderedRunId?: string | undefined;
+      readonly jobByOwner?: OpenWorkOrigin | null | undefined;
+      readonly startsJob?: boolean | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
       readonly nextGeneration?: boolean | undefined;
+      readonly cameFromJson?: string | null | undefined;
       readonly at: string;
     },
   ) {
@@ -492,9 +506,19 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
+        ordered_run_id = CASE
+          WHEN ${input.byOwner} = ${OPEN_WORK_BY_OWNER} AND (by_owner <> ${OPEN_WORK_BY_OWNER} OR ${bumpGeneration} = 1)
+          THEN ${input.orderedRunId ?? null} ELSE ordered_run_id END,
         by_owner = COALESCE(${input.byOwner}, by_owner),
+        origin_since = CASE
+          WHEN COALESCE(${input.jobByOwner ?? null}, ${input.byOwner}, by_owner)
+              <> COALESCE(job_by_owner, by_owner)
+            OR (origin_since IS NULL AND ${input.startsJob === true ? 1 : 0} = 1)
+          THEN ${input.at} ELSE origin_since END,
+        job_by_owner = ${input.jobByOwner ?? null},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
+        came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
         state = 'running', outcome = NULL,
         close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
         changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
@@ -511,11 +535,20 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     existing: Pick<OpenWorkRow, "id" | "round" | "merge_grant_json">,
     nextGrantJson: string | null,
     byOwner: OpenWorkOrigin | null,
+    orderedRunId: string | null,
+    at: string,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        by_owner = COALESCE(${byOwner}, by_owner)
+        ordered_run_id = CASE
+          WHEN ${byOwner} = ${OPEN_WORK_BY_OWNER} AND by_owner <> ${OPEN_WORK_BY_OWNER}
+          THEN ${orderedRunId} ELSE ordered_run_id END,
+        by_owner = COALESCE(${byOwner}, by_owner),
+        origin_since = CASE WHEN ${byOwner} <> COALESCE(job_by_owner, by_owner)
+          THEN ${at} ELSE origin_since END,
+        job_by_owner = CASE WHEN job_by_owner IS NULL THEN NULL
+          ELSE COALESCE(${byOwner}, job_by_owner) END
       WHERE id = ${existing.id} AND round = ${existing.round}
         AND merge_grant_json IS ${existing.merge_grant_json}
       RETURNING id
@@ -525,7 +558,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
 
   /**
    * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
-   * settled one. A follow-up only starts a new round of an item that is still open.
+   * settled one. A follow-up starts a new round of an item the Bot already has: more of the same
+   * job while it is open, the worker's next job once it is settled.
    */
   const open = Effect.fn("OpenWorkStore.open")(function* (
     input: {
@@ -537,7 +571,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly title: string;
       readonly machine: string | null;
       readonly byOwner: OpenWorkOrigin;
+      readonly onlyPassesOnAHold?: boolean | undefined;
+      readonly orderedRunId?: string | undefined;
       readonly mergeGrantJson?: string | null | undefined;
+      readonly cameFromJson?: string | null | undefined;
       /** Reconciles the existing stored grant inside the CAS retry loop on follow-ups. */
       readonly reconcileGrant?:
         | ((existingJson: string | null) => string | null | undefined)
@@ -546,6 +583,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     },
     kind: "assignment" | "followUp",
   ) {
+    const orderedRunId = input.orderedRunId ?? null;
+    const makesItTheOwners =
+      input.byOwner === OPEN_WORK_BY_OWNER && input.onlyPassesOnAHold !== true;
     // A write that lost a race reads the row again, so it decides on what is there now.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const existing = yield* byKey(input.botThreadId, input.environmentId, input.threadId);
@@ -554,11 +594,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         const rows = yield* sql<{ id: string }>`
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
-            merge_grant_json, assignment_generation, state, round, started_at, changed_at, last_activity_at
+            merge_grant_json, came_from_json, ordered_run_id, assignment_generation, state, round, started_at, changed_at,
+            last_activity_at, origin_since
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
-            ${input.mergeGrantJson ?? null}, 1, 'running', 1, ${input.at}, ${input.at}, ${input.at}
+            ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, ${orderedRunId}, 1, 'running', 1, ${input.at}, ${input.at},
+            ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -572,29 +614,16 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         if (input.reconcileGrant !== undefined) {
           const nextGrant = input.reconcileGrant(existing.merge_grant_json);
           if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
+            const byOwner = makesItTheOwners ? input.byOwner : null;
+            if (yield* updateSameRunGrant(existing, nextGrant, byOwner, orderedRunId, input.at))
+              return false;
             continue;
           }
         }
         return false;
       }
-      if (kind === "followUp" && !OPEN.includes(existing.state)) {
-        // Even after an item settled (reported/closed), reconcile any newer the owner hold/grant on
-        // the same assignment generation so canonical PR bindings see post-report holds.
-        if (input.reconcileGrant !== undefined) {
-          const nextGrant = input.reconcileGrant(existing.merge_grant_json);
-          if (nextGrant !== undefined && nextGrant !== existing.merge_grant_json) {
-            const byOwner = input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
-            if (yield* updateSameRunGrant(existing, nextGrant, byOwner)) return false;
-            continue;
-          }
-        }
-        return false;
-      }
-      // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
-      const byOwner =
-        kind === "assignment" || input.byOwner === OPEN_WORK_BY_OWNER ? input.byOwner : null;
+      const startsNextJob = kind === "followUp" && !OPEN.includes(existing.state);
+      const isLaterJob = kind === "followUp" && (startsNextJob || existing.job_by_owner !== null);
       const mergeGrantJson =
         kind === "assignment"
           ? (input.mergeGrantJson ?? null)
@@ -603,11 +632,31 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             : input.mergeGrantJson !== undefined && input.mergeGrantJson !== null
               ? input.mergeGrantJson
               : undefined;
+      const changesGrant =
+        mergeGrantJson !== undefined && mergeGrantJson !== existing.merge_grant_json;
+      // A follow-up keeps who asked for the work; the owner's own follow-up makes it his.
+      const byOwner =
+        kind === "assignment" || (makesItTheOwners && (changesGrant || !isLaterJob))
+          ? input.byOwner
+          : null;
+      // The Bot still hears when a pull request of a reported job is merged or closed.
+      if (startsNextJob && existing.state === "reported")
+        yield* sql`
+          UPDATE nuko_open_work_pull_requests SET reported_at = ${existing.changed_at}
+          WHERE item_id = ${existing.id} AND round = ${existing.round}
+            AND run_id = ${existing.run_id}
+        `;
       if (
         yield* reopen(existing, {
           ...input,
           byOwner,
+          jobByOwner: !isLaterJob
+            ? null
+            : startsNextJob || makesItTheOwners
+              ? input.byOwner
+              : existing.job_by_owner,
           mergeGrantJson,
+          startsJob: kind === "assignment" || startsNextJob,
           nextGeneration: kind === "assignment",
         })
       )
@@ -728,6 +777,27 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         ORDER BY pr.linked_at DESC
         LIMIT 20
       `,
+    jobsOfBots: (botThreadIds: ReadonlyArray<string>) =>
+      sql<
+        Pick<
+          OpenWorkRow,
+          | "bot_thread_id"
+          | "thread_id"
+          | "started_at"
+          | "by_owner"
+          | "merge_grant_json"
+          | "came_from_json"
+          | "ordered_run_id"
+        > & {
+          readonly url: string | null;
+        }
+      >`
+        SELECT w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json, w.came_from_json, w.ordered_run_id,
+          lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
+        FROM nuko_open_work w
+        LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id
+        WHERE ${sql.in("w.bot_thread_id", botThreadIds)} AND w.task_body IS NULL
+      `,
     transition,
     forThread: (environmentId: string, threadId: string) =>
       sql<OpenWorkRow>`
@@ -753,11 +823,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     allOpen: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work WHERE state IN ('running', 'needsInput', 'ended')
-    `,
-    /** Linked items that ended with a completed turn and are not yet reported. */
-    endedLinked: sql<OpenWorkRow>`
-      SELECT * FROM nuko_open_work
-      WHERE state = 'ended' AND outcome = 'completed' AND environment_id <> ''
     `,
     /** Linked items whose worker is still followed: each must have a watch. */
     liveLinked: sql<OpenWorkRow>`
@@ -786,11 +851,6 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         WHERE id = ${id} AND round = ${round} AND state = 'ended'
         RETURNING id
       `.pipe(Effect.map((rows) => rows.length > 0)),
-    pendingReports: (botThreadId: string, runId: string) =>
-      sql<OpenWorkRow>`
-        SELECT * FROM nuko_open_work
-        WHERE bot_thread_id = ${botThreadId} AND state = 'ended' AND report_run_id = ${runId}
-      `,
     clearReportPending: (id: string, runId: string) =>
       sql`
         UPDATE nuko_open_work SET report_run_id = NULL
@@ -1029,13 +1089,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
                 state, round, started_at, changed_at, last_activity_at,
                 task_body, task_labels_json, task_needs_json, task_for, task_owner,
-                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine
+                claim_epoch, claim_token, lease_until, claimed_by, claimed_machine, origin_since
               ) VALUES (
                 ${spec.id}, ${input.botThreadId}, ${""}, ${syntheticThreadId}, ${null},
                 ${title}, ${claimedMachine}, ${input.byOwner},
                 ${initialState}, 1, ${atIso}, ${atIso}, ${atIso},
                 ${spec.text}, ${labelsJson}, ${needsJson}, ${taskFor}, ${input.owner},
-                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine}
+                ${claimEpoch}, ${claimTokenHash}, ${leaseUntil}, ${claimedBy}, ${claimedMachine},
+                ${atIso}
               )
               RETURNING *
             `;
@@ -1843,24 +1904,25 @@ export type OpenWorkStore = ReturnType<typeof makeOpenWorkStore>;
 
 /**
  * Server-held launch claims use the real run as their fence. A launch is already executing,
- * so task_body stays NULL. Expiry calls for reconciliation, never a second execution.
+ * so task_body stays NULL and no lease runs. `unlinked`: the machine has no link now, the launcher
+ * was told and its own result no longer waits. It is not settled automatically, so that a new link
+ * can still bring the result.
  */
 export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
-  const deadline = (now: number) => isoAt(now + OPEN_WORK_TASK_LEASE_DEFAULT_SECONDS * 1000);
   return {
     clearReservation: (key: string) =>
       sql`DELETE FROM nuko_open_work WHERE id LIKE 'launch:%' AND run_id IS NULL AND thread_id = ${key}`.pipe(
         Effect.asVoid,
       ),
-    open: Effect.fn("OpenWork.claimLaunch")(function* (
-      ownerId: string,
-      environmentId: string,
-      linkedAt: string | null,
-      threadId: string,
-      runId: string | null,
-      title: string,
-      ownerRun: string | null = null,
-    ) {
+    open: Effect.fn("OpenWork.claimLaunch")(function* (launch: {
+      readonly ownerId: string;
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly runId: string | null;
+      readonly title: string;
+      readonly ownerRun?: string | null | undefined;
+    }) {
+      const { ownerId, environmentId, threadId, runId, title, ownerRun = null } = launch;
       const now = yield* Clock.currentTimeMillis;
       const at = isoAt(now);
       const id = `launch:${environmentId.length}:${environmentId}:${threadId}`;
@@ -1868,10 +1930,10 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
         INSERT INTO nuko_open_work (
           id, bot_thread_id, environment_id, thread_id, run_id, title, state,
           started_at, changed_at, last_activity_at, task_owner, claim_epoch,
-          claimed_by, claimed_machine, lease_until, launch_linked_at, launch_owner_run
+          claimed_by, claimed_machine, launch_owner_run
         ) VALUES (
           ${id}, ${ownerId}, ${environmentId}, ${threadId}, ${runId}, ${title}, 'claimed',
-          ${at}, ${at}, ${at}, ${ownerId}, 1, ${ownerId}, ${environmentId}, ${deadline(now)}, ${linkedAt}, ${ownerRun}
+          ${at}, ${at}, ${at}, ${ownerId}, 1, ${ownerId}, ${environmentId}, ${ownerRun}
         ) ON CONFLICT DO NOTHING
       `;
     }),
@@ -1888,7 +1950,7 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
       const ordinal = /:ordinal:(\d+)$/u.exec(runId)?.[1];
       const prefix = ordinal === undefined ? null : runId.slice(0, -ordinal.length);
       yield* sql`UPDATE nuko_open_work SET launch_owner_run = ${ownerRun}, run_id = ${runId}, claim_epoch = claim_epoch + 1,
-        state = 'claimed', ended_at = NULL, claimed_by = ${ownerId}, lease_until = ${deadline(now)}, changed_at = ${isoAt(now)}
+        state = 'claimed', ended_at = NULL, claimed_by = ${ownerId}, changed_at = ${isoAt(now)}
         WHERE bot_thread_id = ${ownerId} AND environment_id = ${environmentId}
           AND thread_id = ${threadId} AND id LIKE 'launch:%' AND run_id IS NOT ${runId}
           AND (${prefix} IS NULL OR run_id IS NULL OR substr(run_id, 1, length(${prefix})) <> ${prefix}
@@ -1896,23 +1958,23 @@ export const workerLaunchClaims = (sql: SqlClient.SqlClient) => {
     }),
     current: (claim: OpenWorkRow) =>
       sql`SELECT 1 FROM nuko_open_work
-      WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+      WHERE id = ${claim.id} AND state IN ('claimed', 'unlinked') AND claim_epoch = ${claim.claim_epoch}
         AND run_id = ${claim.run_id}`.pipe(Effect.map((rows) => rows.length > 0)),
-    pending: sql<
-      OpenWorkRow & { launch_linked_at: string | null; launch_owner_run: string | null }
-    >`
-      SELECT * FROM nuko_open_work WHERE state = 'claimed' AND id LIKE 'launch:%'
+    pending: sql<OpenWorkRow & { launch_owner_run: string | null }>`
+      SELECT * FROM nuko_open_work WHERE state IN ('claimed', 'unlinked') AND id LIKE 'launch:%'
     `,
-    finish: Effect.fn("OpenWork.finishLaunch")(function* (claim: OpenWorkRow, done: boolean) {
-      const now = yield* Clock.currentTimeMillis;
-      const at = isoAt(now);
+    finish: Effect.fn("OpenWork.finishLaunch")(function* (
+      claim: OpenWorkRow,
+      state: "claimed" | "unlinked" | "completed",
+    ) {
+      const at = isoAt(yield* Clock.currentTimeMillis);
+      const done = state === "completed";
       yield* sql`UPDATE nuko_open_work SET
-        state = ${done ? "completed" : "claimed"}, changed_at = ${at},
+        state = ${state}, changed_at = ${at},
         ended_at = ${done ? at : null}, last_read_at = ${at},
-        claimed_by = ${done ? null : claim.claimed_by}, lease_until = ${done ? null : deadline(now)}
-        WHERE id = ${claim.id} AND state = 'claimed' AND claim_epoch = ${claim.claim_epoch}
+        claimed_by = ${done ? null : claim.claimed_by}
+        WHERE id = ${claim.id} AND state IN ('claimed', 'unlinked') AND claim_epoch = ${claim.claim_epoch}
           AND run_id = ${claim.run_id}`;
     }),
-    expired: isLeaseLapsed,
   };
 };

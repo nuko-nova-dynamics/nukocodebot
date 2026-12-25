@@ -1,6 +1,15 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
-import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
+import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
+import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
+import type { MessageId } from "@t3tools/contracts/baseSchemas"; // nuko:
+import {
+  CommandId,
+  type RunId,
+  type ProviderTurnId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"; // nuko:
 import * as Cause from "effect/Cause";
@@ -17,6 +26,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlError from "effect/sql/SqlError";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 
 import {
   increment,
@@ -28,6 +38,13 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DelegateLaunches, type LaunchSlot } from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import {
+  NUKO_LOST_WORK_REASONS,
+  nukoNoticeForSkippedContinuation,
+  nukoTellParentOfLostWork,
+} from "../nuko/lostWork.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -113,6 +130,9 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient // nuko:
+  | EventSink.EventSinkV2 // nuko:
+  | IdAllocator.IdAllocatorV2 // nuko:
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
@@ -126,9 +146,30 @@ export const layerExecutor: Layer.Layer<
     const threadTitleRegeneration =
       yield* ThreadTitleRegenerationService.ThreadTitleRegenerationService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
+    const nukoSql = yield* SqlClient.SqlClient;
+    const nukoQuiet = makeNukoQuietNotices(nukoSql); // nuko:
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const eventSink = yield* EventSink.EventSinkV2; // nuko:
+    const idAllocator = yield* IdAllocator.IdAllocatorV2; // nuko:
+    // nuko: until this is recorded, a restart or the end of the turn sends the message again.
+    const confirmTaken = (effect: EffectOutbox.OrchestrationEffectV2, messageId: MessageId) =>
+      threads
+        .dispatch({
+          type: "message.delivery.confirm",
+          commandId: CommandId.make(`command:message-taken:${effect.id}`),
+          threadId: effect.threadId,
+          messageId,
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to record that the agent took a message", {
+              effectId: effect.id,
+              cause,
+            }),
+          ),
+        );
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -167,6 +208,23 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    // nuko: Stop on a turn that is still going keeps what it left running, as with a dev server.
+    const stopLeftoverCommands = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      providerTurnId: ProviderTurnId,
+      stopRequestedAt: number,
+    ) {
+      const { providerTurns } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["providerTurns"],
+        { providerTurnIds: [providerTurnId] },
+      );
+      const endedAt = providerTurns.find((turn) => turn.id === providerTurnId)?.completedAt;
+      if (endedAt != null && DateTime.toEpochMillis(endedAt) < stopRequestedAt)
+        yield* providerSessions.stopDetachedCommands(threadId);
+    });
+    const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
+      nukoShowOpenOwnerMessages(threads, eventSink, idAllocator, threadId, runId); // nuko:
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -183,10 +241,32 @@ export const layerExecutor: Layer.Layer<
             }).pipe(
               Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
               Effect.provideService(ServerSettings.ServerSettingsService, settings),
+              // nuko:
+              Effect.andThen(
+                nukoNoticeForSkippedContinuation(
+                  threads,
+                  eventSink,
+                  idAllocator,
+                  effect.threadId,
+                  sourceRunId,
+                  effect.request.cause === "provider_exit"
+                    ? NUKO_LOST_WORK_REASONS.providerExit
+                    : NUKO_LOST_WORK_REASONS.restart,
+                ),
+              ),
+              Effect.andThen(showOpenOwnerMessages(effect.threadId, sourceRunId)), // nuko:
               Effect.tapError(() =>
                 willRetry
                   ? Effect.void
                   : threads.recoverDelegatedTask(effect.threadId, { sourceRunId }),
+              ),
+              // nuko:
+              Effect.tapError(() =>
+                willRetry
+                  ? Effect.void
+                  : Effect.ignoreCause(showOpenOwnerMessages(effect.threadId, sourceRunId), {
+                      log: true,
+                    }),
               ),
               Effect.mapError(
                 (cause) =>
@@ -362,6 +442,15 @@ export const layerExecutor: Layer.Layer<
                           providerTurnId: request.providerTurnId,
                         }),
                 ),
+                Effect.andThen(
+                  request.subagent === undefined
+                    ? stopLeftoverCommands(
+                        effect.threadId,
+                        request.providerTurnId,
+                        DateTime.toEpochMillis(DateTime.makeUnsafe(effect.createdAt)),
+                      )
+                    : Effect.void,
+                ), // nuko:
                 Effect.mapError(
                   (cause) =>
                     new OrchestrationEffectExecutionError({
@@ -385,7 +474,8 @@ export const layerExecutor: Layer.Layer<
                   : { modelSelection: effect.request.modelSelection }),
               })
               .pipe(
-                Effect.tap(() =>
+                Effect.tap((outcome) =>
+                  // nuko:
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
                     const messageId = effect.request.messageId;
@@ -395,7 +485,10 @@ export const layerExecutor: Layer.Layer<
                       { messageIds: [effect.request.messageId] },
                     );
                     const message = projection.messages.find((row) => row.id === messageId);
-                    if (message?.delegatedCompletion === undefined) return;
+                    if (message?.delegatedCompletion === undefined) {
+                      if (outcome?.taken === true) yield* confirmTaken(effect, messageId);
+                      return;
+                    } // nuko:
                     yield* threads.dispatch({
                       type: "notification.delivery.accept",
                       commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
@@ -541,6 +634,7 @@ export const layerExecutor: Layer.Layer<
               );
           case "runtime-request.respond": {
             const requestId = effect.request.requestId;
+            const replyMessageId = effect.request.messageId; // nuko:
             return runtimeRequests
               .respond({
                 threadId: effect.threadId,
@@ -579,6 +673,9 @@ export const layerExecutor: Layer.Layer<
                           ),
                         ),
                 ),
+                Effect.tap(() =>
+                  replyMessageId === undefined ? Effect.void : confirmTaken(effect, replyMessageId),
+                ), // nuko:
                 Effect.tap((delivery) =>
                   // nuko: confirm delivery only on the adapter's delivery acknowledgment
                   delivery !== ProviderAdapter.RuntimeRequestDelivered
@@ -792,8 +889,14 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
-          case "nuko.bot-reply": // nuko:
-            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
+          case "nuko.lost-work": // nuko:
+            return nukoTellParentOfLostWork(
+              threads,
+              eventSink,
+              idAllocator,
+              effect.threadId,
+              effect.request,
+            ).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -803,6 +906,31 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          // nuko:
+          case "nuko.bot-reply": {
+            const { runId } = effect.request;
+            const run = { runId, threadId: effect.threadId };
+            const look = nukoLookAgain(eventSink, effect, run);
+            const showUnlessResumeIsDue = Effect.flatMap(nukoResumeIsDue(nukoSql, runId), (due) =>
+              due ? Effect.void : showOpenOwnerMessages(effect.threadId, runId),
+            );
+            return Effect.exit(showUnlessResumeIsDue).pipe(
+              Effect.flatMap((shown) =>
+                nukoDeliverBotReply(threads, effect.threadId, runId, {
+                  quiet: nukoQuiet,
+                  look,
+                }).pipe(Effect.andThen(shown)),
+              ),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
         }
       }),
       // nuko: if a restart continuation settles without starting a run, promote unheld queued runs.

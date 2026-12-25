@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => {
   /** The latest props of each text field, by its accessibility label, so a test can type. */
   const inputs = new Map<string, { onChangeText: (text: string) => void; value: string }>();
   const dismissed: Array<string> = [];
+  const connection = { lost: false };
+  let ids = 0;
   const paste = { handler: null as ((uris: ReadonlyArray<string>) => void) | null };
   const converting = { resolve: null as ((value: unknown) => void) | null };
   return {
@@ -25,6 +27,8 @@ const mocks = vi.hoisted(() => {
     converting,
     answers,
     dismissed,
+    connection,
+    nextId: () => `id-${(ids += 1)}`,
     inputs,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
@@ -180,6 +184,7 @@ vi.mock("gt-react-native", async (orig) => {
   const sourceGT = await gt.getGT();
   return { ...gt, useGT: () => sourceGT };
 });
+vi.mock("../../../lib/uuid", () => ({ uuidv4: mocks.nextId }));
 vi.mock("../../../state/query", () => ({
   useEnvironmentQuery: () => ({ data: mocks.getLiveState() ?? null, error: null }),
 }));
@@ -189,7 +194,9 @@ vi.mock("../../../state/use-atom-command", () => ({
     async ({ input }: { input: NukoQuestionAnswerInput }) => {
       if (command.kind === "dismiss") mocks.dismissed.push(input.questionId);
       mocks.answers.push(input);
-      return { _tag: "Success", value: { accepted: true } };
+      return mocks.connection.lost
+        ? { _tag: "Failure" }
+        : { _tag: "Success", value: { accepted: true } };
     },
 }));
 
@@ -334,12 +341,31 @@ describe("NukoDraftCard (mobile)", () => {
         threadId,
         questionId: "draft-1",
         text: "Too long. Say only that the booth works.",
+        replyId: expect.any(String),
         client: "ios",
       },
     ]);
     expect(ui.container.textContent).toContain("Your reply went to the Bot.");
     expect(ui.button("Send")!.disabled).toBe(false);
     expect(ui.button("Discard")).toBeDefined();
+    ui.unmount();
+  });
+
+  it("sends a reply again with the same id, and other words with a new one", async () => {
+    const ui = mount(card());
+    const sentIds = () => mocks.answers.map((input) => (input as { replyId?: string }).replyId);
+    await ui.press("Reply");
+    ui.type("Reply to the Bot", "Say Monday.");
+    mocks.connection.lost = true;
+    await ui.press("Send to Bot");
+    await ui.press("Send to Bot");
+    ui.type("Reply to the Bot", "Say Tuesday.");
+    mocks.connection.lost = false;
+    await ui.press("Send to Bot");
+    const [first, again, other] = sentIds();
+    expect(first).toBeDefined();
+    expect(again).toBe(first);
+    expect(other).not.toBe(first);
     ui.unmount();
   });
 

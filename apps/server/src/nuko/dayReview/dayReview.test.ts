@@ -7,10 +7,13 @@ import * as NodePath from "node:path";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  OrchestratorMcpThreadListItem,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { makeLazyProviderTextGeneration } from "@t3tools/provider-core/server/lazyAdapter";
@@ -1064,7 +1067,7 @@ describe("day review model pass", () => {
             return { findings: [] };
           }),
         (selection) => Effect.succeed(selection.instanceId === "claude"),
-        Effect.succeed(true),
+        () => Effect.succeed(true),
       );
       const claude = { instanceId: ProviderInstanceId.make("claude"), model: "claude-opus-5-5" };
       const failed = yield* generate({
@@ -1121,7 +1124,7 @@ const peerItem = (id: string, text: string, textTruncated = false) => ({
 });
 
 const peerPage = (
-  items: ReadonlyArray<ReturnType<typeof peerItem>>,
+  items: OrchestratorMcpThreadReadResult["items"],
   earlierPosition: number | null = null,
 ) => ({
   thread: {
@@ -1143,15 +1146,16 @@ const peerPage = (
 
 const linkedTo = (readThread: LinkedReader["readThread"], label = "Peer"): LinkedReader => ({
   links: Effect.succeed([{ environmentId: "peer", label, status: "reachable" }]),
-  listThreads: () =>
+  listThreads: (_environmentId, _cursor, archived) =>
     Effect.succeed({
       currentThreadId: null,
       projectId: null,
-      threads: [peerThread],
+      threads: archived ? [] : [peerThread],
       nextCursor: null,
-      total: 1,
+      total: archived ? 0 : 1,
     }),
   readThread,
+  readChat: () => Effect.die("no Bot chat here"),
 });
 
 const layerServerTextGeneration = (instance: ProviderInstance) =>
@@ -1223,7 +1227,7 @@ describe("day review stage", () => {
         primary: ember,
         fallback: null,
         isClaude: () => Effect.succeed(false),
-        managedHooks: Effect.succeed(false),
+        managedHooks: () => Effect.succeed(false),
       });
       assert.notInclude(section, "unavailable");
       const saved = yield* findDayReview(sql, "occ:1");
@@ -1411,6 +1415,163 @@ describe("day review stage", () => {
       for (const text of ["zebrafish", peerThread.title])
         assert.notInclude(prompts.join("\n"), text);
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  const promptsWith = (linked: LinkedReader) =>
+    Effect.gen(function* () {
+      yield* seedDay(yield* SqlClient.SqlClient);
+      const prompts: Array<string> = [];
+      yield* computeDayReview(
+        baseInput(yield* SqlClient.SqlClient, {
+          generate: ({ prompt }) =>
+            Effect.sync(() => {
+              prompts.push(prompt);
+              return { findings: [] };
+            }),
+          linked,
+        }),
+        null,
+      );
+      assert.isNotEmpty(prompts);
+      return prompts.join("\n");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+  it.effect("hides a thread an older machine read only forward, and shows an empty one", () =>
+    Effect.gen(function* () {
+      const { earlierPosition: _, ...firstPage } = peerPage([
+        peerItem("item:1", "The zebrafish brief."),
+      ]);
+      const partly = yield* promptsWith(
+        linkedTo(() => Effect.succeed({ ...firstPage, hasMore: true })),
+      );
+      assert.notInclude(partly, "zebrafish");
+      assert.notInclude(partly, peerThread.title);
+
+      const empty = yield* promptsWith(linkedTo(() => Effect.succeed({ ...firstPage, items: [] })));
+      assert.include(empty, peerThread.title);
+    }),
+  );
+
+  const botChat = ThreadId.make("thread:linked-bot");
+  const ownerSaid = (text: string, updatedAt = IN_WINDOW) => ({
+    ...peerItem("item:owner", text),
+    updatedAt,
+    type: "user_message" as const,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  });
+  const briefed = peerPage([
+    {
+      ...peerItem("item:brief", "Book the zebrafish tank for Mira on Friday."),
+      type: "user_message" as const,
+    },
+    peerItem("item:report", "The tank is booked."),
+  ]);
+  const linkedBot = (
+    readChat: LinkedReader["readChat"],
+    where: "active" | "archived" | "archive unread" = "active",
+  ): LinkedReader => ({
+    ...linkedTo(() => Effect.succeed(briefed)),
+    listThreads: (_environmentId, cursor, archived = false) => {
+      const bot = { ...peerThread, threadId: botChat, title: "Scout", nukoBot: true };
+      const page = (threads: ReadonlyArray<OrchestratorMcpThreadListItem>, next: number | null) =>
+        Effect.succeed({
+          currentThreadId: null,
+          projectId: null,
+          threads,
+          nextCursor: next,
+          total: threads.length,
+        });
+      if (!archived) return page(where === "active" ? [peerThread, bot] : [peerThread], null);
+      if (where === "active") return page([], null);
+      if (cursor === 0) return page([{ ...peerThread, updatedAt: UNTIL }], 1);
+      return where === "archived"
+        ? page([bot], null)
+        : Effect.fail({ message: "the peer went away" });
+    },
+    readChat,
+  });
+
+  it.effect.each([
+    { chat: "holds the private words on an older page", shown: false },
+    { chat: "holds a private turn that the brief rewords", shown: false },
+    { chat: "holds a private turn from days ago, still running", shown: false },
+    { chat: "holds a private turn from days ago, resumed twice, still running", shown: false },
+    { chat: "holds a private turn that ended days ago", shown: true },
+    { chat: "is on the second page of the archive", shown: false },
+    { chat: "may be in an archive that cannot be read", shown: false },
+    { chat: "cannot be read", shown: false },
+    { chat: "stops before its older page", shown: false },
+    { chat: "holds the private words from three weeks ago", shown: true },
+    { chat: "holds nothing private", shown: true },
+  ] as const)(
+    "a linked worker's thread, when its Bot's chat $chat: shown $shown",
+    ({ chat, shown }) =>
+      Effect.gen(function* () {
+        const prompts = yield* promptsWith(
+          linkedBot(
+            (_environmentId, threadId, before) => {
+              assert.strictEqual(threadId, botChat);
+              if (
+                chat === "cannot be read" ||
+                (chat === "stops before its older page" && before === 40)
+              )
+                return Effect.fail({ message: "the peer went away" });
+              if (chat.startsWith("holds a private turn ") && !chat.endsWith("rewords")) {
+                const runId = RunId.make("run:private");
+                const said = ownerSaid(
+                  "Keep this private: Mira needs the aquarium.",
+                  "2026-12-07T09:00:00.000Z",
+                );
+                const running = chat.endsWith("running");
+                const resumed = chat.includes("resumed");
+                const runs = resumed
+                  ? ["run:private", "run:resumed", "run:again"]
+                  : ["run:private"];
+                return Effect.succeed({
+                  ...peerPage([{ ...said, runId }]),
+                  recentRuns: runs.map((id, index) => {
+                    const open = running && index === runs.length - 1;
+                    return {
+                      runId: RunId.make(id),
+                      ...(index === 0 ? {} : { nukoContinuesRunId: RunId.make(runs[index - 1]!) }),
+                      ordinal: index + 1,
+                      status: open ? ("running" as const) : ("completed" as const),
+                      providerInstanceId: ember.instanceId,
+                      model: ember.model,
+                      requestedAt: said.updatedAt,
+                      startedAt: said.updatedAt,
+                      completedAt: open ? null : "2026-12-07T09:05:00.000Z",
+                    };
+                  }),
+                });
+              }
+              if (before === undefined) return Effect.succeed(peerPage([ownerSaid("Thanks!")], 40));
+              return Effect.succeed(
+                peerPage([
+                  chat === "holds nothing private"
+                    ? ownerSaid("What is on for today?")
+                    : chat === "holds a private turn that the brief rewords"
+                      ? ownerSaid("Keep this private: Mira needs the aquarium.")
+                      : ownerSaid(
+                          "Keep this private: book the zebrafish tank for Mira on Friday.",
+                          chat === "holds the private words from three weeks ago"
+                            ? "2026-11-18T12:00:00.000Z"
+                            : "2026-12-06T12:00:00.000Z",
+                        ),
+                ]),
+              );
+            },
+            chat === "is on the second page of the archive"
+              ? "archived"
+              : chat === "may be in an archive that cannot be read"
+                ? "archive unread"
+                : "active",
+          ),
+        );
+        assert.strictEqual(prompts.includes("zebrafish"), shown);
+        assert.notInclude(prompts, "Keep this private");
+      }),
   );
 
   it.effect("delivers an earlier night's undelivered findings once, with its own", () =>
@@ -2155,6 +2316,7 @@ describe("day review stage", () => {
                 return { threads: [], nextCursor: null } as never;
               }),
             readThread: () => Effect.die("never read"),
+            readChat: () => Effect.die("never read"),
           },
         }),
         null,

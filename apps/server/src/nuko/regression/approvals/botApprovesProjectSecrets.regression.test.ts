@@ -119,7 +119,6 @@ const makeLayer = (
     Layer.provide(NodeCrypto.layerDigest),
     Layer.provide(database),
   );
-  const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
   const orchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "bot-approves-project-secrets" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -198,7 +197,6 @@ const makeLayer = (
   return Layer.mergeAll(
     database,
     projections,
-    outbox,
     orchestrator,
     threads,
     sessions,
@@ -218,9 +216,13 @@ const makeLayer = (
 const flushNextRuntimeResponseToProvider = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const runtimeRequests = yield* RuntimeRequestService.RuntimeRequestServiceV2;
-  const claimed = yield* outbox.claimNext({ workerId: "regression-provider-delivery" });
-  expect(Option.isSome(claimed)).toBe(true);
-  const item = Option.getOrThrow(claimed);
+  const claim = outbox.claimNext({ workerId: "regression-provider-delivery" });
+  let claimed = yield* claim;
+  while (Option.isNone(claimed)) {
+    yield* outbox.awaitAvailable("control");
+    claimed = yield* claim;
+  }
+  const item = claimed.value;
   if (item.request.type !== "runtime-request.respond") {
     throw new Error(`Unexpected outbox effect: ${item.request.type}`);
   }
@@ -235,6 +237,9 @@ const flushNextRuntimeResponseToProvider = Effect.gen(function* () {
   yield* outbox.succeed({ effectId: item.id, workerId: "regression-provider-delivery" });
   return item.request;
 });
+
+const whileDelivered = <A, E, R>(answer: Effect.Effect<A, E, R>) =>
+  Effect.all([answer, flushNextRuntimeResponseToProvider], { concurrency: "unbounded" });
 
 const setupLocalThreads = (botConfig: ThreadBotConfig) =>
   Effect.gen(function* () {
@@ -559,15 +564,16 @@ it.effect(
       expect(streamApproval.decisions).toEqual(["accept", "decline"]);
       expect(streamApproval.onlyOwner).toBeUndefined();
 
-      const accepted = yield* nukoApprovalActions.respond({
-        action: "respond",
-        threadId: WORKER_ID,
-        requestId: streamRequestId,
-        decision: "accept",
-      });
+      const [accepted] = yield* whileDelivered(
+        nukoApprovalActions.respond({
+          action: "respond",
+          threadId: WORKER_ID,
+          requestId: streamRequestId,
+          decision: "accept",
+        }),
+      );
       expect(accepted).toEqual({ answered: true });
 
-      yield* flushNextRuntimeResponseToProvider;
       expect(recordedResponses).toHaveLength(1);
       expect(recordedResponses[0]).toMatchObject({
         requestId: streamRequestId,
@@ -623,14 +629,15 @@ it.effect(
         .pipe(Effect.flip);
       expect(acceptOutside.code).toBe("capability_denied");
 
-      const declined = yield* nukoApprovalActions.respond({
-        action: "respond",
-        threadId: WORKER_ID,
-        requestId: outsideRequestId,
-        decision: "decline",
-      });
+      const [declined, declinedOutbox] = yield* whileDelivered(
+        nukoApprovalActions.respond({
+          action: "respond",
+          threadId: WORKER_ID,
+          requestId: outsideRequestId,
+          decision: "decline",
+        }),
+      );
       expect(declined).toEqual({ answered: true });
-      const declinedOutbox = yield* flushNextRuntimeResponseToProvider;
       expect(declinedOutbox.answers && Object.values(declinedOutbox.answers)).toEqual([
         SECRETS_ENV_DONT_ALLOW,
       ]);
@@ -778,7 +785,7 @@ it.effect(
         store,
         orchestrator,
       );
-      expect(woke).toBe(true);
+      expect(woke).toEqual([BOT_ID]);
       const botAfterResolve = yield* store.findThread(BOT_ID);
       expect(
         botAfterResolve?.botConfig?.approvalQuestions?.some((q) => q.requestId === askLockReqId) ??
@@ -1099,18 +1106,19 @@ it.effect(
       expect(listed.approvals[0]?.decisions).toEqual(["accept", "decline"]);
       expect(listed.approvals[0]?.onlyOwner).toBeUndefined();
 
-      const answered = yield* nukoApprovalActions
-        .respond({
-          action: "respond",
-          environmentId: PEER_ENV_ID,
-          threadId: WORKER_ID,
-          requestId: peerReqId,
-          decision: "accept",
-        })
-        .pipe(Effect.provide(forwardingLayer));
+      const [answered] = yield* whileDelivered(
+        nukoApprovalActions
+          .respond({
+            action: "respond",
+            environmentId: PEER_ENV_ID,
+            threadId: WORKER_ID,
+            requestId: peerReqId,
+            decision: "accept",
+          })
+          .pipe(Effect.provide(forwardingLayer)),
+      );
       expect(answered).toEqual({ answered: true });
 
-      yield* flushNextRuntimeResponseToProvider;
       expect(recordedResponses).toHaveLength(1);
       expect(recordedResponses[0]).toMatchObject({
         requestId: peerReqId,

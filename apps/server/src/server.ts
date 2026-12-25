@@ -922,7 +922,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     // nuko: routines, and Bots woken by a routine run only when it needs attention.
     withRoutines(BotService.layer).pipe(
-      Layer.provide(ProjectionStoreV2.layer),
+      // nuko: the event sink the runtime uses, so a posted brief reaches open chats at once.
+      Layer.provide(
+        Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
+      ),
       Layer.provideMerge(layerOrchestrationApplication),
       // nuko: a Bot's own skills, MCP servers and secrets, read by its sessions and its page.
       Layer.provideMerge(NukoBotTools.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),

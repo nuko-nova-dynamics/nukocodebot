@@ -88,6 +88,23 @@ export const nukoAnswersThisTurn = (
     (asking) => asking.botThreadId === selfId && runIds.has(asking.originRunId),
   );
 
+const QUESTION_MARK = /[?？]/u;
+const NO_ANSWER = /\bno (?:answer|reply|response)(?: is| was)? (?:needed|necessary|required)\b/iu;
+
+type Asking = Pick<
+  OrchestrationV2ConversationMessage,
+  "nukoNeedsAnswer" | "nukoAskingRuns" | "text"
+>;
+
+export const nukoAsksQuestion = (message: Asking) =>
+  message.nukoNeedsAnswer ?? QUESTION_MARK.test(message.text);
+
+export const nukoAsksSomething = (selfId: ThreadId, message: Asking) =>
+  nukoAsksQuestion(message) ||
+  (message.nukoNeedsAnswer === undefined &&
+    !NO_ANSWER.test(message.text) &&
+    message.nukoAskingRuns?.some(({ botThreadId }) => botThreadId === selfId) !== true);
+
 const SOMEONE_ELSE = "";
 
 type Written = Parameters<typeof nukoIsHandoff>[1] &
@@ -195,16 +212,27 @@ export const nukoUnsentAnswerNotice = (input: {
   readonly stillWorking: boolean;
   readonly shared: boolean;
   readonly question?: RunId | undefined;
+  readonly wroteNothing?: boolean;
+  readonly silentlyWaiting?: boolean;
+  readonly owed?: boolean;
+  readonly askedIn?: RunId | undefined;
 }) => {
-  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : ""}:${input.question ?? input.turnId}:${input.asker.key}`;
+  const id = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}shared-turn${input.stillWorking ? "-working" : input.silentlyWaiting === true ? "-silent" : ""}:${input.question === undefined ? input.turnId : `${input.botThreadId}/${input.question}`}:${input.asker.key}`;
   const where =
     input.asker.environmentId === undefined ? "" : `, environmentId ${input.asker.environmentId}`;
   const summary = "Your answer was not sent to a thread that asked you";
+  const why = input.wroteNothing
+    ? "your turn ended without one"
+    : input.shared
+      ? "someone else also wrote in that turn, so none of your closing text went to it"
+      : input.question !== undefined
+        ? "you were already told to answer it yourself, so your closing text did not go to it"
+        : `your text from the label for ${ownerWords().name} on did not go to it`;
   return {
     threadId: input.botThreadId,
     commandId: CommandId.make(id),
     messageId: MessageId.make(id),
-    text: `${summary}: ${input.shared ? "someone else also wrote in that turn, so none of your closing text went to it" : input.question !== undefined ? "you were already told to answer it yourself, so your closing text did not go to it" : `your text from the label for ${ownerWords().name} on did not go to it`}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still runs, so wait for it if the answer depends on it." : ""} Otherwise do nothing.`,
+    text: `${summary}: ${why}. If it still needs an answer, send it with t3_thread_send (threadId ${input.asker.threadId}${where}, needsAnswer false unless you ask something), with only what is meant for that thread.${input.stillWorking ? " Work that turn started still ran when it ended. If it still runs and the answer depends on it, wait for it." : ""} Otherwise do nothing.`,
     attachments: [],
     createdBy: "agent" as const,
     creationSource: "server" as const,
@@ -214,5 +242,16 @@ export const nukoUnsentAnswerNotice = (input: {
       summary,
     },
     mode: "queue" as const,
+    ...(input.owed === true
+      ? {
+          nukoOwedTo: {
+            threadId: input.asker.threadId,
+            ...(input.asker.environmentId === undefined
+              ? {}
+              : { environmentId: input.asker.environmentId }),
+            ...(input.askedIn === undefined ? {} : { askedIn: input.askedIn }),
+          },
+        }
+      : {}),
   };
 };

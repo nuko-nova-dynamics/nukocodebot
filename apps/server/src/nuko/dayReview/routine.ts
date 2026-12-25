@@ -21,6 +21,7 @@ import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { InstaboxClient } from "../boxes/instabox.ts";
 import { NUKO_BOT_RULES } from "../botRules.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
+import type { ClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
 import { sharedStandingRules } from "../standingRules.ts";
 import type { LinkedReader } from "./collector.ts";
@@ -50,11 +51,13 @@ export const withoutClaudeUnderManagedHooks =
   (
     generate: DayReviewGenerate,
     isClaude: (selection: ModelSelection) => Effect.Effect<boolean>,
-    managedHooks: Effect.Effect<boolean>,
+    managedHooks: ClaudeManaged,
   ): DayReviewGenerate =>
   (call) =>
     isClaude(call.modelSelection).pipe(
-      Effect.flatMap((claude) => (claude ? managedHooks : Effect.succeed(false))),
+      Effect.flatMap((claude) =>
+        claude ? managedHooks(call.modelSelection) : Effect.succeed(false),
+      ),
       Effect.flatMap((blocked) =>
         blocked
           ? Effect.fail(
@@ -120,12 +123,13 @@ const peerLinkedReader = (input: {
   );
   return {
     links: input.links.disabled === undefined ? input.links.list : Effect.succeed([]),
-    listThreads: (environmentId, cursor) =>
+    listThreads: (environmentId, cursor, archived = false) =>
       input.forwarding
         .call(scope, OrchestratorToolkit.tools.t3_thread_list, EnvironmentId.make(environmentId), {
           allProjects: true,
           cursor,
           limit: 100,
+          ...(archived ? { archived } : {}),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
     readThread: (environmentId, threadId, from) =>
@@ -138,6 +142,16 @@ const peerLinkedReader = (input: {
           runLimit: 5,
           maxCharsPerItem: 4_000,
           ...(from === "start" ? { afterPosition: -1 } : {}),
+        })
+        .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
+    readChat: (environmentId, threadId, beforePosition) =>
+      input.forwarding
+        .call(scope, OrchestratorToolkit.tools.t3_thread_read, EnvironmentId.make(environmentId), {
+          threadId: ThreadId.make(threadId),
+          view: "messages",
+          limit: 100,
+          maxCharsPerItem: 20_000,
+          ...(beforePosition === undefined ? { runLimit: 50 } : { beforePosition }),
         })
         .pipe(Effect.timeout(LINKED_CALL_TIMEOUT)),
   };
@@ -172,7 +186,7 @@ export const makeDayReviewRunner = Effect.gen(function* () {
     readonly primary: ModelSelection | null;
     readonly fallback: ModelSelection | null;
     readonly isClaude: (selection: ModelSelection) => Effect.Effect<boolean>;
-    readonly managedHooks: Effect.Effect<boolean>;
+    readonly managedHooks: ClaudeManaged;
   }): Effect.Effect<string> =>
     capDayReviewStage(
       Effect.fnUntraced(function* (stageStartedMs: number) {

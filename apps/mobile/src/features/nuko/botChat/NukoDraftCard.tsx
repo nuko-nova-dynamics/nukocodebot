@@ -41,6 +41,7 @@ import { Button } from "../../../components/ui/Button";
 import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { uuidv4 } from "../../../lib/uuid";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useNukoLayout } from "../layout/nukoLayout";
@@ -723,6 +724,7 @@ export function NukoDraftCard(props: {
     files: changedFiles,
     recipients: typed,
     reply: replyText,
+    triedReply,
     busy,
   } = useDraftWork(questionId);
   const setEdited = (next: NukoDraftEdit) => changeDraftWork(questionId, () => ({ edit: next }));
@@ -897,17 +899,25 @@ export function NukoDraftCard(props: {
   const submitReply = () => {
     const text = replyText.trim();
     if (text === "" || busy) return;
+    const tried = triedReply?.text === text ? triedReply : { id: uuidv4(), text };
+    changeDraftWork(questionId, () => ({ triedReply: tried }));
     setBusy(true);
     setReplyError(null);
     return sendReply({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+      input: {
+        threadId: props.botThreadId,
+        questionId: props.questionId,
+        text,
+        replyId: tried.id,
+        client: CLIENT,
+      },
     })
       .then((result) => {
         const sent = result._tag === "Success";
         if (sent) {
           setReplying(false);
-          setReplyText("");
+          changeDraftWork(questionId, () => ({ reply: "", triedReply: null }));
           setReplied(true);
         } else {
           setReplyError(

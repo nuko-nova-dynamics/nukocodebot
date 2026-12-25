@@ -1,7 +1,8 @@
+import { NUKO_FORCE_STOP_REASON } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { promisesCheckBack, receivedLaunchCheck } from "../nuko/autoSettle/tier0.ts"; // nuko:
 import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat"; // nuko:
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
-import type { NukoAskingRun } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
+import type { NukoAskingRun, NukoOwedTo } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
@@ -207,6 +208,9 @@ export interface ThreadManagementSendInput {
   readonly senderThreadId?: ThreadId;
   readonly nukoBotTurn?: NukoBotTurn;
   readonly nukoAnswerBy?: "reply" | "tool"; // nuko: whether a closing text reaches the sender
+  readonly nukoOwnWorker?: true; // nuko: the target Bot launched the sender
+  readonly nukoNeedsAnswer?: boolean; // nuko: what the sender said
+  readonly nukoOwedTo?: NukoOwedTo; // nuko: who still waits for the answer this note asks for
   readonly nukoAskingRuns?: ReadonlyArray<NukoAskingRun>; // nuko: whose question this answers or asks
   readonly nukoBotGroup?: NukoBotGroupMeta;
   readonly linkedSender?: OrchestrationV2LinkedSender;
@@ -523,6 +527,7 @@ export interface ThreadManagementServiceShape {
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
+  readonly awaitAnswerTaken: Orchestrator.OrchestratorV2["Service"]["awaitAnswerTaken"]; // nuko:
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -745,7 +750,7 @@ function latestSteerableRun(
 }
 
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
-const FORCE_STOP_REASON = "Force stopped by user";
+const FORCE_STOP_REASON = NUKO_FORCE_STOP_REASON; // nuko: one text, by which an owner's Stop is known
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
@@ -2727,6 +2732,7 @@ const make = Effect.gen(function* () {
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     hasUnreadSteer: orchestrator.hasUnreadSteer,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
+    awaitAnswerTaken: orchestrator.awaitAnswerTaken, // nuko:
     getThreadProjection,
     getCheckpointContext,
     getThreadSnapshot,

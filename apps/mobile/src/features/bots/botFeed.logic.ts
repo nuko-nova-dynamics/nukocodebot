@@ -6,6 +6,7 @@ import {
   nukoCardAnswerScan,
   nukoExtractPeerChat,
   nukoOutboundHandoffText,
+  nukoProgressLine,
   nukoSamePeerChatMarker,
   type NukoPeerChatMarker,
   type NukoPeerConversation,
@@ -40,7 +41,11 @@ import {
   nukoMarkFoldedCardAnswerMessage,
   nukoQuestionAnswerQuestionId,
 } from "@t3tools/shared/nuko/chatCards";
-import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
+import {
+  nukoBotActionOf,
+  nukoIsBookkeeping,
+  type NukoBotAction,
+} from "@t3tools/shared/nuko/chatEvent";
 import { mSource, type M } from "gt-react-native";
 
 import {
@@ -219,27 +224,6 @@ function replyIsStreaming(feed: ReadonlyArray<ThreadFeedEntry>, activeRunId: str
   );
 }
 
-/** Text from before the user's latest message is an answer the chat shows, not progress. */
-function progressLine(
-  feed: ReadonlyArray<ThreadFeedEntry>,
-  activeRunId: string | null,
-): string | undefined {
-  const progress = feed.findLast(
-    (entry) =>
-      entry.type === "message" &&
-      entry.message.runId === activeRunId &&
-      (entry.message.role === "user" || entry.message.text.trim() !== ""),
-  );
-  if (progress?.type !== "message" || progress.message.role !== "assistant") return undefined;
-  return progress.message.text
-    .trim()
-    .split("\n")
-    .findLast((line) => line.trim() !== "")
-    ?.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replaceAll("`", "")
-    .trim();
-}
-
 /**
  * The steps of the Bot's running turn: its tool calls and failures in order. The actions the chat
  * already shows as their own lines stay out.
@@ -349,6 +333,7 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
     if (entry.type === "thinking") continue;
     if (entry.type === "activity-group") {
       let sawWork = false;
+      let bookkeeping = true;
       for (const activity of entry.activities) {
         const item = activity.projectedItem.item;
         answers.release(result, activity.createdAt);
@@ -400,13 +385,19 @@ function toPeerScanEntries(feed: ReadonlyArray<ThreadFeedEntry>): NukoPeerScanEn
           });
         } else if (item.type !== "reasoning") {
           sawWork = true;
+          bookkeeping &&= nukoIsBookkeeping(item);
         }
       }
-      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null });
+      if (sawWork) result.push({ kind: "work", runId: entry.runId ?? null, bookkeeping });
       continue;
     }
     if (entry.type === "sent-message") {
-      result.push({ kind: "sent-to-user", runId: entry.runId ?? null });
+      result.push({
+        kind: "sent-to-user",
+        runId: entry.runId ?? null,
+        text: entry.text,
+        listOnly: entry.listOnly === true,
+      });
       continue;
     }
     const workRunId =
@@ -706,7 +697,8 @@ export function createBotFeedDeriver() {
       }
     }
     const developerView = input.developerView === true;
-    const peer = nukoExtractPeerChat(toPeerScanEntries(feed), {
+    const scanEntries = toPeerScanEntries(feed);
+    const peer = nukoExtractPeerChat(scanEntries, {
       activeRunId,
       finalAnswerOnlyRunIds: input.finalAnswerOnlyRunIds,
       homeEnvironmentId: input.homeEnvironmentId,
@@ -895,7 +887,7 @@ export function createBotFeedDeriver() {
       failed: !running && input.latestRun?.status === "failed",
       awaitingUser: input.awaitingUser,
       replying: chatRunId !== null && replyIsStreaming(feed, chatRunId),
-      progressLine: chatRunId === null ? undefined : progressLine(feed, chatRunId),
+      progressLine: chatRunId === null ? undefined : nukoProgressLine(scanEntries, chatRunId),
       tools: chatRunId === null ? [] : runSteps(feed, chatRunId, resolve, true),
       sentToUser: feed.some(
         (entry) =>

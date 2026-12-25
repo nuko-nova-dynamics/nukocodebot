@@ -278,13 +278,15 @@ export function canApproveOrRejectImprovement(item: RsiImprovement): boolean {
 const decodeRollbackPolicyKind = Schema.decodeUnknownOption(RsiPolicyKind);
 
 /**
- * True when the server would roll back this improvement: it is adopted and, when it changed a
- * policy, that policy's active checkpoint is the one it created. When the snapshot's checkpoint
- * list does not include an active checkpoint for that policy, the server decides.
+ * True when the server would roll back this improvement: it is adopted and either a learned rule
+ * the Bot still follows, or, when it changed a policy, the one that made its active checkpoint.
  */
 export function canRollbackRsiImprovement(
   item: RsiImprovement,
-  checkpoints: ReadonlyArray<RsiPolicyCheckpoint>,
+  {
+    behaviorPolicy,
+    policyCheckpoints,
+  }: Pick<RsiBotSnapshot, "behaviorPolicy" | "policyCheckpoints">,
 ): boolean {
   if (item.stage !== "adopted") return false;
   if (item.rollbackSnapshotJson === null) return true;
@@ -300,10 +302,13 @@ export function canRollbackRsiImprovement(
   }
   const policyKind = decodeRollbackPolicyKind(snapshot.policyKind);
   if (Option.isNone(policyKind)) return true;
-  const active = checkpoints.find(
+  if (policyKind.value === "behavior" && item.targetArtifact.startsWith("hypothesis:")) {
+    return summarizeRsiBehaviorRules(behaviorPolicy).active.some(({ id }) => id === item.id);
+  }
+  const active = policyCheckpoints.find(
     (checkpoint) => checkpoint.policyKind === policyKind.value && checkpoint.active,
   );
-  return active === undefined || active.improvementId === item.id;
+  return active?.improvementId === item.id;
 }
 
 export interface PolicyCheckpointSummary {

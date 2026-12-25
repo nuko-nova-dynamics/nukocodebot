@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EventId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoPrivateUntilJoined } from "@t3tools/contracts/bots";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,7 @@ import * as Effect from "effect/Effect";
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import {
   answers,
   assertSearchMisses,
@@ -470,6 +472,70 @@ it.effect("#256 gives no authority to a turn or a question because the owner see
     Story.perform("nor is the turn its answer starts", assertNoOwnerAuthority(guide)),
     answers(guide, "The opening is on Friday."),
     assertOwnerSees(guide, "The opening is on Friday."),
+  ),
+);
+
+// Regression for #55
+it.effect.each([
+  ["at once", Story.when(Thread.steer(guide, "Which day is the opening?"))],
+  [
+    "from the queue",
+    [
+      Story.when(Thread.queue(guide, "Which day is the opening?")),
+      Story.when(Thread.promoteQueued(guide)),
+    ],
+  ],
+] as const)(
+  "#55 shows and announces the answer when the owner's message restarts a private turn %s",
+  ([how, restarts]) =>
+    Story.make({
+      name: `owner-restarts-${how.replaceAll(" ", "-")}`,
+      openEnded: true,
+      providers: {
+        codex: {
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    })(
+      ...flat([
+        createsBots(guide, studio),
+        ownerStarts(studio, "Order the flowers"),
+        messagesBot(studio, guide, "Did the invoice go through?", QUEUE),
+        Story.turnStarts(guide, /invoice/),
+        Story.emit(Provider.assistantMessage(guide, "The card was declined again.")),
+        restarts,
+        Story.turnInterrupts(guide),
+        Story.turnStarts(guide, /Which day is the opening/),
+        answers(guide, "The opening is on Friday."),
+        assertOwnerSees(guide, "The opening is on Friday."),
+        assertSearchMisses(guide, "The card was declined again."),
+      ]),
+    ),
+);
+
+// Regression for #55
+it.effect("#55 tells the apps what a turn wrote while it was private", () =>
+  story(
+    "private-until-joined",
+    createsBots(guide),
+    routineStarts(guide, "Check the prices"),
+    Story.emit(Provider.assistantMessage(guide, "The card was declined again.")),
+    ownerJoins(guide, "Any news?"),
+    Story.emit(Provider.turnCompleted(guide)),
+    Story.perform(
+      "the apps get the turn as private until the owner joined",
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { projection } = yield* store.getThreadSnapshotWindow(guide, { rowLimit: 200 });
+        const turn = projection.runs[0]!.id;
+        assert.sameMembers(
+          [...(projection.nukoFinalAnswerOnlyRunIds ?? [])],
+          [turn, nukoPrivateUntilJoined(turn)],
+        );
+      }),
+    ),
   ),
 );
 

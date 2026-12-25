@@ -101,7 +101,7 @@ const commandTurnItem = (input: {
   }) as unknown as OrchestrationV2TurnItem;
 
 it.effect(
-  "local watched worker (grouped and manual) fires once on stall, skips active streaming, and ignores settled-run output",
+  "local watched worker (grouped and manual) fires once on stall, gives a silent command 45 minutes, and ignores settled-run output",
   () => {
     const orchestration = makeOrchestration();
     const bot = orchestration.addThread("bot:nico", {
@@ -206,7 +206,10 @@ it.effect(
             itemId: oldItemId,
             chunk: "old dev server log line\n",
           });
-          yield* TestClock.adjust("6 minutes");
+          yield* TestClock.adjust("20 minutes");
+          assert.lengthOf(orchestration.sent, 0);
+
+          yield* TestClock.adjust("16 minutes");
           assert.lengthOf(orchestration.sent, 2);
           assert.sameMembers(
             orchestration.sent.map((m) => m.threadId),

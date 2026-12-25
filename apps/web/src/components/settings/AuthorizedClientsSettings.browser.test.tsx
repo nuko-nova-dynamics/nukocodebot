@@ -11,7 +11,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import { AuthorizedClientsHeaderAction, PairingClientsList } from "./AuthorizedClientsSettings";
 
 const localId = EnvironmentId.make("local");
@@ -153,6 +153,7 @@ describe("PairingClientsList", () => {
     using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     await using screen = await renderList({ endpointUrl: null, shareOpen: false });
 
+    using _timers = fakeTimers(); // nuko: "Copied" goes after two seconds.
     await screen.getByRole("button", { name: "Copy code" }).click();
 
     await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
@@ -166,6 +167,7 @@ describe("PairingClientsList", () => {
       shareOpen: true,
     });
 
+    using _timers = fakeTimers(); // nuko:
     await screen.getByRole("button", { name: "Copy link" }).click();
 
     await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
@@ -182,6 +184,7 @@ describe("PairingClientsList", () => {
     await expect.element(screen.getByRole("button", { name: "Copy link" })).not.toBeInTheDocument();
 
     await screen.rerender(list({ ...options, shareOpen: true }));
+    using _timers = fakeTimers(); // nuko:
     await screen.getByRole("button", { name: "Copy link" }).click();
 
     await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();

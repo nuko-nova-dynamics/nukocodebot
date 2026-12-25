@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,15 +12,17 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
-import { memoryFolderName } from "../../bots/BotService.ts";
+import { memoryFolderName } from "../memoryFolder.ts";
 import * as ServerConfig from "../../config.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
+import { orderBehindMessages } from "./carriedOrder.ts";
 import {
   type AttestationSource,
   type AttestedRuleRecord,
   type AttestedRuleScope,
+  cardRules,
   carriesText,
   clipRuleEntry,
   extractPreferenceRules,
@@ -117,6 +120,7 @@ export interface ConstitutionStore {
     botThreadId?: ThreadId | undefined,
   ) => ReadonlyArray<LineageTombstoneEntry>;
   readonly isAttestedSharedRule: (text: string) => boolean;
+  readonly isRetiredRuleCopy: (text: string) => boolean;
   readonly retiresAttestedSharedRule: (removedLines: ReadonlyArray<string>) => boolean;
   /** True only for an active the owner-attested shared rule or a line of the Bot's attested preferences. */
   readonly hasOwnerAttestedRule: (text: string, botThreadId?: ThreadId | undefined) => boolean;
@@ -145,6 +149,10 @@ export interface ConstitutionStore {
     incomingPeerIssuedAtMs: number,
   ) => Effect.Effect<SignedLineageBundle | null, SqlError.SqlError>;
   /** Synchronously reconciles a local worker's (and its descendants') task grant when its Bot sends a follow-up. */
+  readonly orderBehind: (
+    botThreadId: ThreadId,
+    messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  ) => Effect.Effect<LineageTaskGrant | undefined>;
   readonly reconcileLocalTaskGrant: (
     threadId: ThreadId,
     originBotThreadId: ThreadId,
@@ -285,6 +293,7 @@ function makeInternalConstitutionStore(
   let key = options.signingKey ?? NodeCrypto.randomBytes(32);
   const rules = new Map<string, AttestedRuleRecord>();
   const attestedPreferences = new Map<ThreadId, string>();
+  const rulesByEarlierCopy = new Map<string, ReadonlyArray<string>>();
   const bundles = new Map<ThreadId, StoredThreadBundle>();
   const seenPeerSignatures = new Map<string, { workerThreadId: ThreadId; expiresAtMs: number }>();
   const bundleLock = Semaphore.makeUnsafe(1);
@@ -397,6 +406,10 @@ function makeInternalConstitutionStore(
     }
     return false;
   };
+
+  const isRetiredRuleCopy = (text: string): boolean =>
+    isTombstonedRule(text) ||
+    rulesByEarlierCopy.get(ruleKey(text))?.some((rule) => isTombstonedRule(rule)) === true;
 
   const readPreferenceLines = (
     botThreadId: ThreadId,
@@ -1006,6 +1019,16 @@ function makeInternalConstitutionStore(
         updatedAtMs: row.updated_at_ms,
       });
     }
+    const sharedCards = yield* sql<{ readonly base_text: string; readonly proposed_text: string }>`
+      SELECT base_text, proposed_text FROM nuko_instruction_proposals
+      WHERE for_all_bots = 1 AND status = 'applied'
+    `.pipe(Effect.orElseSucceed(() => []));
+    rulesByEarlierCopy.clear();
+    for (const card of sharedCards) {
+      const { added } = lineDiff(lines(card.base_text), lines(card.proposed_text));
+      const { rules: ofCard, asOneText } = cardRules(added);
+      rulesByEarlierCopy.set(ruleKey(asOneText), ofCard);
+    }
     const prefRows = yield* sql<{ readonly bot_thread_id: string; readonly text: string }>`
       SELECT bot_thread_id, text FROM nuko_attested_preferences
     `;
@@ -1050,6 +1073,7 @@ function makeInternalConstitutionStore(
     listActiveSharedRules,
     listTombstones: (botThreadId) => allTombstones(botThreadId).slice(0, MAX_BUNDLE_TOMBSTONES),
     isAttestedSharedRule,
+    isRetiredRuleCopy,
     retiresAttestedSharedRule: (removedLines) =>
       removedLines.some((line) => isRuleLine(line) && isAttestedSharedRule(line)),
     hasOwnerAttestedRule,
@@ -1064,6 +1088,12 @@ function makeInternalConstitutionStore(
         : childPayload(callerThreadId, true),
     issueChildBundle,
     reconcilePeerThreadBundle,
+    orderBehind: (botThreadId, messages) =>
+      sql === undefined
+        ? Effect.undefined
+        : orderBehindMessages(sql, botThreadId, messages).pipe(
+            Effect.catchCause(() => Effect.undefined),
+          ),
     reconcileLocalTaskGrant,
     claimPeerBundleSignature,
     getVerifiedThreadBundle,

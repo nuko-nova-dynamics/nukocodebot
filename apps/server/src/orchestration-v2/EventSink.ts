@@ -62,7 +62,9 @@ import {
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
 import { makeNukoReturnSettled } from "../nuko/restingRun.ts"; // nuko:
+import { makeNukoReadWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { makeNukoRunVisibility } from "../nuko/runVisibility.ts"; // nuko:
+import { makeNukoOffTheRecordPlace } from "../nuko/memory/offTheRecordPlace.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -620,6 +622,9 @@ const layerBase: Layer.Layer<
     });
 
     const nukoReturnSettled = makeNukoReturnSettled(projectionStore);
+    const nukoOffTheRecordPlace = makeNukoOffTheRecordPlace(sql, projectionStore);
+    // nuko: "read" commits with the start of the provider's turn, so a crash between never sends twice
+    const nukoReadWithTheStart = makeNukoReadWithTheStart(sql, projectionStore);
     const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore); // nuko:
     const decodeStoredGoal = Schema.decodeUnknownEffect(
       Schema.fromJsonString(OrchestrationV2ProviderGoal),
@@ -642,7 +647,8 @@ const layerBase: Layer.Layer<
       return { ...event, payload: { ...event.payload, goal } };
     });
 
-    const normalizeEvents = (
+    const normalizeInOrder = (
+      // nuko: normalizeEvents below adds the line that follows a message
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
       keepStoredContextUsage = false,
@@ -663,8 +669,17 @@ const layerBase: Layer.Layer<
         (input) =>
           keepRecordedAnswer(input).pipe(
             Effect.flatMap((recorded) => keepNewerContextUsage(recorded, keepStoredContextUsage)),
+            // nuko: an off-the-record line finds its own place, in this transaction
+            Effect.flatMap((event) =>
+              nukoOffTheRecordPlace.movesOf(event, { moveTurnItemToEnd, moveTurnItemBefore }),
+            ),
             Effect.flatMap(
-              (event): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
+              ({
+                event,
+                moveTurnItemToEnd,
+                moveTurnItemBefore,
+              }): Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, unknown> => {
+                // nuko: the moves come from the step above
                 if (event.type !== "turn-item.updated") {
                   return Effect.succeed([event]);
                 }
@@ -728,10 +743,18 @@ const layerBase: Layer.Layer<
           ),
         { concurrency: 1 },
       ).pipe(
-        Effect.flatMap((groups) => nukoStampRunVisibility(groups.flat())), // nuko:
+        Effect.flatMap((groups) => nukoReadWithTheStart(groups.flat())), // nuko:
+        Effect.flatMap(nukoStampRunVisibility), // nuko:
         Effect.flatMap(nukoReturnSettled), // nuko:
       );
     };
+    // nuko: a message and its off-the-record line are written and moved together
+    const normalizeEvents = (
+      ...[events, ...moves]: Parameters<typeof normalizeInOrder>
+    ): ReturnType<typeof normalizeInOrder> =>
+      nukoOffTheRecordPlace
+        .withLines(events)
+        .pipe(Effect.flatMap((withLines) => normalizeInOrder(withLines, ...moves)));
 
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */

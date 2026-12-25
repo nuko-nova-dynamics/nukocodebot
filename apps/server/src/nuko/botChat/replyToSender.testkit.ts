@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import type { NukoQuietNotices } from "../wakeNews.ts";
 import { NukoBotReplyNotDeliveredError, nukoDeliverBotReply } from "./replyToSender.ts";
 
 export const chief = ThreadId.make("bot-nico");
@@ -69,6 +70,7 @@ export const world = (input: {
   readonly runs?: ReadonlyArray<Fake>;
   /** A send to this thread fails, as one can after committing. */
   readonly failFor?: ThreadId;
+  readonly failNoteAbout?: ThreadId;
   /** Reading this thread fails, as a busy database can. */
   readonly unreadable?: ThreadId;
   /** Background work the answering Bot's thread still runs. */
@@ -132,11 +134,17 @@ export const world = (input: {
         (threadId !== report
           ? {
               runs: [],
-              messages: sent.filter(
-                (send) =>
-                  send.threadId === threadId &&
-                  (filter.messageIds?.includes(send.messageId) ?? true),
-              ),
+              messages: sent
+                .filter(
+                  (send) =>
+                    send.threadId === threadId &&
+                    (filter.messageIds?.includes(send.messageId) ?? true),
+                )
+                .map((send) => ({
+                  createdAt: DateTime.makeUnsafe("2026-12-11T00:00:00.000Z"),
+                  ...send,
+                  id: send.messageId,
+                })),
             }
           : {
               runs: runs.filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
@@ -162,7 +170,12 @@ export const world = (input: {
       ),
     sendToThread: (send: Send) =>
       Effect.gen(function* () {
-        if (send.threadId === input.failFor)
+        if (
+          send.threadId === input.failFor ||
+          (send.threadId === report &&
+            input.failNoteAbout !== undefined &&
+            send.messageId.endsWith(`:${input.failNoteAbout}`))
+        )
           return yield* Effect.die("The send committed but its turn item was not found.");
         const limit = yield* DispatchModeLimit;
         // A mode-limited dispatch fails under the lock if the recipient's modes exceed the limit.
@@ -216,8 +229,36 @@ export const answer = (
   text,
   createdBy: "agent",
 });
-export const reply = (threads: Parameters<typeof nukoDeliverBotReply>[0], run: RunId = runId) =>
-  nukoDeliverBotReply(threads, report, run);
+export const reply = (
+  threads: Parameters<typeof nukoDeliverBotReply>[0],
+  run: RunId = runId,
+  options: Parameters<typeof nukoDeliverBotReply>[3] = {},
+) => nukoDeliverBotReply(threads, report, run, options);
+
+export const quietNotices = () => {
+  const rows = new Map<string, { readonly text: string; toldRunId: RunId | null }>();
+  const quiet: NukoQuietNotices = {
+    add: (threadId, subject, text) =>
+      Effect.sync(() => {
+        const key = `${threadId} ${subject}`;
+        if (!rows.has(key)) rows.set(key, { text, toldRunId: null });
+      }),
+    find: (threadId, subjects) =>
+      Effect.succeed(
+        subjects.flatMap((subject) => {
+          const row = rows.get(`${threadId} ${subject}`);
+          return row === undefined ? [] : [{ subject, toldRunId: row.toldRunId }];
+        }),
+      ),
+    forgetUnread: (threadId, subjects) =>
+      Effect.sync(() => {
+        for (const subject of subjects)
+          if (rows.get(`${threadId} ${subject}`)?.toldRunId === null)
+            rows.delete(`${threadId} ${subject}`);
+      }),
+  };
+  return { rows, quiet };
+};
 
 // A restart cut the turn off; it finished as a continuation whose only message is the prompt.
 export const continued = RunId.make("run-health-continued");

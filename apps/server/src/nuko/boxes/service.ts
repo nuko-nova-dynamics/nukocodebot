@@ -29,6 +29,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -54,7 +55,12 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoGuardAlreadyHandledLaunch } from "../alreadyHandled/hooks.ts";
 import { nukoGuardThreadLaunch } from "../constitution/preAction.ts";
-import { boxSnapshot, type BoxLaunchRequest, makeBoxController } from "./controller.ts";
+import {
+  boxSnapshot,
+  type BoxControllerDeps,
+  type BoxLaunchRequest,
+  makeBoxController,
+} from "./controller.ts";
 import { boxRequestId, makeDeliver, switchSizeFor } from "./delegate.ts";
 import { InstaboxClient } from "./instabox.ts";
 import {
@@ -66,7 +72,7 @@ import {
 } from "./lifetime.ts";
 import { boxCardAnswer } from "./lifetimeRules.ts";
 import { boxLimits } from "./limits.ts";
-import { managedBoxes, setBoxForwardedListener } from "./registry.ts";
+import { managedBoxes, setBoxForwardedListener, setSavedThreadLookup } from "./registry.ts";
 import { NukoGh } from "../pullRequests/github.ts";
 import { BoxPairingCode } from "./pairing.ts";
 import {
@@ -86,6 +92,7 @@ import { ensureUsageTables, OBSERVE_EVERY_MS } from "./usage.ts";
 import { BoxReaderCall } from "./wake.ts";
 import { boxSpendWatcherEnabled, observeLedger, observeOrg } from "./watcher.ts";
 import { ownerWords } from "../owner.ts";
+import { workerLaunchClaims } from "../openWork/openWorkStore.ts";
 
 type LaunchParams = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
 const ProjectCreate = ProjectToolkit.tools.t3_project_create;
@@ -119,6 +126,16 @@ const serverCallEncoders: Record<
     encodeBoxChild(params).pipe(Effect.mapError(() => encodeFailed(NukoPeerBoxChild.name))),
 };
 const missingEncoder = () => Effect.fail(encodeFailed("server call"));
+
+export const boxFollowEnd = (
+  sql: SqlClient.SqlClient,
+  bots: Option.Option<Pick<BotService.BotService["Service"], "isBot">>,
+): BoxControllerDeps["followEnd"] =>
+  Effect.fn("Nuko.boxFollowEnd")(function* (input) {
+    if (Option.isSome(bots) && (yield* bots.value.isBot(input.callerThreadId))) return;
+    const { callerThreadId: ownerId, environmentId, threadId, runId, title } = input;
+    yield* workerLaunchClaims(sql).open({ ownerId, environmentId, threadId, runId, title });
+  }, Effect.orDie);
 
 const CLEANUP_RETRY = Duration.minutes(10);
 
@@ -419,11 +436,11 @@ export const nukoBoxesLayer = Layer.effectDiscard(
      * A Bot hears it through its linked-launch wake (the Bot watch mechanism, batched and kept
      * once per key); any other thread gets the same system notification queued as a message.
      */
-    const wake = Effect.fn("Nuko.boxWake")(function* (input: {
+    const tellCaller = Effect.fn("Nuko.boxWake")(function* (input: {
       readonly threadId: Parameters<typeof threads.getThreadShell>[0];
       readonly key: string;
       readonly text: string;
-      readonly outcome: "completed" | "failed";
+      readonly outcome: "completed" | "failed" | "unknown";
     }) {
       const summary = nukoClip(input.text.split("\n")[0] ?? "", 200);
       const notification = {
@@ -441,16 +458,17 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             notification,
             ends: [],
             urgent: true,
-            needsYou: input.outcome !== "completed",
+            needsYou: input.outcome === "failed",
           })
           .pipe(Effect.orElseSucceed(() => false));
-        if (woke) return;
+        if (woke) return true;
       }
       const shell = yield* threads
         .getThreadShell(input.threadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (shell === null || shell.deletedAt !== null) return;
-      yield* threads
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (shell === undefined) return false;
+      if (shell === null || shell.deletedAt !== null) return true;
+      return yield* threads
         .sendToThread({
           projectId: shell.projectId,
           commandId: CommandId.make(input.key),
@@ -464,17 +482,21 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           creationSource: "server",
         })
         .pipe(
+          Effect.as(true),
           // A notice starts its run with a notification item, which this read-back skips: it
           // was accepted (as in maintenanceStatus.ts).
-          Effect.catchTags({ ThreadManagementDurableRunProjectionError: () => Effect.void }),
+          Effect.catchTags({
+            ThreadManagementDurableRunProjectionError: () => Effect.succeed(true),
+          }),
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not tell a thread how its box launch ended.", {
               threadId: input.threadId,
               cause,
-            }),
+            }).pipe(Effect.as(false)),
           ),
         );
     });
+    const wake = (input: Parameters<typeof tellCaller>[0]) => tellCaller(input).pipe(Effect.asVoid);
 
     const fork = (effect: Effect.Effect<void>) =>
       effect.pipe(Effect.forkIn(layerScope), Effect.asVoid);
@@ -552,7 +574,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
           ),
         )
       : Effect.succeed(boxLimits(DEFAULT_SERVER_SETTINGS, process.env));
-    const controller = makeBoxController({
+    const controller = yield* makeBoxController({
       sql,
       instabox,
       ownerEnvironmentId,
@@ -564,6 +586,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         callAsServer(environmentId, ProjectCreate, project),
       answersAs: answersAs(httpClient),
       wake,
+      followEnd: boxFollowEnd(sql, bots),
       fork,
       limits,
       snapshot: boxSnapshot(process.env),
@@ -791,7 +814,7 @@ export const nukoBoxesLayer = Layer.effectDiscard(
             Effect.asVoid,
           );
       }),
-      wake,
+      wake: tellCaller,
       fork: (effect) => effect.pipe(Effect.forkIn(layerScope), Effect.asVoid),
     });
     yield* lifetime.init;
@@ -819,6 +842,8 @@ export const nukoBoxesLayer = Layer.effectDiscard(
         : lifetime.noteForwarded(environmentId, tool, params, result),
     );
     yield* Effect.addFinalizer(() => Effect.sync(() => setBoxForwardedListener(undefined)));
+    setSavedThreadLookup(lifetime.savedThread);
+    yield* Effect.addFinalizer(() => Effect.sync(() => setSavedThreadLookup(undefined)));
 
     lifetimeRef = lifetime;
     yield* Effect.addFinalizer(() =>

@@ -380,6 +380,19 @@ export const behestAccess = (
     : { apiBase: `${found.url.origin}/api`, authorization: found.authorization };
 };
 
+export const behestReader = (current: {
+  readonly mcpServers: Readonly<Record<string, McpServerConfig>>;
+}) => {
+  const reader = current.mcpServers["behest-reader"];
+  const servers = reader === undefined ? current.mcpServers : { behest: reader };
+  return {
+    access: behestAccess(servers),
+    server: findBehestServer(
+      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
+    ),
+  };
+};
+
 /** Events after `after`, answered at once (no long poll), as `{events, cursor}`. */
 export const behestEventsUrl = (apiBase: string, after: number | "latest") =>
   `${apiBase}/v1/events?after=${after}&limit=${BEHEST_PAGE}`;

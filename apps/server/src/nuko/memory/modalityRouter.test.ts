@@ -26,7 +26,7 @@ const withTestDb = <A, E>(run: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>
   );
 
 describe("Zero-LLM Write-Time Modality Router", () => {
-  it("classifies scoped rules, owner corrections, transient status lines, and secrets deterministically", () => {
+  it("classifies scoped rules, transient status lines, and secrets deterministically", () => {
     const scopedRule = classifyMemoryModality(
       "[Scope: service=Clerk; account=ops@ | Source: Alex] Use ops@ for Clerk SMS verification codes.",
     );
@@ -56,7 +56,6 @@ describe("Zero-LLM Write-Time Modality Router", () => {
             memory: "own",
             text: "[Scope: service=Hosting] Primary API host is Railway.",
             evidenceRef: "save:1",
-            originClass: "owner",
           });
           expect(first).not.toBeNull();
           expect(first?.action).toBe("created");
@@ -69,13 +68,12 @@ describe("Zero-LLM Write-Time Modality Router", () => {
           expect(hits.length).toBe(1);
           expect(hits[0]!.claim).toContain("Railway");
 
-          // Owner correction automatically supersedes the prior knowledge entry.
+          // A later save of the same fact supersedes the prior knowledge entry.
           const second = yield* mirrorStructuredFactToKnowledge(sql, {
             botThreadId: botId,
             memory: "own",
             text: "[Scope: service=Hosting] Primary API host is Fly.io.",
-            evidenceRef: "owner-correction:2",
-            isOwnerCorrection: true,
+            evidenceRef: "save:2",
           });
           expect(second?.action).toBe("contradicted_prior");
 

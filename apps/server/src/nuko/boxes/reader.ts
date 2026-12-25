@@ -8,7 +8,7 @@ import type { BoxController } from "./controller.ts";
 import type { InstaboxClientShape } from "./instabox.ts";
 import { readLifetime, updateLifetime } from "./lifetimeStore.ts";
 import type { PeerBoxRequest, PeerBoxRequestsResult } from "./peer.ts";
-import { boxUsedSince } from "./registry.ts";
+import { awakeBoxWasRead, boxUsedSince } from "./registry.ts";
 import { boxesIn, type BoxRow, readBox, updateBox } from "./store.ts";
 
 /** While a turn runs on a box, its owner reads it this often (state, child-box requests). */
@@ -156,6 +156,7 @@ export const makeBoxReader = (deps: {
             Effect.logWarning("A box's child-box request could not be handled.", { cause }),
           ),
         );
+      yield* awakeBoxWasRead(row.environment_id as EnvironmentId);
     }
   });
 

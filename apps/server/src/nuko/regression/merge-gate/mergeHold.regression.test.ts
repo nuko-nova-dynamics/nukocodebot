@@ -141,7 +141,7 @@ it.effect("#281 a Bot's yes never lifts a hold, and the owner's own newer yes do
       yield* world.messages(menu, "Cafe menu design", pm(6, 1));
       yield* world.endTurn;
       assert.deepStrictEqual((yield* world.check(menu)).reasons, []);
-      assert.isFalse((yield* world.check(menu, "convex/giving/donations.ts")).autoMerge);
+      assert.isFalse((yield* world.check(menu, "apps/server/src/nuko/botRules.ts")).autoMerge);
     }),
   ),
 );

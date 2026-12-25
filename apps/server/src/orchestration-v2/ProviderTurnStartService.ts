@@ -104,6 +104,7 @@ import {
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
@@ -125,6 +126,8 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import { nukoLaterNotices } from "../nuko/wakeNews.ts"; // nuko:
+import { nukoKeptCommandsNote } from "../nuko/keptCommands/registry.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -1998,6 +2001,7 @@ export const layer: Layer.Layer<
           isLive: providerSessions.isLive(providerSessionId),
           fullSkillsNote: nukoToolsFullNote,
           noteCommitted: nukoToolsNoteCommitted,
+          tellOffTheRecord: nukoOffTheRecordLine(eventSink, projection.thread, run), // nuko:
         },
       ); // nuko:
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
@@ -2137,13 +2141,20 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const turnContext = [
+        yield* nukoLaterNotices(sql, run, compactionMessageIds()), // nuko:
+        compactionMessageIds().has(run.userMessageId) ? "" : nukoKeptCommandsNote(run.threadId), // nuko:
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE
           : "",
         restartCancelledWork.length === 0
           ? ""
-          : restartCancelledBackgroundWorkNote(restartCancelledWork),
+          : restartCancelledBackgroundWorkNote(
+              restartCancelledWork,
+              restartCancelledWork.every((work) => work.nukoSessionClosed === true)
+                ? "session_closed" // nuko:
+                : "server_restart",
+            ),
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
         stoppedPullRequestWatches.length === 0
           ? ""

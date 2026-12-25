@@ -73,6 +73,7 @@ export const nukoWithoutServerOnlyFields = (
     nukoMixedOriginWake: _nukoMixedOriginWake,
     nukoSenderDevice: _nukoSenderDevice,
     nukoOntoBackup: _nukoOntoBackup,
+    nukoHolder: _nukoHolder,
     ...rest
   } = command;
   return rest;

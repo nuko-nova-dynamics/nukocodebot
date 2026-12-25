@@ -14,7 +14,7 @@ const property = (tool: Tool.Any, name: string) =>
 // Bots hit these limits about 90 times in two weeks while the published schema hid them.
 describe("Bot tool text limits", () => {
   it.each([
-    [NukoBotCheckBack.name, NukoBotCheckBack, "note", 500],
+    [NukoBotCheckBack.name, NukoBotCheckBack, "note", 2_000],
     [NukoBotCheckBack.name, NukoBotCheckBack, "in", 32],
     [NukoBotAsk.name, NukoBotAsk, "question", 500],
     [NukoBotGoalsUpdate.name, NukoBotGoalsUpdate, "text", 200],
@@ -40,6 +40,6 @@ describe("Bot tool text limits", () => {
       "check the deploy",
     );
     expect(() => decode({ action: "schedule", note: "   " })).toThrow();
-    expect(() => decode({ action: "schedule", note: "x".repeat(501) })).toThrow();
+    expect(() => decode({ action: "schedule", note: "x".repeat(2_001) })).toThrow();
   });
 });

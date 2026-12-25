@@ -3,13 +3,22 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 export class MemoryServiceUnreachable extends Schema.TaggedError<MemoryServiceUnreachable>()(
   "MemoryServiceUnreachable",
-  {},
+  { refused: Schema.optional(Schema.Literal(true)) },
 ) {}
+
+const NEVER_ACCEPTED = new Set([400, 413, 422]);
+const withoutRemoteTextOrCredentials = (error: unknown) =>
+  HttpClientError.isHttpClientError(error) &&
+  error.reason._tag === "StatusCodeError" &&
+  NEVER_ACCEPTED.has(error.reason.response.status)
+    ? new MemoryServiceUnreachable({ refused: true })
+    : new MemoryServiceUnreachable();
 
 /** Only an opted-in, observed HTTP status can produce this local (non-JSON) value. */
 export const MEMORY_HTTP_503 = Symbol("Memory service explicitly returned HTTP 503");
@@ -49,7 +58,6 @@ export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.timeout(request.timeoutMs),
-    // oxlint-disable-next-line t3code/require-error-cause -- the remote error or response can contain memory text or credentials
-    Effect.mapError(() => new MemoryServiceUnreachable()),
+    Effect.mapError(withoutRemoteTextOrCredentials),
   );
 });

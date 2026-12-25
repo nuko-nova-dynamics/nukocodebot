@@ -2,6 +2,7 @@ import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas"
 import { NukoChatOutputFields } from "@t3tools/contracts/nuko/botChat";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -145,4 +146,32 @@ const Forget = Tool.make("t3_bot_forget", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-export const BotMemoryToolkit = Toolkit.make(Recall, Remember, Share, Forget);
+const Removals = Tool.make("t3_bot_memory_removals", {
+  ...shared,
+  dependencies: [...write.dependencies, SqlClient.SqlClient],
+  description:
+    "What the nightly cleanup removed from your own and the shared memory in the last 14 nights, newest first. Pass `undo` with a line's id to put that line back.",
+  parameters: Schema.Struct({
+    undo: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
+  }),
+  success: Schema.Struct({
+    lines: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        text: Schema.String,
+        memory: Schema.Literals(["own", "shared"]),
+        reason: Schema.String,
+        removedAt: Schema.String,
+        backInMemory: Schema.Boolean,
+      }),
+    ),
+    notListed: Schema.Int,
+  }),
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const BotMemoryToolkit = Toolkit.make(Recall, Remember, Share, Forget, Removals);

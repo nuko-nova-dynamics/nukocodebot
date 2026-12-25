@@ -104,6 +104,7 @@ import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
+  sentListOnlyFromToolItem, // nuko:
   sentMessageFromToolItem,
   mcpAppFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -233,6 +234,7 @@ type RawThreadFeedEntry = (
       /** Citations name the tool item, as sent messages have no message id. */
       readonly itemId: TurnItemId;
       readonly text: string;
+      readonly listOnly?: boolean; // nuko:
     }
   | {
       readonly type: "mcp-app";
@@ -3667,6 +3669,7 @@ export function buildThreadFeed(
         runId: item.runId,
         itemId: item.id,
         text: sentMessage,
+        listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item), // nuko:
       };
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
       entries.push(entry);

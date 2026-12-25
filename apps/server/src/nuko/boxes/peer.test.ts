@@ -73,6 +73,54 @@ it.effect("a child box that cannot be told it is one gets no task", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a child box that never confirms its task stays linked, and its thread is told so", () =>
+  Effect.gen(function* () {
+    const sql = yield* requestStore;
+    yield* switchStore;
+    yield* insertRequest(sql, {
+      id: "box-n4",
+      thread_id: "thread-on-a",
+      box_name: "nuko-box-e",
+      size: 4,
+      input_json: '{"task":"do it"}',
+      scope_json:
+        '{"threadId":"thread-on-a","providerInstanceId":"claude","providerSessionId":"s","requestNamespace":"s"}',
+      repository_json: "null",
+      switch_size: null,
+      created_at: "2026-12-09T21:00:00Z",
+    });
+    yield* updateRequest(sql, "box-n4", { state: "attaching" });
+    const wakes: Array<{ readonly text: string; readonly outcome: string }> = [];
+    const unlinked: Array<string> = [];
+    const runtime = {
+      sql,
+      environmentId: EnvironmentId.make("box-a"),
+      link: () => Effect.void,
+      unlink: (environmentId: string) => Effect.sync(() => void unlinked.push(environmentId)),
+      callAsServer: () => Effect.succeed({ id: "project-b" }),
+      wake: (input: (typeof wakes)[number]) => Effect.sync(() => void wakes.push(input)),
+      deliver: () =>
+        Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost" })),
+      requestScopes: new Map(),
+    } as unknown as BoxRuntime;
+    yield* attachChild(
+      runtime,
+      (yield* readRequest(sql, "box-n4"))!,
+      {
+        requestId: "box-n4",
+        url: "https://e.example",
+        environmentId: "env-e",
+        workspaceRoot: "/w",
+      },
+      "pairing-code-123456",
+    );
+    expect(wakes.map((wake) => wake.outcome)).toEqual(["unknown"]);
+    assert.include(wakes[0]?.text ?? "", 'environmentId "env-e"');
+    expect(unlinked).toEqual([]);
+    assert.equal((yield* readRequest(sql, "box-n4"))?.state, "handed");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect(
   "an attach a restart cut short is failed at start, its box unlinked, its thread told",
   () =>

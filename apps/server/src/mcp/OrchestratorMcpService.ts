@@ -1,7 +1,9 @@
-import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
+import { nukoWorkOfTask } from "../nuko/lostWork.ts"; // nuko:
+import { nukoContinuesRun, nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
+import { nukoToOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -37,6 +39,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT, // nuko:
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpFailure,
   orchestratorMcpThreadMovedTo,
@@ -104,7 +107,10 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -1306,6 +1312,7 @@ function threadRun(
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
   return {
+    ...nukoContinuesRun(run), // nuko:
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
@@ -3705,7 +3712,30 @@ const make = Effect.gen(function* () {
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
-      return yield* readTask(scope, taskId, false, true);
+      const result = yield* readTask(scope, taskId, false, true);
+      if (result.childThreadId === null || result.workState !== "result_available") return result;
+      // nuko: a report can come before the commands it left running end, so the child is not done.
+      const child = yield* threadManagement
+        .getThreadShell(result.childThreadId)
+        .pipe(Effect.mapError(threadManagementFailure));
+      const { pendingBackgroundTasks: running = [] } = threadBackgroundWork({
+        pendingBackgroundTasks: (child?.pendingBackgroundTasks ?? []).filter(
+          (task) => !isPullRequestWatchTask(task),
+        ),
+      });
+      if (running.length === 0) return result;
+      const childRecords = yield* threadManagement
+        .getThreadRecords(result.childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const ownWork = nukoWorkOfTask(childRecords, taskId, running);
+      if (ownWork.length === 0) return result;
+      return {
+        ...result,
+        status: "running" as const,
+        workState: "waiting_for_children" as const,
+        pendingBackgroundTasks: ownWork,
+        next: ORCHESTRATOR_MCP_BACKGROUND_WORK_NEXT,
+      };
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
@@ -4536,7 +4566,7 @@ const make = Effect.gen(function* () {
             target.thread.settledOverride === "settled" ||
             target.thread.settledAt != null ||
             target.thread.archivedAt != null ||
-            ownedBySenderBot
+            (ownedBySenderBot && input.needsAnswer !== false) // nuko: a question got no answer
           ) {
             return yield* failure(
               "thread_not_sendable",
@@ -4575,6 +4605,7 @@ const make = Effect.gen(function* () {
               target.thread,
               {
                 includeOwnerMessage: input.includeOwnerMessage,
+                needsAnswer: input.needsAnswer,
                 inGroup: options?.nukoBotGroup !== undefined,
               },
             )), // nuko:
@@ -4587,6 +4618,7 @@ const make = Effect.gen(function* () {
               ? {}
               : { ifLatestMessageId: input.ifLatestMessageId }), // nuko:
             ...(isAutoBotReply ? { nukoAutoBotReply: true } : {}), // nuko:
+            ...(isAutoBotReply && input.needsAnswer === false ? nukoToOwnWorker : {}), // nuko:
             createdBy: "agent",
             creationSource: "mcp",
           })
@@ -4618,7 +4650,8 @@ const make = Effect.gen(function* () {
         if (
           result.dispatch.replayed === true &&
           sent?.type === "message.updated" &&
-          sent.payload.text !== nukoAgentText(input.message) // nuko:
+          sent.payload.text !== nukoAgentText(input.message) && // nuko:
+          !(isAutoBotReply && input.needsAnswer === false) // nuko: one line per question, whatever the reason
         ) {
           return yield* failure(
             "invalid_request",

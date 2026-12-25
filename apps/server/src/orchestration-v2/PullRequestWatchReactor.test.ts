@@ -18,6 +18,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -81,6 +82,7 @@ const layerTest = Layer.mergeAll(
   ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   layerProjectionReplayTest,
+  layerDatabase, // nuko: the watch reads who leads a thread
 ).pipe(Layer.provide(NodeCrypto.layer));
 
 const layerWatchSource = (
@@ -538,6 +540,75 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         ["#15: merged, stopped watching"],
       );
       assert.include(wakes[0]!.text, "merged into main by juliusmarminge as 3b2f958");
+    }),
+  );
+
+  // nuko: the Bot that leads the thread merged it with the account this server reads with.
+  it.effect("ends a watch quietly when the thread's own Bot merged the pull request", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-watch-own-merge");
+      const projectId = ProjectId.make("pr-watch-own-merge-project");
+      yield* seedProject({
+        projectId,
+        title: "Watch own merge",
+        workspaceRoot: "/workspace/watch-own-merge",
+        defaultModelSelection: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("pr-watch-own-merge-create"),
+        threadId,
+        projectId,
+        title: "Watch own merge",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-own-merge-start"),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 17,
+        watching: true,
+        link: { url: "https://github.com/pingdotgg/t3code/pull/17", source: "agent" },
+      });
+      const origin = { sessionId: "s", label: "home", access: "full-access", nukoBotThreadId: "b" };
+      yield* (yield* SqlClient.SqlClient)`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.linkOrigin', json(${JSON.stringify(origin)}))
+        WHERE thread_id = ${threadId}
+      `;
+      const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            layerWatchSource({
+              detail: () =>
+                Effect.succeed({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 17,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state: "merged" as const,
+                  mergedBy: { login: "agent-user", name: null, avatarUrl: null },
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* reactor.sweep;
+      assert.isUndefined((yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+      assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["messages"])).messages, 0);
     }),
   );
 

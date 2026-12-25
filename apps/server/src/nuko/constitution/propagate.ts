@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type NukoBotCandidate, nukoIsBot } from "@t3tools/contracts/nuko";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -11,7 +12,12 @@ import * as Option from "effect/Option";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoAttestedTurn, nukoCallerRunFor } from "../botTurnNote.ts";
+import {
+  nukoAnswersFor,
+  nukoAttestedTurn,
+  nukoCallerRunFor,
+  nukoOpenAnswersOwnTurn,
+} from "../botTurnNote.ts";
 import {
   deriveTaskGrantFromOwnerTurn,
   isPeerLineageTool,
@@ -26,6 +32,7 @@ import {
   verifyPeerLineageBundleHeader,
   verifyPeerTaskGrantHeader,
 } from "./lineage.ts";
+import { nukoTakesBack } from "../takesBack.ts";
 import { activeConstitutionStore, type ConstitutionStore } from "./store.ts";
 
 type LaunchCaller =
@@ -42,6 +49,62 @@ export interface PeerLaunchBindingExpectation {
 
 const orchestrationError = (message: string) => () =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+const grantFrom = (
+  botThreadId: ThreadId,
+  runId: RunId,
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+) => {
+  const latest = messages.at(-1);
+  if (latest === undefined) return undefined;
+  const grant = deriveTaskGrantFromOwnerTurn({
+    byOwner: true,
+    originBotThreadId: botThreadId,
+    originRunId: runId,
+    grantedAtMs: DateTime.toEpochMillis(latest.createdAt),
+    ownerMessages: messages.map((message) => message.text),
+  });
+  return grant === undefined
+    ? undefined
+    : { grant, ownerText: messages.map((message) => message.text).join("\n") };
+};
+
+const PULL_REQUEST_LINK = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/iu;
+
+const namesPullRequest = (text: string, pullRequestUrl: string) => {
+  const [, repository, number] = PULL_REQUEST_LINK.exec(pullRequestUrl) ?? [];
+  if (repository === undefined || number === undefined) return false;
+  const name = repository.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `(?:github\\.com/${name}/pull/|(?<![\\w./-])${name}#)${number}(?!\\d)`,
+    "iu",
+  ).test(text);
+};
+
+export const nukoCardGrantFor = Effect.fn("NukoConstitution.cardGrantFor")(
+  function* (
+    botThreadId: ThreadId,
+    pullRequestUrl: string,
+    mayMean: (ownerText: string) => boolean,
+  ) {
+    const threads = Option.getOrUndefined(
+      yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+    );
+    if (threads === undefined) return undefined;
+    const run = yield* nukoCallerRunFor(threads, botThreadId);
+    const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+    if (run === null || turn === undefined) return undefined;
+    const naming = turn.cardAnswers.filter(
+      (answer) => namesPullRequest(answer.text, pullRequestUrl) && !nukoTakesBack(answer),
+    );
+    if (naming.length > 0) return grantFrom(botThreadId, turn.runId, naming);
+    const countsNext =
+      (yield* nukoAnswersFor(threads, botThreadId, run)).some(({ text }) => mayMean(text)) &&
+      (yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run));
+    return countsNext ? ("counts next" as const) : undefined;
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
 
 /**
  * Derives a server-attested task merge grant for a Bot's active turn when the owner's own message(s)
@@ -76,40 +139,39 @@ export const nukoDeriveBotTurnTaskGrant = Effect.fn("NukoConstitution.deriveBotT
     if (callerRun === null) return undefined;
     const turn = yield* nukoAttestedTurn(threads, botThreadId, callerRun);
     if (turn === undefined) return undefined;
+    const held = grantFrom(botThreadId, turn.runId, turn.ownerWords);
+    if (held?.grant.mergeWithheld === true) return held;
     if (turn.byOwner && turn.starter !== undefined) {
       const ownerMsgs = [turn.starter, ...turn.steers];
-      const latestOwner = ownerMsgs.at(-1)!;
-      const grantedAtMs = DateTime.toEpochMillis(latestOwner.createdAt);
-      const grant = deriveTaskGrantFromOwnerTurn({
-        byOwner: true,
-        originBotThreadId: botThreadId,
-        originRunId: turn.runId,
-        grantedAtMs,
-        ownerMessages: ownerMsgs.map((msg) => msg.text),
-      });
-      return grant === undefined
-        ? undefined
-        : { grant, ownerText: ownerMsgs.map((msg) => msg.text).join("\n") };
-    }
-    // In a non-the owner-started turn (e.g. a CI/watch wake), an attested the owner steer never mints new
-    // approval, but an explicit veto ("don't merge") must take effect immediately.
-    if (turn.steers.length > 0) {
-      const latestSteer = turn.steers.at(-1)!;
-      const vetoGrant = deriveTaskGrantFromOwnerTurn({
-        byOwner: true,
-        originBotThreadId: botThreadId,
-        originRunId: turn.runId,
-        grantedAtMs: DateTime.toEpochMillis(latestSteer.createdAt),
-        ownerMessages: turn.steers.map((msg) => msg.text),
-      });
-      if (vetoGrant?.mergeWithheld === true) {
-        return {
-          grant: vetoGrant,
-          ownerText: turn.steers.map((msg) => msg.text).join("\n"),
-        };
-      }
+      return grantFrom(botThreadId, turn.runId, ownerMsgs);
     }
     return undefined;
+  },
+  Effect.catchCause(() => Effect.undefined),
+);
+
+export const nukoLaunchTaskGrant = Effect.fn("NukoConstitution.launchTaskGrant")(
+  function* (
+    botThreadId: ThreadId,
+    options?: Parameters<typeof nukoDeriveBotTurnTaskGrant>[1],
+  ): Effect.fn.Return<LineageTaskGrant | undefined> {
+    const derived = yield* nukoDeriveBotTurnTaskGrant(botThreadId, options);
+    if (derived !== undefined) return derived.grant;
+    const threads =
+      options?.threads ??
+      Option.getOrUndefined(
+        yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+      );
+    if (threads === undefined) return undefined;
+    const run =
+      options?.callerRun !== undefined
+        ? options.callerRun
+        : yield* nukoCallerRunFor(threads, botThreadId);
+    const turn = run === null ? undefined : yield* nukoAttestedTurn(threads, botThreadId, run);
+    if (turn === undefined || turn.byOwner || turn.messages.length === 0) return undefined;
+    const order = yield* activeConstitutionStore().orderBehind(botThreadId, turn.messages);
+    if (order === undefined) yield* nukoOpenAnswersOwnTurn(threads, botThreadId, run);
+    return order;
   },
   Effect.catchCause(() => Effect.undefined),
 );
@@ -176,11 +238,8 @@ export const nukoPropagateRuleBundleAroundLaunch =
         if (claimed) peer = candidate;
       }
       const parentIsBot = nukoIsBot(caller, true);
-      const derived =
-        caller !== undefined && parentIsBot
-          ? yield* nukoDeriveBotTurnTaskGrant(caller.id)
-          : undefined;
-      const taskGrant = derived?.grant;
+      const taskGrant =
+        caller !== undefined && parentIsBot ? yield* nukoLaunchTaskGrant(caller.id) : undefined;
       const issued = yield* store
         .issueChildBundle({
           childThreadId: workerThreadId,
@@ -266,8 +325,11 @@ export const nukoForwardRuleBundlePayload = Effect.fn("NukoConstitution.forwardR
   ): Effect.fn.Return<ForwardedLineageBundle | undefined> {
     if (caller === undefined || !isPeerLineageTool(toolName)) return undefined;
     const callerIsBot = nukoIsBot(caller, true);
-    const derived = callerIsBot ? yield* nukoDeriveBotTurnTaskGrant(caller.id) : undefined;
-    const taskGrant = derived?.grant;
+    const taskGrant = !callerIsBot
+      ? undefined
+      : toolName === "t3_thread_send"
+        ? (yield* nukoDeriveBotTurnTaskGrant(caller.id))?.grant
+        : yield* nukoLaunchTaskGrant(caller.id);
     const payload = store.buildForwardedBundlePayload({
       callerThreadId: caller.id,
       callerIsBot,

@@ -1,20 +1,10 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, type Steps, Thread } from "../../../../testkit/story/Story.ts";
-import * as ServerConfig from "../../../config.ts";
-import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
-import * as NukoBotChat from "../../botChat/BotChatService.ts";
 import { nukoCardOfMessage } from "../../botChat/answerMessage.ts";
-import { makeNukoQuestionDelivery } from "../../botChat/questions.ts";
-import { nukoStopRequestedSince } from "../../botChat/stopHeld.ts";
+import { withCards } from "./cards.testkit.ts";
 import {
   answers,
   assertNoOwnerAuthority,
@@ -45,50 +35,7 @@ const story = (name: string, ...steps: ReadonlyArray<Nested>) =>
     ]),
   );
 
-const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "nuko-chief-answer-" })),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
-const withCards = <E>(
-  label: string,
-  use: (
-    cards: Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>,
-    chat: NukoBotChat.NukoBotChat["Service"],
-    messages: OrchestrationV2ThreadProjection["messages"],
-  ) => Effect.Effect<void, E>,
-  readsLate = false,
-) =>
-  Story.perform(
-    label,
-    Effect.gen(function* () {
-      const chat = yield* NukoBotChat.NukoBotChat;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const { runs, messages } = yield* orchestrator.getThreadProjection(asks);
-      let late = readsLate;
-      const cards = yield* makeNukoQuestionDelivery({
-        chat,
-        projections: {
-          ...store,
-          getMessagesById: (threadId, ids) =>
-            store.getMessagesById(threadId, ids).pipe(
-              Effect.map((found) => {
-                if (!late) return found;
-                late = false;
-                return new Map(
-                  [...found].map(([id, message]) => [id, { ...message, runId: runs[0]!.id }]),
-                );
-              }),
-            ),
-        },
-        dispatch: orchestrator.dispatch,
-        continuationPending: () => Effect.succeed(false),
-        stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
-      });
-      yield* use(cards, chat, messages);
-    }).pipe(Effect.provide(layerCards), Effect.scoped),
-  );
-const chiefAnswers = withCards("the chief answers the Bot's card", (cards, chat) =>
+const chiefAnswers = withCards(asks, "the chief answers the Bot's card", (cards, chat) =>
   Effect.gen(function* () {
     const { questionId } = yield* chat.ask({
       botThreadId: asks,
@@ -108,8 +55,9 @@ const chiefAnswers = withCards("the chief answers the Bot's card", (cards, chat)
 );
 const assertCard = (delivery: "sent" | "delivered", readsLate = false) =>
   withCards(
+    asks,
     `the card says ${delivery}`,
-    Effect.fnUntraced(function* (cards, chat, messages) {
+    Effect.fnUntraced(function* (cards, chat, { messages }) {
       yield* cards.reconcile;
       const answer = messages.find((message) => answered.test(message.text));
       const card = yield* chat.delivery.find(nukoCardOfMessage(answer!.id)!);

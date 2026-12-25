@@ -2067,6 +2067,11 @@ interface PendingPromptSteer {
   released: boolean;
 }
 
+/** nuko: output answers this steer once no earlier prompt it could belong to is still open. */
+interface SentPromptSteer extends Pick<PendingPromptSteer, "messageId" | "dispatched"> {
+  readonly earlierPrompts: ReadonlyArray<object>;
+}
+
 interface ActiveAcpTurn {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
@@ -2170,6 +2175,8 @@ interface ActiveAcpTurn {
   readonly steerBoundary: AcpPromptSteerBoundary | undefined;
   /** Prompt-steers deferred until the agent finishes its prior reply and starts answering them. */
   readonly pendingPromptSteers: Array<PendingPromptSteer>;
+  /** nuko: other prompt-steers on the wire, unread until the agent answers them. */
+  sentPromptSteers: ReadonlyArray<SentPromptSteer>;
   /**
    * Step completed by `steerBoundary` while deferred steers are pending, with its assistant reply
    * when it wrote one; a tool-only step has none.
@@ -4425,10 +4432,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* emitSteerStatus(context, steer.messageId, "pending");
         });
 
+        // nuko: writing a prompt to the agent's pipe does not prove that the agent took it.
+        const settleSentPromptSteers = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          turnCompleted: boolean,
+        ) {
+          const read = context.sentPromptSteers.filter(
+            (steer) =>
+              Deferred.isDoneUnsafe(steer.dispatched) &&
+              (turnCompleted ||
+                !steer.earlierPrompts.some((prompt) => pendingWirePrompts.has(prompt))),
+          );
+          context.sentPromptSteers = context.sentPromptSteers.filter(
+            (steer) => !read.includes(steer),
+          );
+          for (const steer of read) yield* emitSteerStatus(context, steer.messageId, "completed");
+        });
+
         const settlePendingPromptSteers = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           settledStatus: "completed" | "interrupted" | "failed" | "cancelled",
         ) {
+          if (settledStatus === "completed") yield* settleSentPromptSteers(context, true); // nuko:
           context.completedPreSteerStep = null;
           for (const steer of context.pendingPromptSteers.splice(0)) {
             const everDispatched = yield* Deferred.isDone(steer.dispatched);
@@ -7976,6 +8001,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             acpRootSessionUpdateIngestsOutput(notification)
           ) {
             yield* emitProviderRetry(context, "completed");
+            // nuko: anything but new text or thinking can still belong to the step before the steer.
+            if (/^agent_(message|thought)/u.test(update.sessionUpdate))
+              yield* settleSentPromptSteers(context, false);
           }
           yield* applySteerBoundaryUpdate(context, notification);
           if (
@@ -10431,8 +10459,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         // Re-applying the thread's mode would undo a deliberate exit, such as leaving plan mode once
         // the plan was approved. Report it instead, so picking the old mode again is a real change.
-        // Likewise a model the agent kept after declining the pick, so it is not proposed again.
-        const reportAgentSelectionChanges = Effect.fnUntraced(function* (threadId: ThreadId) {
+        // nuko: The thread keeps its picked model, so the next turn asks for it again.
+        const noticedModelChanges = new Map<string, string>(); // nuko:
+        const reportAgentSelectionChanges = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const { threadId } = context.input; // nuko:
           const selection = yield* Ref.get(activeSelection);
           if (selection === null) return;
           // Only a model the agent offers was proposed; unadvertised "default"/"auto" stay agent-controlled.
@@ -10444,11 +10474,26 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             modelOption !== undefined &&
             modelOption.currentValue.length > 0 &&
             modelOption.currentValue !== selection.model &&
-            flattenSelectChoices(modelOption.options).some(
-              (choice) => choice.value === selection.model,
-            )
+            (flavor.customModels?.includes(selection.model) || // nuko: asked for as well
+              flattenSelectChoices(modelOption.options).some(
+                (choice) => choice.value === selection.model,
+              ))
               ? { from: selection.model, to: modelOption.currentValue }
               : undefined;
+          // nuko: tell the owner once until the agent takes the pick or moves to another model.
+          const noticed = modelChange && `${modelChange.from}\n${modelChange.to}`;
+          if (noticed === undefined) noticedModelChanges.delete(context.nativeThreadId);
+          else if (noticedModelChanges.get(context.nativeThreadId) !== noticed) {
+            noticedModelChanges.set(context.nativeThreadId, noticed);
+            const nameOf = (model: string) =>
+              flattenSelectChoices(modelOption?.options ?? []).find(({ value }) => value === model)
+                ?.name ?? model;
+            yield* emitNotice(context, {
+              severity: "warning",
+              title: `The agent used ${nameOf(modelChange!.to)}, not ${nameOf(modelChange!.from)}`,
+              description: `This turn was meant to run on ${nameOf(modelChange!.from)}. Your next message uses the model this thread is set to. If the agent is on another one, Nuko asks for it again. To stay on ${nameOf(modelChange!.to)}, pick it in the model menu.`,
+            });
+          }
           const configured = yield* Ref.get(configuredModes);
           const live = yield* readModes;
           const changes: Array<{ id: string; from: string; to: string }> = [];
@@ -10606,7 +10651,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               },
             });
           }
-          yield* reportAgentSelectionChanges(context.input.threadId);
+          yield* reportAgentSelectionChanges(context); // nuko:
           const executedModel =
             flavor.executedModel === undefined
               ? undefined
@@ -12206,6 +12251,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               turnOutcomeCheck: undefined,
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
+              sentPromptSteers: [], // nuko:
               completedPreSteerStep: null,
             };
             const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
@@ -12617,6 +12663,22 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       context.pendingPromptSteers.push(pendingSteer);
                     }
                   }
+                  const { messageId } = turnInput.message; // nuko:
+                  if (trackSteer && pendingSteer === undefined)
+                    context.sentPromptSteers = [
+                      ...context.sentPromptSteers,
+                      {
+                        messageId,
+                        dispatched,
+                        // A boundary classifier already gives the next reply to this steer.
+                        earlierPrompts:
+                          context.steerBoundary === undefined
+                            ? [...pendingWirePrompts].flatMap(([prompt, turn]) =>
+                                turn === context ? [prompt] : [],
+                              )
+                            : [],
+                      },
+                    ]; // nuko:
                   if (previousPromptSettled) {
                     context.promptWireSettled = yield* Deferred.make<void, never>();
                     context.promptDispatched = yield* Deferred.make<void, never>();
@@ -12723,7 +12785,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         superseded,
                       ).pipe(
                         Effect.tapError(() =>
-                          trackSteer && context.steerBoundary !== undefined && superseded()
+                          trackSteer && superseded() // nuko: also without a boundary
                             ? runRuntimeCallbackAtGeneration(
                                 generation,
                                 Effect.gen(function* () {
@@ -12739,6 +12801,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                                       yield* emitPendingSteer(context, trackedSteer);
                                     }
                                   } else if (yield* Deferred.isDone(dispatched)) {
+                                    // nuko: later output answers the steer that replaced it
+                                    context.sentPromptSteers = context.sentPromptSteers.filter(
+                                      (steer) => steer.messageId !== messageId,
+                                    );
                                     yield* emitSteerStatus(
                                       context,
                                       turnInput.message.messageId,
@@ -12789,16 +12855,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     );
                   }),
                 ),
+                // nuko: a steer reported as pending is reported again once the agent reads it
+                Effect.map((accepted) => ({
+                  accepted,
+                  unread: pendingSteer === undefined || pendingSteer.pendingEmitted,
+                })),
                 Effect.forkIn(sessionScope),
               );
             }),
           );
-          if (dispatch === undefined || !(yield* Fiber.join(dispatch))) {
+          const steer = dispatch === undefined ? undefined : yield* Fiber.join(dispatch); // nuko:
+          if (steer?.accepted !== true) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver,
               detail: `Provider turn ${turnInput.providerTurnId} ended before it could be steered.`,
             });
           }
+          return steer.unread ? ProviderAdapter.SteerNotReadYet : undefined; // nuko:
         });
 
         yield* Effect.addFinalizer(() =>
@@ -13186,8 +13259,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 const outcome = yield* Effect.raceFirst(
                   Deferred.await(injected).pipe(Effect.as("injected" as const)),
                   Deferred.await(context.promptWireSettled).pipe(Effect.as("settled" as const)),
-                ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
-                steerInjections.delete(steerId);
+                ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND)); // nuko: the id stays for a late read
                 if (Option.contains(outcome, "settled") && !(yield* Deferred.isDone(injected))) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver,
@@ -13196,6 +13268,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }
                 // A steer still unread at the bound may yet be dropped, so its notes stay unsent.
                 steerConfirmed = yield* Deferred.isDone(injected);
+                // nuko: past the bound the agent may still read it, or drop it with the turn.
+                if (!steerConfirmed) {
+                  yield* Effect.raceFirst(
+                    Deferred.await(injected).pipe(
+                      Effect.andThen(
+                        emitSteerStatus(context, turnInput.message.messageId, "completed"),
+                      ),
+                    ),
+                    Deferred.await(context.completed),
+                  ).pipe(Effect.forkIn(sessionScope));
+                }
               }
               if (
                 steerConfirmed &&
@@ -13215,6 +13298,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   sequence: appContextSequence,
                 });
               }
+              return steerConfirmed ? undefined : ProviderAdapter.SteerNotReadYet; // nuko:
             },
             (effect, turnInput) =>
               effect.pipe(

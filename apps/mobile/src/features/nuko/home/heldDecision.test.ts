@@ -3,7 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { heldApproval, heldInRow, holdDecision, keepOpenRow, openedInRow } from "./heldDecision";
+import { heldApproval, heldInRow, holdDecision, openedInRow } from "./heldDecision";
 
 type Item = NukoNeedsYouItem<EnvironmentThreadShell>;
 
@@ -36,12 +36,23 @@ describe("a decision held in its row", () => {
       thread: { environmentId, threadId: ThreadId.make("worker") },
       requestId: older,
     });
-    expect(heldApproval(request!, { approvals: [erase, migrate] })).toBe(migrate);
+    expect(heldApproval(request!, { approvals: [erase, migrate], userInputs: [] })).toBe(migrate);
+  });
+
+  it("is not answered here when this phone does not hold the thread that waits", () => {
+    const work = {
+      id: "work",
+      title: "Release",
+      thread: { environmentId: EnvironmentId.make("mac"), threadId: ThreadId.make("worker") },
+    };
+    const unreached = waiting(newer, { requestId: older, worker: null, work });
+    expect(holdDecision(unreached).request).toBeNull();
   });
 
   it("is gone once answered, and never becomes the next request", () => {
     const { request } = holdDecision(waiting(newer, { requestId: older }));
-    expect(heldApproval(request!, { approvals: [erase] })).toBe("gone");
+    expect(heldApproval(request!, { approvals: [erase], userInputs: [] })).toBe("gone");
+    expect(heldApproval(request!, { approvals: [erase], userInputs: [migrate] })).toBe("prompt");
     expect(heldApproval(request!, null)).toBe("loading");
   });
 
@@ -74,20 +85,5 @@ describe("a decision held in its row", () => {
     const opened = openedInRow(null, waiting(older), true);
     expect(openedInRow(opened, waiting(older), true)).toBe(opened);
     expect(openedInRow(opened, waiting(newer), false)).toBe(opened);
-  });
-});
-
-describe("the open row", () => {
-  it("never becomes the next request once its own is answered", () => {
-    const first = keepOpenRow("first", ["migrate", "refund"]);
-    expect(first).toEqual({ key: "migrate" });
-    expect(keepOpenRow(first, ["refund"])).toBe("none");
-    expect(keepOpenRow("none", ["refund", "newer"])).toBe("none");
-  });
-
-  it("stays on its own row when a newer request comes in above it", () => {
-    const open = { key: "migrate" };
-    expect(keepOpenRow(open, ["newer", "migrate"])).toBe(open);
-    expect(keepOpenRow("first", [])).toBe("first");
   });
 });

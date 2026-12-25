@@ -1,11 +1,19 @@
 import { it } from "@effect/vitest";
-import { ThreadId, GuestMessageId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ThreadId,
+  GuestMessageId,
+  MessageId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
 import { nukoBotTurnMarkers } from "@t3tools/contracts/nuko/botTurnNote";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import { beforeEach, expect } from "vite-plus/test";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
 import { nukoRunLive } from "./botCallsInFlight.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -126,6 +134,75 @@ it.effect("keeps Alex's grant to the Bot's own workers", () =>
     );
     expect(linked.nukoBotTurn).toEqual(personTurn);
     expect(linked.linkedSender?.nukoBotTurn).toEqual(personTurn);
+  }),
+);
+
+it.effect("tells a Bot how to answer its own worker, and nobody else", () =>
+  Effect.gen(function* () {
+    const mac = EnvironmentId.make("env-mac");
+    const bot = {
+      ...caller,
+      botConfig: { enabled: true as const, muteChildren: false },
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      groupedUnderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: caller.id },
+    };
+    const sender = {
+      id: ThreadId.make("thread-film"),
+      title: "Launch film",
+      botConfig: null,
+      lineage: { parentThreadId: null },
+      groupedUnderThreadId: bot.id as ThreadId | null,
+    };
+    const read = Effect.fnUntraced(function* (
+      from: typeof sender | { readonly linked: string; readonly nukoBot?: object } | undefined,
+    ) {
+      const local = from !== undefined && "id" in from ? from : undefined;
+      const linkedSender =
+        from !== undefined && "linked" in from
+          ? {
+              environmentId: mac,
+              threadId: ThreadId.make(from.linked),
+              title: "Mac thread",
+              ...(from.nukoBot === undefined ? {} : { nukoBot: from.nukoBot }),
+            }
+          : undefined;
+      const turn = yield* capture(
+        nukoIncomingBotTurn(threads(typed), local as never, linkedSender, bot),
+      );
+      return withMessageSenderNote(
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          ...(local === undefined ? {} : { senderThreadId: local.id }),
+          ...(linkedSender === undefined ? {} : { linkedSender }),
+          ...turn,
+        },
+        "Which take?",
+      );
+    });
+    const holder = yield* NukoLinkedBotReplyHolder;
+    holder.ownsLinkedWorker = (botId, environmentId, threadId) =>
+      Effect.succeed(botId === bot.id && environmentId === mac && threadId === "mac-worker");
+    yield* Effect.gen(function* () {
+      const note = "your closing text does not reach this worker";
+      expect(yield* read(sender)).toBe(
+        '[T3 Code: the agent in T3 thread "thread-film" sent this message, not the user.]\n[T3 Code: your closing text does not reach this worker. Only Alex can read it, and only if this turn also answers Alex. If the worker needs an answer, send it with t3_thread_send (threadId "thread-film").]\n\nWhich take?',
+      );
+      expect(yield* read({ linked: "mac-worker" })).toContain(
+        `${note}. Only Alex can read it, and only if this turn also answers Alex. If the worker needs an answer, send it with t3_thread_send (threadId "mac-worker", environmentId "env-mac").]\n\nWhich take?`,
+      );
+      const goesBack = "your closing text goes back to this thread as its answer";
+      expect(yield* read({ ...sender, groupedUnderThreadId: null })).toContain(goesBack);
+      expect(yield* read({ linked: "mac-thread" })).toContain(goesBack);
+      for (const other of [
+        { ...sender, botConfig: bot.botConfig as never },
+        { linked: "mac-worker", nukoBot: {} },
+        undefined,
+      ])
+        expect(yield* read(other)).not.toContain("your closing text");
+    }).pipe(Effect.ensuring(Effect.sync(() => delete holder.ownsLinkedWorker)));
   }),
 );
 

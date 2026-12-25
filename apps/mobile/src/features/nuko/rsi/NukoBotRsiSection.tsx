@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  canRollbackRsiImprovement,
   formatRsiDelta,
   formatRsiPercent,
   isRsiAwaitingOwnerDecision,
@@ -627,7 +628,7 @@ export function NukoBotRsiSection(props: {
               key={item.id}
               item={item}
               first={index === 0}
-              canOperate={canOperate}
+              canRollback={canOperate && canRollbackRsiImprovement(item, snapshot)}
               busyAction={busyDecisions[item.id]}
               onRollback={() => confirmRollback(item)}
             />
@@ -800,7 +801,7 @@ function PendingApprovalRow(props: {
 function ImprovementRow(props: {
   readonly item: RsiImprovement;
   readonly first: boolean;
-  readonly canOperate: boolean;
+  readonly canRollback: boolean;
   readonly busyAction: "approve" | "reject" | "rollback" | undefined;
   readonly onRollback: () => void;
 }) {
@@ -848,7 +849,7 @@ function ImprovementRow(props: {
           {item.decisionReason}
         </Text>
       )}
-      {item.stage === "adopted" && props.canOperate ? (
+      {props.canRollback ? (
         <View className="pt-1">
           <Button
             size="compact"

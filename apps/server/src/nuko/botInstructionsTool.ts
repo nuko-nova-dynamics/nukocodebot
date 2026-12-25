@@ -15,12 +15,9 @@ import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import {
-  NukoBotChat,
-  nukoSettleInstructionCards,
-  nukoSharedRuleText,
-} from "./botChat/BotChatService.ts";
+import { NukoBotChat, nukoSettleInstructionCards } from "./botChat/BotChatService.ts";
 import { nukoClip } from "./botChat/clip.ts";
+import { nukoSharedRules } from "./botChat/ruleCopies.ts";
 import { nukoCallerTurn as callerTurn } from "./callerTurn.ts";
 import { activeConstitutionStore } from "./constitution/store.ts";
 import { lineDiff, lines } from "./lineDiff.ts";
@@ -267,7 +264,7 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       const forAllBots = input.forAllBots === true;
       const diff = lineDiff(lines(current), lines(next));
       const retiresActiveShared = activeConstitutionStore().retiresAttestedSharedRule(diff.removed);
-      if (forAllBots && nukoSharedRuleText(diff.added) === "" && !retiresActiveShared) {
+      if (forAllBots && nukoSharedRules(diff.added).length === 0 && !retiresActiveShared) {
         return yield* failure(
           "forAllBots shares the lines your change adds or retires an attested shared rule, and this change does neither.",
         );

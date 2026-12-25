@@ -14,7 +14,8 @@ export interface RenderedWebhookPrompt {
   readonly missing: ReadonlyArray<string>;
 }
 
-const CREDENTIAL_NAME =
+// nuko: exported, so a routine's wake withholds the same names.
+export const CREDENTIAL_NAME =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|key|password|auth|credential|hmac|jwt|assertion/i;
 const REDACTED = "[redacted]";
 

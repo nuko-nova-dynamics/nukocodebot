@@ -354,6 +354,8 @@ export type ClaudeCapabilitiesProbe = {
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
+  /** nuko: whether managed hooks run here; absent when not asked or when Claude did not say. */
+  readonly nukoManagedHooks?: boolean;
 };
 
 function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
@@ -376,6 +378,27 @@ type ClaudeSettingsQuery = {
     readonly sources?: unknown;
   }>;
 };
+
+// nuko: `getHooksListing` exists at runtime but is missing from the SDK's `Query` type.
+type ClaudeHooksQuery = {
+  readonly getHooksListing?: () => Promise<{
+    readonly policy?: {
+      readonly disabledByPolicy?: unknown;
+      readonly policyHookCount?: unknown;
+      readonly policyUnreadable?: unknown;
+    };
+  }>;
+};
+
+function parseClaudeManagedHooks(
+  listing: Awaited<ReturnType<NonNullable<ClaudeHooksQuery["getHooksListing"]>>>,
+): boolean | undefined {
+  const policy = listing.policy;
+  if (typeof policy?.policyHookCount !== "number" || policy.policyUnreadable === true) {
+    return undefined;
+  }
+  return policy.policyHookCount > 0 && policy.disabledByPolicy !== true;
+}
 
 function parseClaudeMaxEffortLevel(value: unknown): ClaudeEffortLevel | undefined {
   return CLAUDE_EFFORT_LEVELS.find((level) => level === value);
@@ -522,7 +545,10 @@ export function claudeGatewayDiscoveryGraceMs(
 
 class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilitiesProbeSdkError>()(
   "ClaudeCapabilitiesProbeSdkError",
-  { operation: Schema.Literals(["initialize", "usage", "settings"]), cause: Schema.Defect() },
+  {
+    operation: Schema.Literals(["initialize", "usage", "settings", "hooks"]), // nuko: "hooks"
+    cause: Schema.Defect(),
+  },
 ) {
   override get message(): string {
     return `Claude capability probe ${this.operation} failed.`;
@@ -599,9 +625,9 @@ const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
-  includeStatus: boolean | "usageOnly" = true,
+  includeStatus: boolean | "usageOnly" | "nukoHooks" = true, // nuko: "nukoHooks"
 ) => {
-  const includeUsage = includeStatus !== false;
+  const includeUsage = includeStatus === true || includeStatus === "usageOnly";
   const includeSettings = includeStatus === true;
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
@@ -692,7 +718,8 @@ const probeClaudeCapabilities = (
         // The effort caps are read in parallel under the same deadline; workspace probes skip both.
         const usageCheckedAt = DateTime.formatIso(yield* DateTime.now);
         const { getSettings } = q as ClaudeSettingsQuery;
-        const [usageResult, settingsResult] = yield* Effect.all(
+        const { getHooksListing } = q as ClaudeHooksQuery; // nuko:
+        const [usageResult, settingsResult, hooksResult] = yield* Effect.all(
           [
             includeUsage
               ? Effect.tryPromise({
@@ -711,6 +738,14 @@ const probeClaudeCapabilities = (
                     new ClaudeCapabilitiesProbeSdkError({ operation: "settings", cause }),
                 }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
               : Effect.undefined,
+            // nuko:
+            includeStatus === "nukoHooks" && getHooksListing
+              ? Effect.tryPromise({
+                  try: () => getHooksListing.call(q),
+                  catch: (cause) =>
+                    new ClaudeCapabilitiesProbeSdkError({ operation: "hooks", cause }),
+                }).pipe(Effect.timeout(DEFAULT_TIMEOUT_MS), Effect.result)
+              : Effect.undefined,
           ],
           { concurrency: "unbounded" },
         );
@@ -724,6 +759,11 @@ const probeClaudeCapabilities = (
         const settings =
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
+        // nuko:
+        const managedHooks =
+          hooksResult && Result.isSuccess(hooksResult)
+            ? parseClaudeManagedHooks(hooksResult.success)
+            : undefined;
         // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
         const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
         const account = init.account as
@@ -746,6 +786,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+          ...(managedHooks === undefined ? {} : { nukoManagedHooks: managedHooks }), // nuko:
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>

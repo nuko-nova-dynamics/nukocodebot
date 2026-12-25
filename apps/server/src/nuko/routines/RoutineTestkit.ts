@@ -27,7 +27,12 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -69,9 +74,12 @@ interface FakeRun {
   readonly id: RunId;
   readonly ordinal: number;
   readonly userMessageId: MessageId;
-  readonly startedAt: DateTime.Utc | null;
+  startedAt: DateTime.Utc | null;
+  completedAt?: DateTime.Utc;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   restartContinuationOfRunId?: RunId;
+  manualContinuationOfRunId?: RunId;
+  usageLimitContinuationOfRunId?: RunId;
   restartCancelledBackgroundWork?: ReadonlyArray<OrchestrationV2RestartCancelledBackgroundWork>;
   modelSelection?: ModelSelection;
   rootNodeId?: string;
@@ -102,6 +110,7 @@ export const makeRoutineWorld = () => {
     readonly text: string;
     readonly createdBy: string;
   }> = [];
+  const posted = new Map<string, { readonly threadId: ThreadId; readonly text: string }>();
   const deletedProjects = new Set<ProjectId>();
   /** Commands the routine service dispatched to the orchestrator. */
   const dispatched: Array<{ readonly type: string } & Record<string, unknown>> = [];
@@ -116,12 +125,14 @@ export const makeRoutineWorld = () => {
   /** Called after each launch, so a test can await one it did not start itself. */
   const onLaunch: Array<() => void> = [];
   let clock = 1;
-  /** When false, a wake send is lost before it reaches the Bot's thread. */
+  /** When false, a wake or a posted message is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
-  let failBotProjection = false;
+  let failBotProjections = 0;
   let failProjectRead = false;
   /** When set, every launch fails creating its thread with this cause. */
   let launchFailure: unknown = null;
+  let launchHold: Promise<void> | null = null;
+  let launchesHang = false;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
@@ -224,7 +235,10 @@ export const makeRoutineWorld = () => {
             }),
           );
         }
-        return Effect.sync(() => launchSync(input));
+        if (launchesHang) return Effect.never;
+        const launch = Effect.sync(() => launchSync(input));
+        const hold = launchHold;
+        return hold === null ? launch : Effect.promise(() => hold).pipe(Effect.andThen(launch));
       }),
     isNonGitProject: () => Effect.succeed(false),
   });
@@ -339,11 +353,17 @@ export const makeRoutineWorld = () => {
       }).pipe(Effect.tap(() => Queue.offer(sentTexts, input.text))),
   });
 
+  const projectedRuns = (threadId: ThreadId) =>
+    (runs.get(threadId) ?? []).map((run) => ({
+      completedAt: null,
+      ...run,
+      activeAttemptId: `attempt:${run.id}`,
+    }));
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     findThread: (threadId) =>
       Effect.suspend(() => {
-        if (threadId === botId && failBotProjection) {
-          failBotProjection = false;
+        if (threadId === botId && failBotProjections > 0) {
+          failBotProjections -= 1;
           return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
         }
         return Effect.succeed((threads.get(threadId) ?? null) as never);
@@ -354,10 +374,42 @@ export const makeRoutineWorld = () => {
           .filter((thread) => thread.botConfig !== null)
           .map((thread) => ({ threadId: thread.id, title: thread.title })),
       ),
+    getRun: (threadId, runId) =>
+      Effect.sync(() => projectedRuns(threadId).find((run) => run.id === runId) as never),
+    getMessagesById: () => Effect.succeed(new Map()),
+    hasRunInterruptRequest: () => Effect.succeed(false),
+    getThreadRecords: (threadId) =>
+      Effect.sync(
+        () =>
+          ({
+            runs: projectedRuns(threadId),
+            providerTurns: projectedRuns(threadId)
+              .filter((run) => run.startedAt !== null)
+              .map((run) => ({ runAttemptId: run.activeAttemptId, status: "completed" })),
+            turnItems: turnItems.get(threadId) ?? [],
+            subagents: [],
+          }) as never,
+      ),
+  });
+
+  const eventSink = Layer.mock(EventSink.EventSinkV2)({
+    commitCommand: ({ commandId, threadId, events }) =>
+      Effect.suspend(() => {
+        if (!deliverWakes) return Effect.die(new Error("the event store is busy"));
+        const committed = !posted.has(commandId);
+        for (const event of committed ? events : []) {
+          if (event.type !== "turn-item.updated" || event.payload.type !== "dynamic_tool") continue;
+          const text = sentMessageFromToolItem(event.payload);
+          if (text !== undefined) posted.set(commandId, { threadId, text });
+        }
+        return Effect.succeed({ committed, storedEvents: [] } as never);
+      }),
   });
 
   const dependencies = Layer.mergeAll(
     baseLaunch,
+    eventSink,
+    IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
     threadManagement,
     NodeCrypto.layer,
     Scheduler.layer,
@@ -399,11 +451,20 @@ export const makeRoutineWorld = () => {
           dispatched.push(command as never);
           return { sequence: dispatched.length, storedEvents: [] } as never;
         }),
-      restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
       awaitRestartContinuation: (run) => {
         const hold = restartHolds.get(run.id);
         return hold === undefined ? Effect.void : Effect.promise(() => hold.done);
       },
+    }),
+    projections,
+    Layer.mock(EffectOutbox.EffectOutboxV2)({
+      get: (effectId) =>
+        Effect.sync(() =>
+          restartHolds.has(RunId.make(effectId.replace("effect:restart-continuation:", "")))
+            ? Option.some({ status: "pending" } as never)
+            : Option.none(),
+        ),
+      enqueue: () => Effect.void,
     }),
     Layer.mock(SecretRequests.SecretRequests)({}),
   );
@@ -421,6 +482,7 @@ export const makeRoutineWorld = () => {
     turnItems,
     launched,
     sent,
+    posted,
     /** Takes the next sent text, waiting for it. */
     nextSent: Queue.take(sentTexts),
     deletedProjects,
@@ -437,6 +499,28 @@ export const makeRoutineWorld = () => {
     addThread,
     finishRun,
     startReportRun,
+    failContinuationStart: (
+      threadId: ThreadId,
+      source: FakeRun,
+      failure: { readonly class: string; readonly message: string },
+    ) => {
+      const failed = startReportRun(threadId, { kind: "system" });
+      failed.restartContinuationOfRunId = source.id;
+      failed.startedAt = null;
+      finishRun(threadId, "failed", null);
+      turnItems.set(threadId, [
+        {
+          type: "error",
+          status: "failed",
+          id: `error:${failed.id}`,
+          runId: failed.id,
+          ordinal: 1,
+          updatedAt: DateTime.makeUnsafe(clock++),
+          failure,
+        } as never,
+      ]);
+      return failed;
+    },
     /** A restart's continuation of this run stays pending until `release` (started or declined). */
     holdRestart: (runId: RunId) => {
       let release = () => {};
@@ -452,11 +536,24 @@ export const makeRoutineWorld = () => {
     setDeliverWakes: (value: boolean) => {
       deliverWakes = value;
     },
-    failNextBotProjectionRead: () => {
-      failBotProjection = true;
+    failNextBotProjectionRead: (count = 1) => {
+      failBotProjections = count;
     },
     failLaunches: (cause: unknown) => {
       launchFailure = cause;
+    },
+    holdLaunches: () => {
+      let release = () => {};
+      launchHold = new Promise((resolve) => {
+        release = () => {
+          launchHold = null;
+          resolve();
+        };
+      });
+      return release;
+    },
+    hangLaunches: (hang: boolean) => {
+      launchesHang = hang;
     },
     failNextProjectRead: () => {
       failProjectRead = true;

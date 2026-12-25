@@ -1718,12 +1718,25 @@ export const listImprovements = Effect.fn("NukoRsi.listImprovements")(function* 
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   limit = 60,
+  withEveryRuleInUse = false,
 ) {
   const rows = yield* sql<ImprovementRow>`
     SELECT * FROM nuko_rsi_improvements
-    WHERE bot_thread_id = ${botThreadId}
+    WHERE bot_thread_id = ${botThreadId} AND (
+      id IN (
+        SELECT id FROM nuko_rsi_improvements
+        WHERE bot_thread_id = ${botThreadId}
+        ORDER BY updated_at DESC
+        LIMIT ${limit}
+      )
+      OR (${withEveryRuleInUse ? 1 : 0} AND id IN (
+        SELECT json_extract(rule.value, '$.id')
+        FROM nuko_rsi_policy_versions policy, json_each(policy.policy_json, '$.strategies') rule
+        WHERE policy.bot_thread_id = ${botThreadId} AND policy.policy_kind = 'behavior'
+          AND policy.active = 1 AND json_extract(rule.value, '$.retiredAt') IS NULL
+      ))
+    )
     ORDER BY updated_at DESC
-    LIMIT ${limit}
   `;
   return rows.map(improvementFromRow);
 });
@@ -1849,9 +1862,13 @@ export const listPolicyCheckpoints = Effect.fn("NukoRsi.listPolicyCheckpoints")(
 ) {
   const rows = yield* sql<PolicyRow>`
     SELECT * FROM nuko_rsi_policy_versions
-    WHERE bot_thread_id = ${botThreadId}
+    WHERE bot_thread_id = ${botThreadId} AND (active = 1 OR id IN (
+      SELECT id FROM nuko_rsi_policy_versions
+      WHERE bot_thread_id = ${botThreadId}
+      ORDER BY created_at DESC, version DESC
+      LIMIT ${limit}
+    ))
     ORDER BY created_at DESC, version DESC
-    LIMIT ${limit}
   `;
   return rows.map(policyFromRow);
 });

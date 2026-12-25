@@ -1,6 +1,9 @@
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  nukoAnsweredPastCard,
   nukoBotMessageWords,
   type NotifyThread,
   nukoPresentsWith,
@@ -66,5 +69,31 @@ describe("nukoBotMessageWords", () => {
     expect(nukoBotMessageWords(named, "input", "input")).toEqual({ kind: "question", bot: "Nico" });
     expect(nukoBotMessageWords(named, "input", "failed")).toBeNull();
     expect(nukoBotMessageWords(plain, "input", "approval")).toBeNull();
+  });
+});
+
+describe("nukoAnsweredPastCard", () => {
+  it("counts only what a turn after the card's wrote", () => {
+    const at = (second: number) => DateTime.makeUnsafe(noon + second * 1_000);
+    const answered = (turnStarted: number, messaged: number) =>
+      nukoAnsweredPastCard({
+        botConfig: {
+          enabled: true,
+          muteChildren: false,
+          messagedAt: DateTime.formatIso(at(messaged)),
+        },
+        latestRunStartedAt: at(turnStarted),
+        pendingRuntimeRequest: {
+          id: "card",
+          kind: "user_input",
+          createdAt: at(10),
+          blocking: false,
+        },
+      } as OrchestrationV2ThreadShell);
+    expect({
+      cardsOwnTurn: answered(5, 12),
+      laterAnswer: answered(20, 25),
+      laterSilentTurn: answered(20, 12),
+    }).toEqual({ cardsOwnTurn: false, laterAnswer: true, laterSilentTurn: false });
   });
 });

@@ -185,6 +185,31 @@ it.live("answer queued behind a busy Bot: after the restart it starts by itself"
   ),
 );
 
+it.live("two answers recorded, not sent: startup sends both once, in the order given", () =>
+  acrossRestart(
+    (server) =>
+      Effect.gen(function* () {
+        for (const [index, text] of ["Deploy it?", "Tidy the labels?"].entries()) {
+          yield* server.answerThenStopBeforeSend(yield* server.ask(text), { option: index });
+        }
+      }),
+    (server, provider) =>
+      Effect.gen(function* () {
+        const running = (effect: Effect.Effect<void>) =>
+          server.until(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+            effect,
+          );
+        yield* running(server.look);
+        yield* running(server.finishTurn);
+        yield* server.finishTurn;
+        yield* server.look;
+        const asked = provider.received.map((text) => text.split("\n")[0]);
+        assert.deepStrictEqual(asked, ["> Deploy it?", "> Tidy the labels?"]);
+      }),
+  ),
+);
+
 it.live("answer queued behind a turn the restart continues: it runs after the continuation", () =>
   acrossRestart(
     (server) =>
@@ -483,6 +508,41 @@ it.live(
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(yield* server.needsYou, 0);
         assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+      }),
+    ),
+);
+
+it.live(
+  "an answer given while a Stop finishes starts the Bot, and nothing the Stop held does",
+  () =>
+    oneServer((server, provider) =>
+      Effect.gen(function* () {
+        yield* server.startTurn("Look into the backlog.");
+        yield* server.queueMessage("Then tidy the labels.");
+        yield* server.answer(yield* server.ask("Deploy it?"), { option: 0 });
+        const questionId = yield* server.ask(question);
+        yield* server.until(
+          (event) => event.type === "run.updated" && event.payload.status === "interrupted",
+          Effect.gen(function* () {
+            yield* server.dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make("command:question-cards:stop-then-answer"),
+              threadId: cardBotId,
+            });
+            yield* server.answer(questionId, { option: 0 });
+            yield* server.finishTurn;
+          }).pipe(Effect.orDie),
+        );
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server.look,
+        );
+        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+        yield* server.finishTurn;
+        yield* server.look;
+        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+        yield* server.look;
+        assert.strictEqual(provider.received.length, 2);
       }),
     ),
 );

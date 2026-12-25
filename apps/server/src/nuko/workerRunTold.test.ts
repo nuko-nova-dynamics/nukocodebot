@@ -1,24 +1,33 @@
 import { assert, expect, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { BotService, TOLD_QUEUED_WAIT_MS, TOLD_WAIT_MS } from "../bots/BotService.ts";
+import { setupWorker } from "../bots/BotService.testkit.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
-import { ensureBotWakeBatch } from "./botWakeBatch.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "./botWakeBatch.ts";
 import { followLinkedWorker } from "./linkedWorkerWatches.ts";
 import { botThreadId, run, scope, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import {
   bot,
+  botRun,
+  linkedAt,
+  MINUTE,
   openWorkOf,
   provideSql,
   remote,
+  sendMessage,
+  settled,
   START,
+  worker as localWorker,
+  workerRun,
   world,
 } from "./openWork/OpenWorkService.testkit.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
-import { workerEndWakeKey } from "./workerRunTold.ts";
+import { workerEndReachedBot, workerEndWakeKey } from "./workerRunTold.ts";
 
 const watched = { ...target, runId: RunId.make("run-1") };
 const STARTED = "2026-12-17T09:40:00.000Z";
@@ -59,6 +68,10 @@ const saveWorkerMessage = (
     readonly started: boolean;
     readonly item?: "completed" | "pending" | "cancelled";
   } = { status: "running", started: true, item: "completed" },
+  from: { readonly bot: ThreadId; readonly sender: object } = {
+    bot: botThreadId,
+    sender: { linkedSender: { ...target, title: "Audit" } },
+  },
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -66,7 +79,7 @@ const saveWorkerMessage = (
       INSERT INTO orchestration_v2_projection_runs (
         run_id, thread_id, ordinal, provider, status, requested_at, payload_json
       ) VALUES (
-        ${botRunId}, ${botThreadId}, 7, 'claudeAgent', ${botRun.status}, ${createdAt},
+        ${botRunId}, ${from.bot}, 7, 'claudeAgent', ${botRun.status}, ${createdAt},
         ${JSON.stringify({ startedAt: botRun.started ? createdAt : null })}
       )
     `;
@@ -74,8 +87,8 @@ const saveWorkerMessage = (
       INSERT INTO orchestration_v2_projection_messages (
         message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
       ) VALUES (
-        ${`message:${createdAt}`}, ${botThreadId}, ${botRunId}, 'user', 0, ${createdAt},
-        ${createdAt}, ${JSON.stringify({ linkedSender: { ...target, title: "Audit" } })}
+        ${`message:${createdAt}`}, ${from.bot}, ${botRunId}, 'user', 0, ${createdAt},
+        ${createdAt}, ${JSON.stringify(from.sender)}
       )
     `;
     if (botRun.item !== undefined) yield* saveMessageItem(createdAt, botRunId, botRun.item);
@@ -134,7 +147,8 @@ const linkedWorld = () => {
 const watching = Effect.gen(function* () {
   const bots = yield* BotService;
   return (yield* bots.watches(botThreadId)).some(
-    (watch) => "threadId" in watch && watch.threadId === target.threadId,
+    (watch) =>
+      "threadId" in watch && watch.threadId === target.threadId && watch.endedRunId === undefined,
   );
 });
 
@@ -231,6 +245,72 @@ it.effect(
     );
   },
 );
+
+it.effect.each([
+  { end: "fails", outcome: "failed", answer: "", told: "turn failed" },
+  { end: "is stopped", outcome: "interrupted", answer: "", told: "turn interrupted" },
+  {
+    end: "ends asking",
+    outcome: "completed",
+    answer: "Should I drop the old table?",
+    told: "turn completed",
+  },
+  { end: "completes", outcome: "completed", answer: "The page is live.", told: undefined },
+] as const)(
+  "a worker writes to its Bot and $end 10 seconds later: the Bot is told $told",
+  ({ outcome, answer, told }) => {
+    const { orchestration, worker: local, leader, record } = setupWorker();
+    local.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService;
+      yield* TestClock.setTime(Date.parse(ENDED));
+      yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7", undefined, {
+        bot: leader.id,
+        sender: { senderThreadId: local.id },
+      });
+      const event = yield* record(1, leader.id, answer, true, outcome);
+      const entry = orchestration.workerRuns.get(event.runId)!;
+      entry.run = { ...entry.run, startedAt: DateTime.makeUnsafe(STARTED) };
+      yield* bots.handleMilestone(event);
+      yield* TestClock.adjust("1 hour");
+      yield* bots.flushWakeBatches();
+      expect(orchestration.sent.map(({ text }) => text)).toEqual(
+        told === undefined ? [] : [expect.stringContaining(told)],
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect("a linked worker's failure after its message counts as told only once it is sent", () => {
+  const orchestration = makeOrchestration();
+  orchestration.addThread(botThreadId, { botConfig: { enabled: true, muteChildren: false } });
+  const failed = worker([run("run-1", 1, "failed", ENDED, STARTED)], {
+    latestRunId: "run-1",
+    activeRunId: null,
+    pendingBackgroundTasks: [],
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const sql = yield* SqlClient.SqlClient;
+    const reached = workerEndReachedBot(sql, { botThreadId, local: false, ...watched });
+    yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" });
+    yield* saveWorkerMessage("2026-12-17T09:47:50.000Z", "bot-run-7");
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(failed) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+    );
+    expect(yield* reached).toBe(false);
+    yield* TestClock.adjust("1 minute");
+    yield* bots.flushWakeBatches();
+    expect(orchestration.sent.map(({ text }) => text)).toEqual([
+      expect.stringContaining("turn failed"),
+    ]);
+    expect(yield* reached).toBe(true);
+  }).pipe(provideBots(orchestration, 15_000));
+});
 
 it.effect("a worker message from earlier in a long run does not stand for its end", () => {
   const { orchestration, run } = linkedWorld();
@@ -409,11 +489,12 @@ it.effect("a told end drops its worker's stall alert still waiting in the batch 
   }).pipe(provideBots(orchestration, 15_000));
 });
 
-it.effect("open work does not remind a Bot of a run whose end already reached it", () =>
+it.effect("open work nobody asked for brings no reminder once its end reached the Bot", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* ensureBotWakeBatch(sql);
     const w = world();
+    w.wakeRuns.add(botRun);
     yield* TestClock.setTime(START);
     const told = { botThreadId: bot, environmentId: remote, threadId: ThreadId.make("told") };
     const untold = { botThreadId: bot, environmentId: remote, threadId: ThreadId.make("untold") };
@@ -430,7 +511,7 @@ it.effect("open work does not remind a Bot of a run whose end already reached it
             runId,
             title: at.threadId,
             machine: "hopper",
-            callerRun: null,
+            callerRun: { id: botRun, enteredAt: START },
             kind: "assignment",
           });
           yield* service.linkedEnded({ ...at, runId, outcome: "completed" });
@@ -443,7 +524,122 @@ it.effect("open work does not remind a Bot of a run whose end already reached it
     );
     assert.lengthOf(w.wakes, 1);
     assert.include(w.wakes[0]!.text, "untold");
-    const listed = openWorkOf(w.shells.get(bot)).filter((item) => item.unreported === true);
-    assert.lengthOf(listed, 2);
+    assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+  }).pipe(provideSql),
+);
+
+const wakeTurn = (
+  w: ReturnType<typeof world>,
+  batchId: string,
+  runId: string,
+  ordinal: number,
+  status: string,
+) => {
+  w.runs.set(`${bot}:${runId}`, { ordinal, status });
+  w.runUserMessages.set(`${bot}:${runId}`, [
+    {
+      id: MessageId.make(`bot-wake:${batchId}`),
+      role: "user",
+      at: START,
+      text: "Watch update.",
+      createdBy: "agent",
+      creationSource: "server",
+    },
+  ]);
+};
+
+it.effect.each([
+  { turn: "completed", reminders: 0 },
+  { turn: "running", reminders: 0 },
+  { turn: "failed", reminders: 1 },
+] as const)(
+  "open work nobody asked for: the Bot's turn about its end $turn, so it gets $reminders reminders",
+  ({ turn, reminders }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const w = world();
+      w.wakeRuns.add(botRun);
+      yield* TestClock.setTime(START);
+      const key = `run:${workerRun}:${bot}`;
+      yield* sql`
+        INSERT INTO nuko_bot_wakes
+          (wake_key, bot_thread_id, text, notification_json, queued_at, sent_at, batch_id)
+        VALUES (${key}, ${bot}, 'turn completed', '{}', ${START}, ${START}, ${key})
+      `;
+      wakeTurn(w, key, "run-of-the-wake", 9, turn);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, localWorker, workerRun));
+          w.runs.set(`${localWorker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          w.shells.get(localWorker)!.activeRunId = null;
+          yield* service.onMilestone(settled(localWorker, workerRun));
+          w.shells.get(bot)!.activeRunId = null;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* service.sweep;
+        }),
+      );
+      assert.lengthOf(w.wakes, reminders);
+    }).pipe(provideSql),
+);
+
+it.effect("an end told again after a failed turn needs no reminder once the owner heard it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureBotWakeBatch(sql);
+    const wakes = makeBotWakeBatch(sql);
+    const w = world();
+    w.ownerRuns.add(botRun);
+    yield* TestClock.setTime(START);
+    yield* wakes.queue(
+      bot,
+      {
+        key: workerEndWakeKey({ ...linkedAt, local: false }),
+        text: "Linked worker's turn completed.",
+        notification: { source: { kind: "system" }, outcome: "completed", summary: "Audit" },
+      },
+      START,
+    );
+    const first = yield* wakes.next(bot, "first", new Set());
+    yield* wakes.sent(first!.id, START);
+    wakeTurn(w, first!.id, "run-that-failed", 8, "failed");
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "Audit",
+          machine: "mac",
+          callerRun: { id: botRun, enteredAt: START },
+          kind: "assignment",
+        });
+        yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
+        w.shells.get(bot)!.activeRunId = null;
+
+        yield* TestClock.adjust(2 * MINUTE);
+        for (const { batchId, tries } of yield* wakes.toTellAgain(START + 2 * MINUTE))
+          yield* wakes.tellAgain(batchId, tries);
+        const second = yield* wakes.next(bot, "second", new Set());
+        yield* wakes.sent(second!.id, START + 2 * MINUTE);
+        const ownersTurn = RunId.make("run-of-the-owner");
+        wakeTurn(w, second!.id, ownersTurn, 9, "completed");
+        w.starts.set(`${bot}:${ownersTurn}`, {
+          text: "How did it go?",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        w.replies.set(`${bot}:${ownersTurn}`, [
+          { text: "The audit is done.", at: START + 3 * MINUTE },
+        ]);
+
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* service.sweep;
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* service.sweep;
+      }),
+    );
+    assert.deepStrictEqual(w.wakes, []);
+    assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
   }).pipe(provideSql),
 );

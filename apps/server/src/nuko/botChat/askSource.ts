@@ -44,6 +44,11 @@ export interface NukoSharedCard {
 }
 
 /** A card about a subject, as a linked machine reports it. */
+export interface NukoCardClosing {
+  readonly by: "owner" | "bot";
+  readonly reason?: string;
+}
+
 export interface NukoSubjectCard {
   readonly questionId: string;
   readonly owner: string;
@@ -56,6 +61,7 @@ export interface NukoSubjectCard {
   readonly answerSource?: "web" | "mobile";
   /** Chief-of-staff Bot that answered the card; absent when the owner answered. */
   readonly answeredBy?: { readonly botThreadId: ThreadId; readonly name: string };
+  readonly closing?: NukoCardClosing;
   /** Closed in favor of this card, as its own machine names it. */
   readonly movedTo?: NukoSharedCard;
   /** When the owner answered it or it closed. */
@@ -100,7 +106,18 @@ export const nukoSubjectKey = (subject: string): string | null => {
 
 /** The subject a key names, as a Bot gave it. */
 export const nukoSubjectOfKey = (key: string) =>
-  key.slice("subject:".length).replace(/#draft-[0-9a-f]{16}$/u, "");
+  key.slice("subject:".length).replace(/#(?:draft|next)-[0-9a-f]{16}$/u, "");
+
+const fnv1a = (text: string) => {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(text)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, "0");
+};
+
+export const nukoNextQuestionKey = (subjectKey: string, question: string) =>
+  `${subjectKey}#next-${fnv1a(question.trim())}`;
 
 /**
  * The key of a card that asks to send a draft about a subject. Bots asking to send the same draft
@@ -117,11 +134,7 @@ export const nukoDraftSubjectKey = (subjectKey: string, draft: NukoBotDraft): st
     ...(draft.mail === undefined ? [] : [draft.mail]),
     ...(draft.from === undefined ? [] : [{ from: draft.from }]),
   ]);
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(text)) {
-    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  }
-  return `${subjectKey}#draft-${hash.toString(16).padStart(16, "0")}`;
+  return `${subjectKey}#draft-${fnv1a(text)}`;
 };
 
 /**
@@ -170,6 +183,11 @@ export interface NukoAskSourcePort {
     answers: ProviderUserInputAnswers,
     sender?: { readonly botThreadId: ThreadId; readonly name: string },
   ) => Effect.Effect<void, NukoAskSourceFailure>;
+  readonly launcherOf?: (
+    botThreadId: ThreadId,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadId | undefined>;
   /**
    * Each linked machine's card about a subject (open, or answered within the hold), and the
    * machines that did not answer. Never fails: a machine it cannot reach is listed as such.

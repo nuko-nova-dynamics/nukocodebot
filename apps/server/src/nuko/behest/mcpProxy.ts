@@ -32,7 +32,11 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoBotTurnCarriedOwnerAnswer, nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
+import {
+  nukoBotTurnCarriedOwnerAnswer,
+  nukoBotTurnOwnerMessage,
+  nukoOpenAnswersOwnTurn,
+} from "../botTurnNote.ts";
 import {
   nukoBeginBotCall,
   nukoCallArrival,
@@ -261,6 +265,9 @@ const handler = Effect.gen(function* () {
   ),
 );
 
+const callsATool = (body: Uint8Array) =>
+  /"method"\s*:\s*"tools\/call"/u.test(new TextDecoder().decode(body));
+
 const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   request: HttpServerRequest.HttpServerRequest,
   body: Uint8Array | undefined,
@@ -301,6 +308,7 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
           behestAgentId(upstreamUrl.origin, signIn),
         )
       : undefined;
+  if (body !== undefined && callsATool(body)) yield* nukoOpenAnswersOwnTurn(threads, threadId, run);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     if (!DROPPED_REQUEST_HEADERS.has(name) && value !== undefined) headers[name] = value;

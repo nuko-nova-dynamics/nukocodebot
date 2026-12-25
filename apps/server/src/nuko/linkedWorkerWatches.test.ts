@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadResult,
@@ -12,13 +12,9 @@ import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   LINKED_WORKER_WATCH_INTERVAL,
   followLinkedWorker,
-  linkedReadEnded,
-  makeLinkedRepairState,
   makeLinkedWatchCursors,
   nukoLinkedWorkerOwner,
 } from "./linkedWorkerWatches.ts";
-import { managedBoxes } from "./boxes/registry.ts";
-import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import {
   buildWorkerToolOutcome,
   makeWorkerStallTracker,
@@ -35,8 +31,6 @@ import {
   run,
   worker,
   following,
-  endedItem,
-  repairing,
 } from "./linkedWorkerWatches.testkit.ts";
 
 // These tests assert the text Alex's installs get.
@@ -72,7 +66,7 @@ it.effect.each(["completed", "failed", "interrupted"])(
       expect(wakes[0]?.key).toBe(wakes[1]?.key);
       expect(wakes[0]?.text).toContain(`turn ${status}`);
       expect(wakes[0]?.text).toContain('environmentId "remote"');
-      expect(wakes[0]?.ends).toEqual(status === "interrupted" ? [] : [target]);
+      expect(wakes[0]?.ends).toEqual([target]);
     }),
 );
 
@@ -215,25 +209,7 @@ it.effect("tells the Bot a linked worker's Claude plugin prompt is user-only", (
   }),
 );
 
-it("ends gone targets and backs off transient read failures", () => {
-  expect(
-    linkedReadEnded(
-      new OrchestratorMcpFailure({ code: "thread_not_found", message: "Thread deleted" }),
-    ),
-  ).toBe(true);
-  expect(
-    linkedReadEnded(
-      new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message: "The link to Mac expired. Link it again.",
-      }),
-    ),
-  ).toBe(true);
-  expect(
-    linkedReadEnded(
-      new OrchestratorMcpFailure({ code: "orchestration_error", message: "Mac did not answer." }),
-    ),
-  ).toBe(false);
+it("backs off failed reads up to five minutes", () => {
   const first = nextReadRetry(1000);
   expect(first).toEqual({ since: 1000, delay: 5000 });
   expect(nextReadRetry(6000, first)).toEqual({ since: 1000, delay: 10000 });
@@ -255,36 +231,31 @@ it.effect("retires an archived Bot's linked watch without sending a wake", () =>
   }).pipe(provideBots(orchestration));
 });
 
-it.effect("keeps the interrupted watch and reports its restart continuation", () =>
+it.effect("gives an interrupted run 90 seconds to continue before it is the worker's end", () =>
   Effect.gen(function* () {
-    const wakes: BotWake[] = [];
-    const watched = { ...target, runId: RunId.make("original") };
-    const first = {
-      ...snapshot("interrupted"),
-      thread: { ...snapshot("interrupted").thread, latestRunId: watched.runId },
-      recentRuns: [{ ...snapshot("interrupted").recentRuns[0]!, runId: watched.runId, ordinal: 1 }],
-    };
-    const read = (reply: OrchestratorMcpThreadReadResult) =>
-      followLinkedWorker(
-        { readThread: () => Effect.succeed(reply) },
-        {
-          wakeLinkedWorker: (wake) =>
-            Effect.sync(() => {
-              wakes.push(wake);
-            }),
-        },
-        scope,
-        botThreadId,
-        watched,
-      );
-    yield* read(first);
-    expect(wakes[0]?.ends).toEqual([]);
-    const resumed = snapshot("completed");
-    yield* read({ ...resumed, recentRuns: [...resumed.recentRuns, ...first.recentRuns] });
-    // The continued run is not reported again once a later run follows it.
-    expect(wakes).toHaveLength(2);
-    expect(wakes[1]?.notification.outcome).toBe("completed");
-    expect(wakes[1]?.ends).toEqual([watched]);
+    const at = "1970-01-01T00:00:00.000Z";
+    const stopped = worker([run("run-1", 1, "interrupted", at, at)], {
+      latestRunId: "run-1",
+      activeRunId: null,
+    });
+    const continued = following();
+    yield* continued.follow(stopped);
+    expect(continued.wakes).toEqual([]);
+    yield* continued.follow(
+      worker([run("run-2", 2, "completed", at, at), run("run-1", 1, "interrupted", at, at)], {
+        latestRunId: "run-2",
+        activeRunId: null,
+      }),
+    );
+    expect(continued.ended).toEqual(["completed"]);
+
+    const left = following();
+    yield* TestClock.adjust("90 seconds");
+    yield* left.follow(stopped);
+    expect(left.ended).toEqual(["interrupted"]);
+    expect(left.wakes.map((wake) => wake.notification.summary)).toEqual([
+      "Linked worker's turn interrupted",
+    ]);
   }),
 );
 
@@ -442,78 +413,6 @@ it.effect("keeps following a worker whose queued follow-up joined its running tu
   }),
 );
 
-it.effect("puts an ended item back to running only when its worker works after its end", () =>
-  Effect.gen(function* () {
-    const oldPeer = EnvironmentId.make("old-peer");
-    const done = EnvironmentId.make("done");
-    const { reads, resumed, watched, pass } = repairing(
-      [endedItem(target.environmentId), endedItem(oldPeer), endedItem(done)],
-      (environmentId) =>
-        Effect.succeed(
-          worker(
-            [run("run-2", 2, environmentId === done ? "completed" : "running")],
-            environmentId === oldPeer
-              ? { latestRunId: "run-2", activeRunId: "run-2" }
-              : environmentId === done
-                ? // A newer run that ended while nobody watched is not new work.
-                  { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] }
-                : { latestRunId: "run-2", activeRunId: "run-2", pendingBackgroundTasks: [] },
-          ),
-        ),
-    );
-    const state = makeLinkedRepairState();
-    yield* pass(state);
-    // A peer that does not report background work is not read again for an hour.
-    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
-    yield* pass(state);
-    expect(resumed).toEqual(["item-remote"]);
-    expect(watched).toEqual([{ ...followed, reason: "launched" }]);
-    expect(reads.filter((read) => read === oldPeer)).toHaveLength(1);
-  }),
-);
-
-it.effect("never reads an ended item on a Nuko box, so a paused box stays asleep", () =>
-  Effect.gen(function* () {
-    const box = EnvironmentId.make("box-env");
-    managedBoxes.set(box, "https://box.example");
-    const { reads, pass } = repairing(
-      [endedItem(box, "on-box"), endedItem(target.environmentId)],
-      () =>
-        Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "unread" })),
-    );
-    yield* pass().pipe(Effect.ensuring(Effect.sync(() => managedBoxes.delete(box))));
-    expect(reads).toEqual([target.environmentId]);
-  }),
-);
-
-it.effect("bounds each pass, backs off a failing peer and stops checking old items", () =>
-  Effect.gen(function* () {
-    const offline = EnvironmentId.make("offline");
-    yield* TestClock.setTime(OPEN_WORK_THRESHOLDS.resumeCheckForMs);
-    const items = [
-      { ...endedItem(target.environmentId, "too-old"), endedAtMs: 0 },
-      ...Array.from({ length: 12 }, (_, i) => ({
-        ...endedItem(offline, `item-${i}`),
-        endedAtMs: OPEN_WORK_THRESHOLDS.resumeCheckForMs,
-      })),
-    ];
-    const { reads, pass } = repairing(items, () =>
-      Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "offline" })),
-    );
-    const state = makeLinkedRepairState();
-    yield* pass(state);
-    expect(reads).toHaveLength(OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
-    expect(reads).not.toContain(target.environmentId);
-    // The failed peer waits two minutes before the next read.
-    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
-    yield* pass(state);
-    expect(reads).toHaveLength(OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
-    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
-    yield* pass(state);
-    expect(reads).toHaveLength(2 * OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
-  }),
-);
-
 it.effect("catch-up keeps only the newest reply and folds it into a single end wake", () => {
   const orchestration = makeOrchestration();
   const leader = orchestration.addThread(botThreadId, {
@@ -553,7 +452,7 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
     expect(orchestration.sent[0]?.text).toContain(
       "Earlier reply in run 4. It replied to your message.",
     );
-    expect(yield* bots.watches(leader.id)).toEqual([]);
+    expect(yield* bots.watches(leader.id)).toMatchObject([{ endedRunId: "run-5" }]);
   }).pipe(provideBots(orchestration));
 });
 
@@ -634,7 +533,7 @@ it.effect.each([
       expect(end).toContain("Linked worker's turn completed.");
       if (now === 1) expect(end).not.toContain("Earlier reply");
       else expect(end).toContain("Earlier reply in run 2. It replied to your message.");
-      expect(yield* bots.watches(leader.id)).toEqual([]);
+      expect(yield* bots.watches(leader.id)).toMatchObject([{ endedRunId: "run-3" }]);
     }).pipe(provideBots(orchestration));
   },
 );

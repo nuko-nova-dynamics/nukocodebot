@@ -186,7 +186,7 @@ export const ProviderAdapterEvent = Schema.Union([
     driver: ProviderDriverKind,
     threadId: ThreadId,
     instanceId: ProviderInstanceId,
-    /** Applies only where the thread still holds `from`, so newer user picks win. */
+    /** nuko: The model the agent uses. It never changes the thread's pick. */
     modelChange: Schema.optional(Schema.Struct({ from: Schema.String, to: Schema.String })),
     changes: Schema.Array(
       Schema.Struct({ id: Schema.String, from: Schema.String, to: Schema.String }),
@@ -819,6 +819,13 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
 export const RuntimeRequestDelivered = "delivered" as const;
 export type RuntimeRequestDelivered = typeof RuntimeRequestDelivered;
 
+/**
+ * nuko: returned when the agent has not read the steer yet and `steer.updated` will say when it
+ * does. A steer that returns nothing was taken, so nothing sends it again.
+ */
+export const SteerNotReadYet = "not-read-yet" as const;
+export type SteerNotReadYet = typeof SteerNotReadYet;
+
 export interface ProviderAdapterThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
@@ -1109,7 +1116,7 @@ export interface ProviderAdapterSessionRuntime {
   readonly reportsSteerAcceptance?: boolean;
   readonly steerTurn: (
     input: ProviderAdapterSteerInput,
-  ) => Effect.Effect<void, ProviderAdapterError>;
+  ) => Effect.Effect<SteerNotReadYet | void, ProviderAdapterError>; // nuko:
   /** Applies a thread's new selection to its running process where the provider can; otherwise it waits for the next turn. */
   readonly applyModelSelection?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;

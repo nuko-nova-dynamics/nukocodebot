@@ -1,5 +1,8 @@
 import { RunId as RunIdSchema, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadDetail,
@@ -19,6 +22,16 @@ import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import { OWNER_NAME_END, ownerRegExp, ownerWords, renderOwnerText } from "./owner.ts";
+
+export const nukoContinuesRun = (
+  run: OrchestrationV2Run,
+): Pick<OrchestratorMcpThreadRun, "nukoContinuesRunId"> => {
+  const source =
+    run.restartContinuationOfRunId ??
+    run.usageLimitContinuationOfRunId ??
+    run.manualContinuationOfRunId;
+  return source === undefined ? {} : { nukoContinuesRunId: source };
+};
 
 export type WorkerReplyOrigin = NonNullable<OrchestratorMcpThreadRun["nukoReplyOrigin"]>;
 export interface WorkerReply {

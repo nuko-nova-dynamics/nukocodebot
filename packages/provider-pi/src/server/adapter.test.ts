@@ -4202,7 +4202,7 @@ describe("PiAdapter", () => {
       });
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (e) => e.messageId === rejectedId),
-        { messageId: rejectedId, status: "completed", unconfirmedCleanup: true },
+        { messageId: rejectedId, status: "cancelled", unconfirmedCleanup: true }, // nuko: not read
       );
 
       // 3. Pi exiting drops its queue, so an unread steer is cancelled, which also releases it.

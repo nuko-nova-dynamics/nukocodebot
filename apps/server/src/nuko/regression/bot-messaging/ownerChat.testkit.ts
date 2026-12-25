@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   ProviderThreadId,
   RunId,
@@ -14,6 +15,7 @@ import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
 import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -32,6 +34,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { limitRecoveryCommand } from "../../../orchestration-v2/usageLimitRecovery.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -101,13 +104,19 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
   to: ThreadId,
   message: string,
   mode: SendMode,
+  needsAnswer?: boolean,
 ) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const shell = yield* threads.getThreadShell(bot);
   if (shell?.activeRunId != null) yield* nukoRunLive(bot, shell.activeRunId);
   return yield* nukoCaptureWithThreads(threads)(
     "t3_bot_message",
-    nukoSendToBot({ bot: to, message, ...(mode === undefined ? {} : { mode }) }),
+    nukoSendToBot({
+      bot: to,
+      message,
+      ...(mode === undefined ? {} : { mode }),
+      ...(needsAnswer === undefined ? {} : { needsAnswer }),
+    }),
   ).pipe(
     Effect.provideService(BotService.BotService, {
       otherBots: () => Effect.succeed([{ threadId: to, name: to }]),
@@ -119,7 +128,7 @@ const sendToBot = Effect.fn("OwnerChat.sendToBot")(function* (
 
 const mac = EnvironmentId.make("env:linked-mac");
 const linkedBot = (bot: ThreadId) => ThreadId.make(`${bot}-on-the-mac`);
-const layerBots = BotService.layer.pipe(
+export const layerBots = BotService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -196,6 +205,35 @@ export const linkedTurnEnds = (
     ),
   );
 
+export const wakesFlush: Steps = Story.perform(
+  "the server sends the updates that wait",
+  Effect.flatMap(BotService.BotService, (bots) => bots.flushWakeBatches()).pipe(
+    Effect.provide(layerBots),
+    Effect.provideService(BotWakeBatchWindowMs, 0),
+    Effect.scoped,
+  ),
+);
+
+export const usageLimitSweep = (thread: ThreadId): Steps =>
+  Story.perform(
+    "usage-limit recovery sweep",
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+        ({ id }) => id === thread,
+      )!;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const command = limitRecoveryCommand(shell, true, now);
+      if (command?.type === "thread.metadata.update" && command.limitRecovery != null)
+        yield* orchestrator.autoArmLimitRecovery({
+          commandId: command.commandId,
+          threadId: thread,
+          limitRecovery: command.limitRecovery,
+        });
+      else if (command !== null) yield* orchestrator.dispatch(command);
+    }),
+  );
+
 const postToGroup = Effect.fn("OwnerChat.postToGroup")(
   function* (
     bot: ThreadId,
@@ -225,6 +263,28 @@ const postToGroup = Effect.fn("OwnerChat.postToGroup")(
   (effect, bot) => effect.pipe(asBot(bot), Effect.provide(layerMcpService)),
 );
 
+export const stopsBot = (
+  by: ThreadId,
+  bot: ThreadId,
+  how: "the turn" | "the thread" = "the turn",
+): Steps =>
+  Story.perform(
+    `another Bot stops ${how}`,
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const shell = yield* threads.getThreadShell(bot);
+      const stop = {
+        threadId: bot,
+        commandId: CommandId.make("command:other-bot-stops"),
+        reason: "Stopped by an agent",
+        stoppedBy: { threadId: by },
+      };
+      if (how === "the turn")
+        yield* threads.interruptThread({ ...stop, projectId: shell!.projectId });
+      else yield* threads.dispatch({ ...stop, type: "thread.stop" });
+    }),
+  );
+
 export const postsToGroup = (
   bot: ThreadId,
   to: ThreadId,
@@ -251,9 +311,13 @@ export const messagesBot = (
   to: ThreadId,
   message: string,
   mode: SendMode,
+  needsAnswer?: boolean,
 ): ReadonlyArray<Steps> => [
   Story.advance("1 second"),
-  Story.perform(`${bot} messages ${to}: ${message}`, sendToBot(bot, to, message, mode)),
+  Story.perform(
+    `${bot} messages ${to}: ${message}`,
+    sendToBot(bot, to, message, mode, needsAnswer),
+  ),
 ];
 
 export const assertSent = (
@@ -324,18 +388,22 @@ export const backgroundWorkReports = (
   launchedBy: string | ReadonlyArray<string>,
   summary: string,
   outcome: OrchestrationV2Notification["outcome"] = "completed",
+  delivery: "adapter_buffered" | "message_text" = "adapter_buffered",
 ): Steps =>
   Story.perform(
     `background work of ${bot}: ${summary}`,
     Effect.scoped(
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const { messages, thread } = yield* orchestrator.getThreadProjection(bot);
+        const { messages, runs, thread } = yield* orchestrator.getThreadProjection(bot);
         const launchers = [launchedBy]
           .flat()
           .map((text) => messages.find((message) => message.text === text)!.runId!);
         const started = yield* orchestrator.streamDomainEvents.pipe(
-          Stream.filter((event) => event.type === "run.created" && event.threadId === bot),
+          Stream.filter(
+            (event) =>
+              event.type === "message.updated" && event.payload.notification?.summary === summary,
+          ),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped({ startImmediately: true }),
@@ -343,7 +411,12 @@ export const backgroundWorkReports = (
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         yield* requests.offer({
           threadId: bot,
-          providerThreadId: thread.activeProviderThreadId ?? ProviderThreadId.make("unknown"),
+          providerThreadId:
+            runs.find(({ id }) => id === launchers[0])?.providerThreadId ??
+            thread.activeProviderThreadId ??
+            ProviderThreadId.make("unknown"),
+          delivery,
+          onRunEndedWithoutStarting: () => Effect.void,
           driver: ProviderDriverKind.make("codex"),
           detail: summary,
           notification: { source: { kind: "command" }, outcome, summary },

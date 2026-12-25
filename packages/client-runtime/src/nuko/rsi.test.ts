@@ -405,48 +405,57 @@ describe("client-runtime RSI helpers", () => {
     expect(isRsiBehaviorRuleChange(makeImprovement({ id: "m" }))).toBe(false);
   });
 
-  it("offers rollback only while the improvement's policy checkpoint is active", () => {
-    const checkpoint = (version: number, improvementId: string | null, active: boolean) =>
-      ({
-        botThreadId: BOT_ID,
-        policyKind: "behavior",
-        version,
-        policyJson: "{}",
-        improvementId,
-        reason: "adopted",
-        active,
-        createdAt: "2026-12-08T00:00:00.000Z",
-      }) satisfies RsiPolicyCheckpoint;
-    const adopted = makeImprovement({
-      id: "imp-1",
-      stage: "adopted",
-      rollbackSnapshotJson: JSON.stringify({
-        kind: "policy",
-        policyKind: "behavior",
-        previousVersion: 1,
-      }),
+  it("offers rollback for every learned rule in use, and for the newest policy change only", () => {
+    const adopted = (id: string, targetArtifact: string) =>
+      makeImprovement({
+        id,
+        targetArtifact,
+        stage: "adopted",
+        rollbackSnapshotJson: JSON.stringify({ kind: "policy", policyKind: "behavior" }),
+      });
+    const strategy = (id: string, retiredAt: string | null) =>
+      ({ id, area: "planning", rule: id, evidenceCount: 1, verified: true, retiredAt }) as const;
+    const snapshot = makeSnapshot({
+      behaviorPolicy: {
+        ...DEFAULT_RSI_BEHAVIOR_POLICY,
+        strategies: [
+          strategy("older-rule", null),
+          strategy("newer-rule", null),
+          strategy("dropped-rule", "2026-12-08T00:00:00.000Z"),
+        ],
+      },
+      policyCheckpoints: [
+        {
+          botThreadId: BOT_ID,
+          policyKind: "behavior",
+          version: 3,
+          policyJson: "{}",
+          improvementId: "newer-change",
+          reason: "adopted",
+          active: true,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
     });
-
-    expect(canRollbackRsiImprovement(adopted, [checkpoint(2, "imp-1", true)])).toBe(true);
-    expect(
-      canRollbackRsiImprovement(adopted, [
-        checkpoint(2, "imp-1", false),
-        checkpoint(3, "imp-2", true),
-      ]),
-    ).toBe(false);
-    // No active checkpoint in the snapshot's list: leave the call to the server.
-    expect(canRollbackRsiImprovement(adopted, [])).toBe(true);
-    // Not a policy change: the server rolls back any adopted improvement.
-    expect(
-      canRollbackRsiImprovement(makeImprovement({ id: "imp-3", stage: "adopted" }), [
-        checkpoint(3, "imp-2", true),
-      ]),
-    ).toBe(true);
-    expect(
-      canRollbackRsiImprovement({ ...adopted, stage: "rolled_back" }, [
-        checkpoint(2, "imp-1", true),
-      ]),
-    ).toBe(false);
+    const rule = "hypothesis:behavior:owner-correction:stale_facts";
+    const items = [
+      adopted("older-rule", rule),
+      adopted("newer-rule", rule),
+      adopted("dropped-rule", rule),
+      adopted("older-change", "policy:behavior"),
+      adopted("newer-change", "policy:behavior"),
+      makeImprovement({ id: "no-policy", stage: "adopted" }),
+      { ...adopted("newer-rule", rule), stage: "rolled_back" as const },
+    ];
+    expect(items.map((item) => canRollbackRsiImprovement(item, snapshot))).toEqual([
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it("uses a row's own cache hit rate, else derives it from cached over input tokens", () => {

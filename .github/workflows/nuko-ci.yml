@@ -12,8 +12,10 @@
 # The full tests run in upstream's ci.yml, on every PR and on main. Its `Check` job passes only when
 # every job there passed or was not needed, and .github/nuko-merge.json holds a merge without it.
 #
-# Runners: GitHub-hosted ubuntu-latest, as the runner's non-root user with the image's git. Run as
-# root in a container, the suite's ownership and git checks fail.
+# Runners: the label in the repository variable NUKO_CI_RUNS_ON, here and in ci.yml's Linux jobs.
+# With our own machines (nuko-box), main's jobs ask for nuko-box-main, which gets its machines first.
+# Unset, or for a pull request from a fork, GitHub-hosted ubuntu-latest. Jobs run as a non-root user
+# with the image's git: as root in a container, the suite's ownership and git checks fail.
 name: Nuko CI
 
 on:
@@ -28,12 +30,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a PR cancels that PR's older run. A newer push to main cancels the older main
-# run too: the main tier checks the tip, and the next run covers every commit the canceled one
-# had. A body edit has its own group, so it never cancels a run testing the code.
+# A newer push to a PR cancels that PR's older run. Each main commit has its own group, as in
+# ci.yml, so a merge never cancels the checks of the commit before it: an install waits for them.
+# A body edit has its own group, so it never cancels a run testing the code.
 concurrency:
-  group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || 'main' }}
-  cancel-in-progress: true
+  group: nuko-ci-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.action == 'edited' && 'body' || 'code') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # pnpm 12 reads pnpm_config_*; setup-ci-deps' `vp pm cache dir` then reports this path too.
@@ -44,8 +46,10 @@ jobs:
     name: lint
     # A draft cannot merge; ready_for_review starts its run.
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ${{ github.event_name == 'push' && vars.NUKO_CI_RUNS_ON == 'nuko-box' && 'nuko-box-main' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
+    # A normal PR takes a few minutes. A catch-up changes thousands of files: #312 measured 65
+    # minutes for 5,885, of which the tests took 59.
+    timeout-minutes: 100
     steps:
       - name: Install system packages
         run: |
@@ -95,12 +99,13 @@ jobs:
         env:
           NUKO_PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
+          CHECK_CHANGED_TIMEOUT: "5400" # seconds for one step, in place of 900
         run: vp run check:changed "$BASE_REF" --compact
 
   regression-suite:
     name: nuko/regression-suite
     if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && vars.NUKO_CI_RUNS_ON == 'nuko-box' && 'nuko-box-main' || (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.NUKO_CI_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read

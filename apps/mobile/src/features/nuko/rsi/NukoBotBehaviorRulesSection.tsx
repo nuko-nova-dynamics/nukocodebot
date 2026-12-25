@@ -125,7 +125,9 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
   const proposed = changes.filter((item) => !SETTLED_STAGES.has(item.stage));
   const recent = changes
     .filter((item) => SETTLED_STAGES.has(item.stage))
-    .slice(0, MAX_RECENT_CHANGES);
+    .filter(
+      (item, index) => index < MAX_RECENT_CHANGES || canRollbackRsiImprovement(item, snapshot),
+    );
   const versions = groupPolicyCheckpoints(snapshot.policyCheckpoints).behavior;
   const openRule =
     openRuleId === null
@@ -331,7 +333,7 @@ export function NukoBotBehaviorRulesSection(props: { readonly threadRef: ScopedT
           item={openProposal}
           steps={rsiBehaviorRuleSteps(openProposal, snapshot.behaviorPolicy)}
           canDecide={canDecide}
-          canRollback={canRollbackRsiImprovement(openProposal, snapshot.policyCheckpoints)}
+          canRollback={canRollbackRsiImprovement(openProposal, snapshot)}
           busyDecision={busyDecision}
           onDecide={(decision) => handleDecide(openProposal, decision)}
           onRollback={() => confirmProposalRollback(openProposal)}

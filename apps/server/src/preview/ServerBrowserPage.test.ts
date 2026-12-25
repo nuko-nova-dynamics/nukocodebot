@@ -762,3 +762,23 @@ describe("recording encoder cursor", () => {
     expect(at(now, "ring")).toBe(80);
   });
 });
+
+it("asks once more when Chromium cannot take a picture, and passes other errors on", async () => {
+  const refused = "Protocol error (Page.captureScreenshot): Unable to capture screenshot";
+  const captures = async (...answers: ReadonlyArray<string | Error>) => {
+    const left = [...answers];
+    const send = async () => {
+      const next = left.shift()!;
+      if (next instanceof Error) throw next;
+      return { data: next };
+    };
+    const result = await ServerBrowserPage.captureViewport({ send } as never, {
+      format: "png",
+    }).catch((error: Error) => error.message);
+    return [result, left.length];
+  };
+
+  expect(await captures(new Error(refused), "picture")).toEqual(["picture", 0]);
+  expect(await captures(new Error(refused), new Error(refused), "late")).toEqual([refused, 1]);
+  expect(await captures(new Error("Target closed"), "late")).toEqual(["Target closed", 1]);
+});

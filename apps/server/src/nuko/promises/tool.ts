@@ -12,6 +12,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoClip } from "../botChat/clip.ts";
+import { nukoNeedsOwnersTurn } from "../answersOwnTurn.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { renderOwnerText } from "../owner.ts";
 import {
@@ -137,8 +138,12 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
   if (turn.runId === null) return yield* failure("This turn could not be read.");
   if (!turn.byOwner) {
     return yield* failure(
-      renderOwnerText(
-        "Only a turn {{owner's}} own message started can record or settle {{their}} promises. When {{their}} morning brief lists one under Done, ask {{them}} to confirm it.",
+      yield* nukoNeedsOwnersTurn(
+        threads,
+        callerId,
+        renderOwnerText(
+          "Only a turn {{owner's}} own message started can record or settle {{their}} promises. When {{their}} morning brief lists one under Done, ask {{them}} to confirm it.",
+        ),
       ),
     );
   }

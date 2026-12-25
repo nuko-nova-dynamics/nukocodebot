@@ -241,7 +241,6 @@ export const nukoReconcilePluginUserInputs = Effect.fn("nukoReconcilePluginUserI
   readonly nodes: ReadonlyArray<OrchestrationV2ThreadProjection["nodes"][number]>;
   readonly closedRequests: Array<OrchestrationV2RuntimeRequest>;
   readonly events: Array<OrchestrationV2DomainEvent>;
-  readonly trigger: "startup" | "shutdown";
   readonly now: DateTime.Utc;
   readonly allocateEventId: () => Effect.Effect<EventId, E>;
   readonly resolveProviderInstanceId: (
@@ -254,10 +253,10 @@ export const nukoReconcilePluginUserInputs = Effect.fn("nukoReconcilePluginUserI
     if (!nukoIsPluginUserInput(request.nativeRequestRef ?? item?.nativeItemRef)) continue;
     const expiredPayload: OrchestrationV2RuntimeRequest = {
       ...request,
-      status: input.trigger === "startup" ? "expired" : "cancelled",
+      status: "expired",
       responseCapability: {
         type: "not_resumable",
-        reason: `The server ${input.trigger === "startup" ? "restarted" : "shut down"} before this runtime request was resolved.`,
+        reason: "The server restarted before this runtime request was resolved.",
       },
       resolvedAt: input.now,
     };

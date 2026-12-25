@@ -45,7 +45,7 @@ type DecisionFooter = ((writeAnswer: (() => void) | null) => ReactNode) | undefi
 
 export function nukoDecidesInPlace(item: Item): boolean {
   return (
-    item.kind === "approval" ||
+    heldRequest(item) !== null ||
     (item.kind === "question" && item.questionId !== undefined) ||
     (item.kind === "proposal" && item.proposalId !== undefined)
   );
@@ -102,6 +102,17 @@ function ApprovalDecision(props: {
   const title = useApprovalTitle(typeof approval === "string" ? undefined : approval.requestKind);
   const [problem, setProblem] = useState<"failed" | "unsure" | "elsewhere" | null>(null);
   if (approval === "loading") return <Loading />;
+  if (approval === "prompt")
+    return (
+      <View className="gap-2">
+        <Text className="px-4 py-3 text-sm text-foreground-muted">
+          {gt`Open the chat to review this item.`}
+        </Text>
+        {props.bare ? (
+          <Button fullWidth tone="primary" label={gt`Open thread`} onPress={props.onOpen} />
+        ) : null}
+      </View>
+    );
   if (approval === "gone" || problem === "elsewhere")
     return (
       <Text className="px-4 py-3 text-sm text-foreground-muted">

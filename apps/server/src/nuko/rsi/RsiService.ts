@@ -56,11 +56,15 @@ import { botInstructions } from "../standingRules.ts";
 import { chiefBot } from "../tellChief.ts";
 import {
   botOf,
+  droppedRulesOnCard,
+  ensureDroppedRules,
   judgeAgain,
   linkedIdeas,
-  rulesQuestion,
+  rulesCard,
+  saveDroppedRules,
   unlinkIdeas,
   type ApprovedRule,
+  type DroppedRule,
   type LinkedIdea,
   linkedCards,
   waitingRules,
@@ -77,11 +81,14 @@ import {
 import {
   computeBehaviorActiveSignature,
   curateBehaviorPolicy,
+  dropOp,
   getActiveStrategies,
   isStrategyRetired,
   preserveUtilityOnBehaviorRollback,
   renderActiveBehaviorRulesText,
   scoreBehaviorStrategiesForOutcome,
+  takeBackRule,
+  weakestRulesToDrop,
 } from "./behaviorCurator.ts";
 import {
   evaluateDreamEffectiveness,
@@ -241,12 +248,22 @@ const decodeDreamPolicy = Schema.decodeUnknownOption(RsiDreamPolicy);
 const decodeBehaviorPolicy = Schema.decodeUnknownOption(RsiBehaviorPolicy);
 const decodeBehaviorDeltaOps = Schema.decodeUnknownOption(Schema.Array(RsiBehaviorStrategyDeltaOp));
 
+const NO_FIT = "Cannot fit strategy ";
+
+type RoomForRule =
+  | { readonly drops: ReadonlyArray<string> }
+  | { readonly keep: ReadonlySet<string> };
+
+const NO_ROOM =
+  "This Bot has no room for another rule. Roll back one of its rules first, or answer the card that names the rule it would drop.";
+
 const buildCandidateBehaviorPolicy = (input: {
   readonly currentPolicy: RsiBehaviorPolicy;
   readonly payload: Readonly<Record<string, unknown>>;
   readonly itemId: string;
   readonly behaviorHypothesisText: string | null;
   readonly markHypothesisVerified: boolean;
+  readonly room: RoomForRule;
   readonly nowIso: string;
 }):
   | { readonly ok: true; readonly policy: RsiBehaviorPolicy }
@@ -255,9 +272,21 @@ const buildCandidateBehaviorPolicy = (input: {
     const existingActive = input.currentPolicy.strategies.find(
       (s) => s.id === input.itemId && !isStrategyRetired(s),
     );
+    const active = new Set(getActiveStrategies(input.currentPolicy).map(({ id }) => id));
+    const drops =
+      existingActive !== undefined
+        ? []
+        : "drops" in input.room
+          ? input.room.drops
+          : weakestRulesToDrop(
+              input.currentPolicy,
+              { area: "planning", rule: input.behaviorHypothesisText },
+              input.room.keep,
+            );
     const curated = curateBehaviorPolicy(
       input.currentPolicy,
       [
+        ...drops.filter((id) => active.has(id)).map((id) => dropOp(id, input.itemId)),
         existingActive !== undefined
           ? {
               op: "edit",
@@ -278,6 +307,8 @@ const buildCandidateBehaviorPolicy = (input: {
       ],
       input.nowIso,
     );
+    if (curated.ok ? curated.autoRetiredBudgetIds.length > 0 : curated.reason.startsWith(NO_FIT))
+      return { ok: false, reason: NO_ROOM };
     if (!curated.ok) return curated;
     const decoded = decodeBehaviorPolicy(curated.policy);
     return Option.isSome(decoded)
@@ -892,8 +923,6 @@ export class RsiService extends Context.Service<RsiService, RsiServiceShape>()(
 
 const isNukoRsiError = Schema.is(NukoRsiError);
 
-const NO_ROOM = "Cannot fit strategy ";
-
 const titlesOf = (ideas: ReadonlyArray<LinkedIdea>) =>
   [...new Set(ideas.map(({ title }) => `"${title}"`))].join(", ");
 
@@ -964,6 +993,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     options.pendingVerificationTimeoutMs ?? DEFAULT_PENDING_VERIFICATION_TIMEOUT_MS;
   yield* ensureRsiTables(sql);
   yield* ensureExperimentLedgerTable(sql);
+  yield* ensureDroppedRules(sql);
 
   const isWeaknessOnCooldown = (cooldownUntil: string | null, nowMs: number): boolean => {
     if (cooldownUntil === null) return false;
@@ -1103,15 +1133,19 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
   });
 
   const closeCardById = Effect.fn("NukoRsi.closeCardById")(function* (
-    botThreadId: ThreadId,
     questionId: string | null,
     reason: string,
   ) {
-    if (questionId !== null && Option.isSome(botChatOpt)) {
-      yield* botChatOpt.value
-        .closeQuestion({ botThreadId, questionId, reason })
-        .pipe(Effect.ignore);
-    }
+    if (questionId === null || Option.isNone(botChatOpt)) return;
+    const { closeQuestion, delivery } = botChatOpt.value;
+    yield* delivery.find(questionId).pipe(
+      Effect.flatMap((card) =>
+        card === null
+          ? Effect.void
+          : closeQuestion({ botThreadId: card.botThreadId, questionId, reason }),
+      ),
+      Effect.ignore,
+    );
   });
 
   const closeApprovalCardForItem = Effect.fn("NukoRsi.closeApprovalCardForItem")(function* (
@@ -1125,7 +1159,11 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     );
     const questionId =
       kind === "rollback" ? (meta?.rollbackQuestionId ?? null) : (meta?.approvalQuestionId ?? null);
-    yield* closeCardById(botThreadId, questionId, reason);
+    if (kind === "approval" && questionId !== null) {
+      const others = yield* linkedIdeas(sql, questionId).pipe(Effect.orElseSucceed(() => []));
+      if (others.some(({ stage }) => stage === "verified")) return;
+    }
+    yield* closeCardById(questionId, reason);
   });
 
   const askAboutRules: RsiServiceShape["askAboutRules"] = Effect.fn("NukoRsi.askAboutRules")(
@@ -1141,7 +1179,9 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           message: `${ownerWords().name} has not answered the last card about rules. Wait for that answer.`,
         });
       }
-      const chosen = waiting.filter(({ title }) => titles.includes(title));
+      const named = waiting.filter(({ title }) => titles.includes(title));
+      const { drops } = yield* rehearse(named.flatMap(({ ideas }) => ideas));
+      const chosen = withDrops(named, drops);
       if (
         chosen.length === 0 ||
         titles.some((title) => !chosen.some((one) => one.title === title))
@@ -1150,8 +1190,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           message: `Name rules by their exact titles. These wait: ${waiting.map(({ title }) => `"${title}"`).join(", ") || "none"}.`,
         });
       }
-      const question = rulesQuestion(chosen);
-      if (question === null) {
+      const card = rulesCard(chosen);
+      if (card === null) {
         return yield* new NukoRsiError({
           message:
             "These rules do not fit on one card. Name fewer, and ask about the rest after this answer.",
@@ -1159,12 +1199,13 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       }
       const { questionId } = yield* botChatOpt.value.ask({
         botThreadId: chiefThreadId,
-        question,
+        question: card.question,
         options: RSI_APPROVAL_CARD_OPTIONS,
         runId: null,
         subject: rsiApprovalSourceKey(yield* makeId("rules")),
       });
-      for (const idea of chosen.flatMap(({ ideas }) => ideas)) {
+      yield* saveDroppedRules(sql, questionId, card.asked);
+      for (const idea of card.asked.flatMap(({ ideas }) => ideas)) {
         const linked = yield* setImprovementApprovalQuestionId(
           sql,
           botOf(idea),
@@ -1174,7 +1215,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         );
         if (linked) continue;
         yield* unlinkIdeas(sql, questionId);
-        yield* closeCardById(chiefThreadId, questionId, "One of these rules just changed.");
+        yield* closeCardById(questionId, "One of these rules just changed.");
         return yield* new NukoRsiError({
           message: `"${idea.title}" changed while the card was made, so the card is closed. Ask again.`,
         });
@@ -1274,7 +1315,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         Effect.orElseSucceed(() => null),
       );
       if (saved?.rollbackQuestionId !== questionId) {
-        yield* closeCardById(botThreadId, questionId, "Superseded by newer rollback request.");
+        yield* closeCardById(questionId, "Superseded by newer rollback request.");
       }
       return saved?.rollbackQuestionId ?? null;
     }
@@ -1340,7 +1381,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       getActiveBehaviorPolicy(sql, botThreadId),
       listPolicyCheckpoints(sql, botThreadId, 30),
       listWeaknesses(sql, botThreadId, 50),
-      listImprovements(sql, botThreadId, 50),
+      listImprovements(sql, botThreadId, 50, true),
       listEvaluations(sql, botThreadId, 40),
       listBotKnowledge(sql, botThreadId, 60),
       listDreamReports(sql, botThreadId, 25),
@@ -2218,6 +2259,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         itemId: item.id,
         behaviorHypothesisText,
         markHypothesisVerified: true,
+        room: { keep: new Set() },
         nowIso,
       });
       if (built.ok) candidateBehaviorPolicy = built.policy;
@@ -2444,9 +2486,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       .pipe(Effect.mapError(sqlErr));
     if (prevMeta?.approvalQuestionId !== null && prevMeta?.approvalQuestionId !== undefined) {
       yield* closeCardById(
-        input.botThreadId,
         prevMeta.approvalQuestionId,
-        "Candidate was re-evaluated and needs fresh independent verification.",
+        "One of these rules is being tested again.",
       );
     }
     yield* notify(input.botThreadId);
@@ -2860,6 +2901,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
 
   const adoptInTransaction = Effect.fn("NukoRsi.adoptInTransaction")(function* (
     input: RsiAdoptImprovementInput,
+    room?: RoomForRule,
   ) {
     const now = yield* DateTime.now;
     const nowIso = DateTime.formatIso(now);
@@ -3013,6 +3055,12 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
             itemId: item.id,
             behaviorHypothesisText,
             markHypothesisVerified: true,
+            room: room ?? {
+              drops:
+                input.expectedCard === undefined
+                  ? []
+                  : yield* droppedRulesOnCard(sql, input.expectedCard.questionId, item.id),
+            },
             nowIso,
           });
           if (!builtBehavior.ok) {
@@ -3229,26 +3277,31 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
 
   const rehearse = Effect.fn("NukoRsi.rehearse")(function* (ideas: ReadonlyArray<LinkedIdea>) {
     const refused = new Map<string, string | null>();
+    const drops: Array<DroppedRule> = [];
+    const keep = new Set(ideas.map(({ id }) => id));
+    const activeRules = (idea: LinkedIdea) =>
+      Effect.map(getActiveBehaviorPolicy(sql, botOf(idea)), ({ policy }) =>
+        getActiveStrategies(policy),
+      );
     const undo = new NukoRsiError({ message: "Rehearsed." });
     yield* sql
       .withTransaction(
         Effect.gen(function* () {
           for (const idea of ideas) {
-            const tried = yield* adoptInTransaction({
-              botThreadId: botOf(idea),
-              improvementId: idea.id,
-              ownerApproved: true,
-            }).pipe(Effect.result);
-            if (tried._tag === "Success") continue;
+            const before = yield* activeRules(idea);
+            const tried = yield* adoptInTransaction(
+              { botThreadId: botOf(idea), improvementId: idea.id, ownerApproved: true },
+              { keep },
+            ).pipe(Effect.result);
+            if (tried._tag === "Success") {
+              const after = new Set((yield* activeRules(idea)).map(({ id }) => id));
+              for (const { id, rule } of before)
+                if (!after.has(id)) drops.push({ ideaId: idea.id, bot: idea.bot, id, rule });
+              continue;
+            }
             if (!isNukoRsiError(tried.failure)) return yield* tried.failure;
             const { message } = tried.failure;
-            refused.set(idea.id, message.startsWith(NO_ROOM) ? null : message);
-          }
-          for (const idea of ideas) {
-            if (refused.has(idea.id)) continue;
-            const { policy } = yield* getActiveBehaviorPolicy(sql, botOf(idea));
-            if (!getActiveStrategies(policy).some(({ id }) => id === idea.id))
-              refused.set(idea.id, null);
+            refused.set(idea.id, message === NO_ROOM ? null : message);
           }
           return yield* undo;
         }),
@@ -3259,8 +3312,14 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           () => Effect.void,
         ),
       );
-    return refused;
+    return { refused, drops };
   });
+
+  const withDrops = (rules: ReadonlyArray<ApprovedRule>, drops: ReadonlyArray<DroppedRule>) =>
+    rules.map((rule) => ({
+      ...rule,
+      drops: drops.filter(({ ideaId }) => rule.ideas.some(({ id }) => id === ideaId)),
+    }));
 
   const rulesCardOpen = Effect.gen(function* () {
     if (Option.isNone(botChatOpt)) return false;
@@ -3278,8 +3337,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
       for (;;) {
         const waiting = yield* waitingRules(sql, without);
         const ideas = waiting.flatMap((rule) => rule.ideas);
-        const refused = yield* rehearse(ideas);
-        if (refused.size === 0) return waiting;
+        const { refused, drops } = yield* rehearse(ideas);
+        if (refused.size === 0) return withDrops(waiting, drops);
         for (const idea of ideas) {
           const reason = refused.get(idea.id);
           if (reason === undefined) continue;
@@ -3356,35 +3415,42 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
               botThreadId,
               snap.policyKind,
             );
-            if (activeCheckpoint === null || activeCheckpoint.improvementId !== item.id) {
+            const isNewest = activeCheckpoint?.improvementId === item.id;
+            const isLearnedRule =
+              snap.policyKind === "behavior" && item.targetArtifact.startsWith("hypothesis:");
+            if (!isNewest && !isLearnedRule) {
               return yield* new NukoRsiError({
                 message: `Cannot roll back improvement "${item.id}": a newer ${snap.policyKind} policy checkpoint is currently active.`,
               });
             }
-            let restoredPolicy = snap.previousPolicy;
+            const inUse = (yield* getActiveBehaviorPolicy(sql, botThreadId)).policy;
+            if (isLearnedRule && !getActiveStrategies(inUse).some(({ id }) => id === item.id)) {
+              return yield* new NukoRsiError({
+                message: `"${item.title}" is no longer in use, so there is nothing to roll back.`,
+              });
+            }
+            const previousVersion = isNewest ? snap.previousVersion : undefined;
+            let restoredPolicy = isNewest
+              ? snap.previousPolicy
+              : (takeBackRule(inUse, item.id, nowIso) as unknown as Record<string, unknown>);
             let behaviorUtilityPreserved = false;
-            if (snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
+            if (isNewest && snap.policyKind === "behavior" && snap.previousPolicy !== undefined) {
               const decodedPrev = decodeBehaviorPolicy(snap.previousPolicy);
               if (Option.isSome(decodedPrev)) {
-                const currentBehavior = yield* getActiveBehaviorPolicy(sql, botThreadId);
-                const merged = preserveUtilityOnBehaviorRollback(
-                  decodedPrev.value,
-                  currentBehavior.policy,
-                  nowIso,
-                );
+                const merged = preserveUtilityOnBehaviorRollback(decodedPrev.value, inUse, nowIso);
                 if (merged.changed) {
                   restoredPolicy = merged.policy as unknown as Record<string, unknown>;
                   behaviorUtilityPreserved = true;
                 }
               }
             }
-            if (typeof snap.previousVersion === "number" && snap.previousVersion >= 1) {
-              yield* activatePolicyVersion(sql, botThreadId, snap.policyKind, snap.previousVersion);
+            if (typeof previousVersion === "number" && previousVersion >= 1) {
+              yield* activatePolicyVersion(sql, botThreadId, snap.policyKind, previousVersion);
               if (behaviorUtilityPreserved && restoredPolicy !== undefined) {
                 yield* updateActivePolicyJson(sql, {
                   botThreadId,
                   policyKind: snap.policyKind,
-                  expectedVersion: snap.previousVersion,
+                  expectedVersion: previousVersion,
                   policyJson: encodeRsiJson(restoredPolicy),
                 });
               }
@@ -3589,6 +3655,10 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
         continue;
       }
       failed.push(idea);
+      if (result.failure.message === NO_ROOM)
+        yield* setImprovementApprovalQuestionId(sql, botOf(idea), idea.id, null).pipe(
+          Effect.ignore({ log: true }),
+        );
       yield* Effect.logWarning("Could not carry out the owner's answer about a rule.", {
         improvementId: idea.id,
         decision,
@@ -3748,6 +3818,7 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
     let expired = 0;
     let rolledBack = 0;
     let verifierTimedOut = 0;
+    const chief = yield* chiefBot(sql, true).pipe(Effect.orElseSucceed(() => null));
 
     const commitVerifierAbort = Effect.fn("NukoRsi.commitVerifierAbort")(function* (input: {
       readonly item: RsiImprovement;
@@ -3994,8 +4065,8 @@ const make = Effect.fn("RsiService.make")(function* (options: RsiServiceOptions 
           });
           if (!old || status !== "ambiguous") continue;
         } else if (card?.status === "open" && !card.closed) {
-          if (!old) continue;
-          yield* closeCardById(item.botThreadId, questionId, "Asked once for all Bots instead.");
+          if (!old && (chief === null || card.botThreadId === chief)) continue;
+          yield* closeCardById(questionId, "Asked once for all Bots instead.");
           const after = yield* botChatOpt.value.delivery.find(questionId).pipe(Effect.option);
           if (Option.isNone(after) || after.value?.closed === false) continue;
         }

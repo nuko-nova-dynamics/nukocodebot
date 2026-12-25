@@ -16,6 +16,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { nukoSkipRestartContinuation } from "../nuko/memory/dream.ts"; // nuko:
+import { nukoOwedAfterRestart } from "../nuko/openOwnerMessages.ts"; // nuko:
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -277,7 +278,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const sourceMessage = (yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
-    if (yield* nukoSkipRestartContinuation(input.threadId, sourceMessage)) return; // nuko:
+    if (yield* nukoSkipRestartContinuation(input.threadId)) return; // nuko:
     if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage))
       return yield* skip("maintenance-command");
     const note = restartContinuationNote(
@@ -290,12 +291,19 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
+    // nuko: the turn still owes the owner these answers.
+    const owed = yield* nukoOwedAfterRestart(threads, input.threadId, projection.runs, source, {
+      settled: note.settled,
+      lostWork: noteText !== undefined,
+    });
+    if (owed === undefined) return yield* skip("memory-save");
+    const continuePrompt = `${CONTINUE_PROMPT}${owed}`; // nuko:
     const text =
       noteText === undefined
-        ? CONTINUE_PROMPT
+        ? continuePrompt
         : note.settled
           ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+          : `${noteText}\n\n${continuePrompt}`;
     yield* threads
       .dispatch({
         type: "message.dispatch",

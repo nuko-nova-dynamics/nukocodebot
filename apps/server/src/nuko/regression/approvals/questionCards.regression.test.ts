@@ -632,6 +632,8 @@ it.effect(
           status: string;
           queueHeld?: boolean;
           providerThreadId: null;
+          activeAttemptId: null;
+          userMessageId: string;
           restartContinuationOfRunId?: RunId;
         }
       >();
@@ -677,6 +679,8 @@ it.effect(
               ordinal: runSeq,
               status: "running",
               providerThreadId: null,
+              activeAttemptId: null,
+              userMessageId: messageId,
             });
           }
           return Effect.succeed({ sequence: dispatched.length } as never);
@@ -1009,6 +1013,8 @@ it.effect(
           ordinal: runSeq,
           status: "running",
           providerThreadId: null,
+          activeAttemptId: null,
+          userMessageId: "continued",
           restartContinuationOfRunId: wake3RunId,
         });
       };
@@ -1041,7 +1047,7 @@ it.effect(
       const q4Id = ask4.nukoChat!.questionId;
       yield* delivery.reconcile;
       assert.notInclude(yield* outboxIds(), q4Id);
-      yield* TestClock.adjust(NukoBotChat.NUKO_CHIEF_REVIEW_STALL_MS);
+      yield* TestClock.adjust(NukoBotChat.NUKO_CHIEF_REVIEW_UNREAD_MS);
       yield* delivery.reconcile;
       yield* Effect.yieldNow;
       assert.include(yield* outboxIds(), q4Id);

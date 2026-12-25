@@ -1,5 +1,6 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
+import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -44,18 +45,12 @@ export function nukoBotLibrarySources(
   chatRunIds?: ReadonlySet<string>,
   finalAnswerOnlyRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
-  // As in both chats, a card's answer that joined the card's own turn is folded into the card.
-  const foldedAnswerRunIds = new Map<string, string | null>();
-  for (const { item } of items) {
-    if (item.type === "user_input_request" && item.questionAnswer) {
-      foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
-    }
-  }
   const lines: BotChatEntry[] = [];
   for (const { item } of items) {
-    if (item.type === "user_message" && foldedAnswerRunIds.get(item.messageId) === item.runId) {
-      continue;
-    }
+    const sentText =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? sentMessageFromToolItem(item)
+        : undefined;
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
@@ -67,6 +62,18 @@ export function nukoBotLibrarySources(
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
         inputIntent: item.inputIntent,
+      });
+    } else if (
+      item.type === "user_input_request" &&
+      item.questionAnswer !== undefined &&
+      item.responseMode !== "message"
+    ) {
+      lines.push({
+        id: `async-answer:${item.questionAnswer.requestId}`,
+        role: "user",
+        runId: item.runId,
+        text: "",
+        createdBy: "user",
       });
     } else if (item.type === "assistant_message") {
       lines.push({
@@ -80,18 +87,19 @@ export function nukoBotLibrarySources(
         phase: item.phase,
         delivery: item.delivery,
       });
-    } else if (
-      item.type === "dynamic_tool" &&
-      item.status === "completed" &&
-      sentMessageFromToolItem(item) !== undefined
-    ) {
-      lines.push({ role: "sent-to-user", runId: item.runId });
+    } else if (sentText !== undefined) {
+      lines.push({
+        role: "sent-to-user",
+        runId: item.runId,
+        text: sentText,
+        listOnly: item.type === "dynamic_tool" && sentListOnlyFromToolItem(item),
+      });
     } else if (
       item.type !== "reasoning" &&
       item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
-      lines.push({ role: "work", runId: item.runId });
+      lines.push({ role: "work", runId: item.runId, bookkeeping: nukoIsBookkeeping(item) });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds, finalAnswerOnlyRunIds);

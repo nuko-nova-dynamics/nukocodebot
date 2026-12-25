@@ -10,6 +10,27 @@ export interface AgentProcess {
   readonly registeredAt: number;
 }
 
+/** nuko: */
+export interface DetachedCommand {
+  readonly pid: number;
+  readonly command: string;
+  /** Sockets it or a process it started accepts connections on, by an id that lasts as long as one. */
+  readonly listening: ReadonlyArray<string>;
+}
+/** nuko: */
+export interface DetachedCommands {
+  /** The agent process they were started under, which takes them with it. */
+  readonly scope: string;
+  readonly commands: ReadonlyArray<DetachedCommand>;
+}
+
+/** nuko: */
+export interface MovedCommand {
+  readonly taskId: string;
+  readonly unit: string;
+  readonly output: string;
+}
+
 export interface AgentScopeShape {
   /** On macOS the native monitor can only identify an agent tree by its live root PID. */
   readonly processes?: {
@@ -62,6 +83,28 @@ export interface AgentScopeShape {
    * live agent scope, with the thread that owns it. Undefined without scopes.
    */
   readonly controlGroups: Effect.Effect<AgentControlGroups | undefined>;
+  /**
+   * nuko: commands an exited shell left running in the thread's own scope, such as one started
+   * with `&`. No provider reports them, and stopping the scope ends them. Undefined once the
+   * agent itself is gone. Linux scopes only.
+   */
+  readonly detachedCommands?: (threadId: string) => Effect.Effect<DetachedCommands | undefined>;
+  /**
+   * nuko: gives each of these background commands a scope of its own, which outlives the agent and
+   * the server and ends with the command. Linux scopes only; one that cannot move is left out.
+   * `beforeMove` records where one goes, so a crash in between loses nothing; it moves only if
+   * that succeeds.
+   */
+  readonly moveCommandsOut?: (
+    threadId: string,
+    taskIds: ReadonlySet<string>,
+    beforeMove: (command: MovedCommand) => Effect.Effect<boolean>,
+  ) => Effect.Effect<ReadonlyArray<MovedCommand>>;
+  /** nuko: SIGKILLs an agent whose commands moved out: asked to stop, it would end them first. */
+  readonly killMovedFrom?: (threadId: string) => Effect.Effect<void>;
+  /** nuko: whether a moved command still runs; true when that cannot be told. */
+  readonly movedCommandRuns?: (unit: string) => Effect.Effect<boolean>;
+  readonly stopMovedCommand?: (unit: string) => Effect.Effect<void>; // nuko:
   /**
    * Forgets the thread's scope. The session manager calls it before it opens
    * a provider session, so a scope only answers for the session that launched

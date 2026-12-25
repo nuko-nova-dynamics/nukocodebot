@@ -500,7 +500,13 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         ) {
           const claims = workerLaunchClaims(sql);
           const pending = yield* Effect.gen(function* () {
-            yield* claims.open(launcher, "", null, shell.id, first.runId!, shell.title);
+            yield* claims.open({
+              ownerId: launcher,
+              environmentId: "",
+              threadId: shell.id,
+              runId: first.runId!,
+              title: shell.title,
+            });
             return yield* sql`SELECT 1 FROM nuko_open_work WHERE thread_id = ${shell.id}
               AND environment_id = '' AND id LIKE 'launch:%' AND state = 'claimed' LIMIT 1`;
           }).pipe(Effect.option);
@@ -539,7 +545,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
       pendingGuestMessageCount: shell.pendingGuestMessageCount ?? 0,
       hasOpenBotQuestion: aux.hasOpenBotQuestion,
       hasPendingBackgroundTasks:
-        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id)),
+        pendingBackgroundForShell(shell) || (yield* hasLaunchClaim(sql, shell.id, undefined, true)),
       blockedOnThreadWait: shell.blockedOnThreadWait === true,
       hasHeldEnd: aux.hasHeldEnd,
       hasPendingBotWait: aux.hasPendingBotWait,
@@ -730,7 +736,7 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
         WHERE o.bot_thread_id = ${bot.id}
           AND r.thread_id IS NOT NULL
           AND r.state = 'settled'
-          AND (r.result_kind = 'nothing' OR r.handled_at IS NOT NULL)
+          AND (r.result_kind IN ('nothing', 'blind') OR r.handled_at IS NOT NULL)
           AND t.deleted_at IS NULL
           AND t.archived_at IS NULL
           AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') != 'settled'
@@ -745,7 +751,10 @@ export const makeBotAutoSettleService = Effect.fn("BotAutoSettle.make")(function
           threadId: ThreadId.make(row.thread_id),
           deliveryKind: "routine",
           reportDeliveredToBot:
-            row.state === "settled" && (row.result_kind === "nothing" || row.handled_at !== null),
+            row.state === "settled" &&
+            (row.result_kind === "nothing" ||
+              row.result_kind === "blind" ||
+              row.handled_at !== null),
           deliveredAt: row.handled_at ?? row.settled_at,
           routineResultKind: row.result_kind,
           routineStartMessageId: row.message_id,

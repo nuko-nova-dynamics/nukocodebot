@@ -84,6 +84,7 @@ import { NUKO_USER_ACTION_WAIT_RULE } from "@t3tools/shared/nuko/backgroundWait"
 import {
   htmlRenderFromToolItem,
   SEND_TO_USER_TOOL_NAME,
+  sentListOnlyFromToolItem, // nuko:
   sentMessageFromToolItem,
   sentUrgentFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -214,7 +215,8 @@ interface ActiveTurn {
   readonly takenPages: Set<string>;
   readonly takenSentMessages: Map<
     string,
-    { readonly sentMessage: string; readonly urgent: boolean } | null
+    // nuko: listOnly
+    { readonly sentMessage: string; readonly urgent: boolean; readonly listOnly: boolean } | null
   >;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
@@ -1670,6 +1672,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         readonly messageId: string;
         readonly sentMessage: string;
         readonly urgent: boolean;
+        readonly listOnly: boolean; // nuko:
       }> = [];
       const seenSentMessages = new Set<string>();
       if (mcpServerName !== undefined) {
@@ -1696,7 +1699,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const sent =
             sentMessage === undefined
               ? null
-              : { sentMessage, urgent: sentUrgentFromToolItem(recoveredItem) };
+              : {
+                  sentMessage,
+                  urgent: sentUrgentFromToolItem(recoveredItem),
+                  listOnly: sentListOnlyFromToolItem(recoveredItem), // nuko:
+                };
           turn.takenSentMessages.set(messageId, sent);
           if (sent !== null) {
             seenSentMessages.add(sent.sentMessage);
@@ -1736,12 +1743,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         readonly toolName: string;
         readonly input: Record<string, unknown>;
         readonly output: Record<string, unknown>;
-      }> = nestedSentMessages.map(({ index, messageId, sentMessage, urgent }) => ({
+      }> = nestedSentMessages.map(({ index, messageId, sentMessage, urgent, listOnly }) => ({
         index,
         id: messageId,
         toolName: `t3-code.${SEND_TO_USER_TOOL_NAME}`,
-        input: { message: sentMessage, ...(urgent ? { urgent } : {}) },
-        output: { sentMessage, ...(urgent ? { urgent } : {}) },
+        input: {
+          message: sentMessage,
+          ...(urgent ? { urgent } : {}),
+          ...(listOnly ? { listOnly } : {}), // nuko:
+        },
+        output: {
+          sentMessage,
+          ...(urgent ? { urgent } : {}),
+          ...(listOnly ? { listOnly } : {}), // nuko:
+        },
       }));
       for (const { index, input } of pages) {
         const pageId = `${nativeId}:${HTML_RENDER_TOOL_NAME}:${index}`;
@@ -6226,6 +6241,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.acceptedSteers.add(inboxID);
           // A failed move must never cause a retry of the accepted prompt.
           yield* backgroundForSteers(state, turn);
+          return ProviderAdapter.SteerNotReadYet; // nuko: `settleSteer` reports the read
         },
         (effect, steerInput) =>
           effect.pipe(
@@ -6366,6 +6382,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             : threads.get(providerThread.nativeThreadRef.nativeId ?? "");
         if (state === undefined) return;
         const sessions = sessionsOf(state);
+        // nuko: an image job looks like a script in the list, but nothing here can stop one.
+        if (sessions.some((session) => session.imageJobs.has(taskId)))
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "OpenCode cannot stop an image that is being made.",
+          });
         const script = sessions.find((session) => session.scriptJobs.has(taskId));
         if (!script && (shell === undefined || !sessions.includes(shell.state))) return;
         yield* lock.withPermit(script ? stopScript(script, taskId) : stopShell(taskId)).pipe(

@@ -409,28 +409,39 @@ export function botChatRunIds(projection: BotChatRunProjection): Set<string> {
     ...(projection.runs ?? []).flatMap((run) =>
       run.nukoVisibility === undefined || run.nukoVisibility === "private" ? [] : [run.id],
     ),
-    ...projection.messages.flatMap((message) =>
-      message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
-        ? [message.runId]
-        : [],
-    ),
+    ...ownerWroteInRunIds(projection),
   ]);
 }
+
+const ownerWroteInRunIds = ({ messages }: BotChatRunProjection) =>
+  messages.flatMap((message) =>
+    message.role === "user" && message.runId !== null && isBotChatReplyInput(message)
+      ? [message.runId]
+      : [],
+  );
 
 /**
  * Runs that show only their final answer until the owner writes in them: ones that also report
  * private work, and ones that began without him.
  */
 export function botFinalAnswerOnlyRunIds(projection: BotChatRunProjection): Set<string> {
+  const ownerWroteIn = new Set(ownerWroteInRunIds(projection));
   return new Set([
     ...(projection.nukoFinalAnswerOnlyRunIds ?? []),
     ...(projection.runs ?? []).flatMap((run) =>
-      run.nukoVisibility === "owner_final_only" || run.nukoOwnerJoinedItemId !== undefined
+      run.nukoVisibility === "owner_final_only"
         ? [run.id]
-        : [],
+        : run.nukoOwnerJoinedItemId !== undefined ||
+            (run.nukoVisibility === "private" && ownerWroteIn.has(run.id))
+          ? [run.id, nukoPrivateUntilJoined(run.id)]
+          : [],
     ),
   ]);
 }
+
+/** Stands next to a run in that list when the run was private: its answer from before is, too. */
+export const nukoPrivateUntilJoined = <Id extends string>(runId: Id) =>
+  `${runId}:private-until-joined` as Id;
 
 export const BOT_FILE_MAX_CHARS = 64_000;
 export const BOT_NOTE_MAX_COUNT = 200;
@@ -546,8 +557,11 @@ export const BotThreadWatch = Schema.Struct({
   runId: Schema.optionalKey(RunId),
   firstRunId: Schema.optionalKey(RunId),
   unreachableSince: Schema.optionalKey(Schema.Number),
+  /** The run a linked worker ended at, once its Bot was told: idle until a newer run starts. */
+  endedRunId: Schema.optionalKey(RunId),
   ...BotWatchFields,
 });
+export type BotThreadWatch = typeof BotThreadWatch.Type;
 export const BotWorkflowRunWatch = Schema.Struct({
   workflowRunId: TrimmedNonEmptyString,
   originRunId: Schema.optionalKey(RunId),
@@ -556,7 +570,8 @@ export const BotWorkflowRunWatch = Schema.Struct({
 
 /**
  * A thread or workflow run, other than a Bot's workers, whose milestones wake it until it settles.
- * Worker threads need no watch: they always wake their Bot.
+ * Worker threads here need no watch: they always wake their Bot. A worker the Bot launched on a
+ * linked machine keeps its watch until its thread is settled, archived or deleted.
  */
 export const BotWatch = Schema.Union([BotThreadWatch, BotWorkflowRunWatch]);
 export type BotWatch = typeof BotWatch.Type;

@@ -24,12 +24,14 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { makeNukoBotProgress } from "../../botProgress.ts";
+import { nukoGuardListOnlySend } from "../../notifications/listOnlySend.ts";
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../../notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "../../nukoChatRunIds.ts";
 
@@ -397,6 +399,40 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       }).pipe(Effect.scoped),
   );
 
+  const listsMixedFinding = Effect.fnUntraced(function* (name: string, secondRequest: string) {
+    const { bot, owner, mail } = yield* setUp(name);
+    const second = yield* dispatch(bot, `second:${name}`, secondRequest, {
+      createdBy: "user",
+      creationSource: "mobile",
+    });
+    const { wake, shown } = yield* wakeReporting(bot, [mail, owner, second], `${name} done`);
+    assert.isTrue(shown.inServerChat);
+    const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
+    assert.equal(runs.find((run) => run.id === wake)?.backgroundContinuationOfRunId, owner);
+    return yield* nukoGuardListOnlySend("The backup disk is 81% full.").pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        thread: { threadId: bot, bot: true },
+        nukoCallerRun: { id: wake, enteredAt: 0 },
+      } as never),
+    );
+  });
+
+  // Regression for #400
+  it.effect("#400 lists a finding from a mixed wake with nothing off the record", () =>
+    Effect.gen(function* () {
+      assert.isTrue(yield* listsMixedFinding("mixed-open", "Is the disk full?"));
+    }).pipe(Effect.scoped),
+  );
+
+  // Regression for #400
+  it.effect("#400 keeps a mixed wake's finding off the list when one turn was off the record", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* listsMixedFinding("mixed-off", "Off the record: is the disk full?"));
+    }).pipe(Effect.scoped),
+  );
+
   // Regression for #178
   it.effect("#178 shows and notifies only a mixed wake's final answer, not its progress text", () =>
     Effect.gen(function* () {
@@ -524,14 +560,10 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
       );
       yield* joins(bot, wake, "owner", 10);
       const retry = yield* usageLimitRetryOf(bot, wake, [
-        { reply: "Comparing the fees now." },
-        { command: "fees" },
         { reply: "The fees match." },
+        { command: "save the fees" },
       ]);
-      assert.deepEqual((yield* shownFor(bot, retry)).notified, [
-        "Comparing the fees now.",
-        "The fees match.",
-      ]);
+      assert.deepEqual((yield* shownFor(bot, retry)).notified, ["The fees match."]);
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const window = (yield* store.getThreadSnapshotWindow(bot, { rowLimit: 200 })).projection;
       assert.notInclude(window.nukoFinalAnswerOnlyRunIds ?? [], retry);

@@ -295,7 +295,6 @@ import {
 import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
 import { NukoChatAsks } from "../nuko/chat/NukoChatAsks"; // nuko:
 import { useBotDeskShows } from "../nuko/chat/useBotDesk"; // nuko:
-import { useNukoLayout } from "../nuko/layout/nukoLayout"; // nuko:
 import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 import { threadOpens } from "../../state/threadOpens";
 import { reviewPrompt } from "../app-store/reviewPrompt";
@@ -706,7 +705,9 @@ function ThreadDetailBody(
   const openAtLastUserMessage = AsyncResult.isSuccess(preferences)
     ? preferences.value.openThreadsAtLastUserMessage === true
     : false;
-  const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
+  const { count: queuedCount, fromBots: queuedFromBots } = useThreadQueuedCount(
+    props.selectedThreadDetailRef,
+  ); // nuko:
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = hasSubagents ? resolveSubagentPillSegment(turnSubagents, messages) : null;
@@ -1677,9 +1678,8 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
-  // nuko: Bots first shows what a Bot needs inside the conversation.
-  const nukoAsksInChat =
-    useNukoLayout().layout === "conversations" && nukoIsBot(props.selectedThread, true);
+  // nuko: what a Bot needs shows inside the conversation.
+  const nukoAsksInChat = nukoIsBot(props.selectedThread, true);
   // nuko: the old places give way only while that one is on the screen.
   const nukoDeskShows = useBotDeskShows(
     scopeThreadRef(props.environmentId, props.selectedThread.id),
@@ -2225,6 +2225,7 @@ function ThreadDetailBody(
                       });
                     }}
                     queuedCount={queuedCount}
+                    queuedFromBots={queuedFromBots} // nuko:
                     onOpenQueue={() => {
                       Keyboard.dismiss();
                       navigation.navigate("ThreadQueue", {

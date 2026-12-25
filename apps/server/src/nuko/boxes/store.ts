@@ -111,6 +111,14 @@ export const insertBox = (
 export const readBox = (sql: SqlClient.SqlClient, id: string) =>
   sql<BoxRow>`SELECT * FROM nuko_boxes WHERE id = ${id}`.pipe(Effect.map((rows) => rows[0]));
 
+export const isDeletedBox = (sql: SqlClient.SqlClient, environmentId: string) =>
+  sql`
+    SELECT 1 FROM nuko_boxes WHERE environment_id = ${environmentId} AND ended_at IS NOT NULL LIMIT 1
+  `.pipe(
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => false),
+  );
+
 export const boxesIn = (sql: SqlClient.SqlClient, state: BoxState) =>
   sql<BoxRow>`SELECT * FROM nuko_boxes WHERE state = ${state} ORDER BY created_at`;
 
@@ -121,6 +129,8 @@ export const updateBox = (
     Pick<
       BoxRow,
       | "box_id"
+      | "kind"
+      | "parent_thread_id"
       | "environment_id"
       | "box_url"
       | "thread_id"
@@ -131,17 +141,4 @@ export const updateBox = (
       | "ended_at"
     >
   >,
-) =>
-  readBox(sql, id).pipe(
-    Effect.flatMap((row) => {
-      if (row === undefined) return Effect.void;
-      const next = { ...row, ...fields };
-      return sql`
-        UPDATE nuko_boxes SET box_id = ${next.box_id}, environment_id = ${next.environment_id},
-          box_url = ${next.box_url}, thread_id = ${next.thread_id}, state = ${next.state},
-          step = ${next.step}, last_error = ${next.last_error}, ready_at = ${next.ready_at},
-          ended_at = ${next.ended_at}
-        WHERE id = ${id}
-      `.pipe(Effect.asVoid);
-    }),
-  );
+) => sql`UPDATE nuko_boxes SET ${sql.update(fields)} WHERE id = ${id}`.pipe(Effect.asVoid);

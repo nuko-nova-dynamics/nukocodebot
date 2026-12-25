@@ -1,6 +1,7 @@
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { ThreadToolkit } from "../mcp/toolkits/thread/tools.ts";
@@ -247,6 +248,34 @@ export const makeNukoAskSourcePort = (deps: {
     },
   );
 
+  const launcherOf: NonNullable<NukoAskSourcePort["launcherOf"]> = Effect.fn(
+    "Nuko.askSource.launcherOf",
+  )(
+    function* (botThreadId, environmentId, threadId) {
+      const scope = yield* deps.scopeFor(botThreadId);
+      if (scope === undefined || environmentId === deps.environmentId) return undefined;
+      const { thread, items } = yield* forwarding.readThread(scope, environmentId, {
+        threadId,
+        view: "messages",
+        afterPosition: -1,
+        limit: 1,
+        maxCharsPerItem: 1,
+      });
+      if (thread.relationshipToParent === "subagent") return thread.parentThreadId ?? undefined;
+      const [first] = items;
+      return thread.createdBy === "agent" &&
+        thread.creationSource === "mcp" &&
+        first?.type === "user_message" &&
+        first.createdBy === "agent" &&
+        first.creationSource === "mcp"
+        ? first.senderThreadId
+        : undefined;
+    },
+    Effect.timeoutOption(SUBJECT_CALL_TIMEOUT),
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+  );
+
   const timedOut = () => Effect.fail("unreachable" as const);
   const subjectCall = (
     scope: McpInvocationScope,
@@ -353,6 +382,7 @@ export const makeNukoAskSourcePort = (deps: {
     environmentId: deps.environmentId,
     read,
     respond,
+    launcherOf,
     findSubject,
     readSubjectCard,
     offerSubject,

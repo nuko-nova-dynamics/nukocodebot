@@ -26,7 +26,9 @@ import {
   nukoFinishDeferredSteerOffer,
   nukoPrepareSteerPrompt,
 } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoOffTheRecordLine } from "../nuko/memory/offTheRecordLine.ts"; // nuko:
 import { nukoWithQuotedMentions } from "@t3tools/shared/nuko/typedSkills"; // nuko:
+import { nukoRunsNextHoweverTheTurnEnds } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoMessagePrompt, nukoMessageSkills, nukoSkillRanges } from "../nuko/messageSkills.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
@@ -73,7 +75,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerTurnId: ProviderTurnId;
     readonly messageId: MessageId;
     readonly modelSelection?: ModelSelection;
-  }) => Effect.Effect<void, ProviderTurnControlError>;
+  }) => Effect.Effect<{ readonly taken: boolean } | void, ProviderTurnControlError>; // nuko:
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -450,6 +452,7 @@ export const layer: Layer.Layer<
             message,
             nukoPrompt.text,
             Option.getOrUndefined(sqlOption),
+            nukoOffTheRecordLine(eventSink, nukoThread, run), // nuko:
           ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
@@ -467,7 +470,8 @@ export const layer: Layer.Layer<
               nukoSteer.onSteerCancelled,
             );
           }
-          yield* loaded.session.value
+          const { reportsSteerAcceptance } = loaded.session.value; // nuko:
+          return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
@@ -477,7 +481,10 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
-              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              ...(isLaunchCompletion(storedMessage) ||
+              nukoRunsNextHoweverTheTurnEnds(nukoThread, message) // nuko:
+                ? { requeuedIfUnread: true }
+                : {}),
               message: {
                 messageId: message.id,
                 text: nukoSteer.text,
@@ -508,6 +515,10 @@ export const layer: Layer.Layer<
                   ? nukoDropPendingSteerCommit(input.threadId, message.id)
                   : nukoSteer.onSteerCancelled,
               ),
+              Effect.map((outcome) => ({
+                taken:
+                  reportsSteerAcceptance !== true && outcome !== ProviderAdapter.SteerNotReadYet,
+              })), // nuko:
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

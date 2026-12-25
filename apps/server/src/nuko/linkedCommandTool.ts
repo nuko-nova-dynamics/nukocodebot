@@ -1,4 +1,4 @@
-import { EnvironmentId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NonBlankString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -34,10 +34,7 @@ import {
 import { nukoLoginPath } from "./loginPath.ts";
 
 const commandFields = {
-  command: TrimmedNonEmptyString.check(
-    Schema.isMaxLength(32_000),
-    Schema.isPattern(/^[^\r\n\0]+$/u),
-  ),
+  command: NonBlankString.check(Schema.isMaxLength(32_000), Schema.isPattern(/^[^\0]+$/u)),
   cwd: Schema.optional(Schema.String),
   timeoutSeconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 45 }))),
 };
@@ -211,7 +208,7 @@ const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
       Effect.tryPromise({
         try: (signal) => {
           run.execution = runLinkedCommand(
-            input.command,
+            input.command.replace(/\r\n?/gu, "\n"),
             cwd,
             (input.timeoutSeconds ?? 30) * 1000,
             environment,

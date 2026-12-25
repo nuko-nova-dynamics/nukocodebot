@@ -322,6 +322,7 @@ export interface SavedMemory {
   readonly text: string;
   /** The Hindsight bank it was retained in; absent when Hindsight did not keep it. */
   readonly hindsightBank?: string | undefined;
+  readonly hindsightDocument?: string | undefined;
 }
 
 export type ForgetResult = { readonly removed: true } | { readonly removed: false; reason: string };

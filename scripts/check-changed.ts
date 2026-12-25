@@ -68,8 +68,12 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
   while (first < raw.length && raw[first]!.trim() === "") first += 1;
   const lines = raw.slice(first);
   if (lines.length <= maxLines) return lines.join("\n");
-  let firstDiag = -1;
-  for (let index = 0; index < lines.length; index++) {
+  // nuko: Vitest marks a failed test with × as it runs, and gives the errors after all tests.
+  const failures = lines.findIndex((line) =>
+    /⎯ Failed (?:Tests|Suites) \d+ ⎯/.test(line.replace(ANSI_ESCAPE, "")),
+  );
+  let firstDiag = failures;
+  for (let index = 0; failures < 0 && index < lines.length; index++) {
     const rawLine = lines[index]!;
     const line = rawLine.includes("\u001b[") ? rawLine.replace(ANSI_ESCAPE, "") : rawLine;
     if (PRIMARY_DIAGNOSTIC_LINE.test(line)) {

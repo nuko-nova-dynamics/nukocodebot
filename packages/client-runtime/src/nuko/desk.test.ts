@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import type { NukoNeedsYouItem } from "./botChain.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { nukoBotMessagePreview } from "@t3tools/contracts/nuko";
 import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 import type { NukoOpenWorkItem } from "@t3tools/contracts/nuko/openWork";
@@ -254,13 +254,38 @@ it("shows the owner every open or failed card but the ones the server still hold
   ]);
 });
 
+it("gives a request one key, on the Bot's row and as the card in its chat", () => {
+  const scout = shell("scout", { bot: true });
+  const at = "2026-11-01T14:00:00.000Z";
+  const proposal = { ...item(scout, "message", at), kind: "proposal" as const, proposalId: "p" };
+  expect(deskDecisionKey({ ...proposal, key: "row" })).toBe(
+    deskDecisionKey({ ...proposal, key: "card" }),
+  );
+  const worker = shell("near", { under: "scout" });
+  const requestId = RuntimeRequestId.make("ask");
+  const row = { ...item(scout, "approval", at, worker), requestId };
+  const thread = scopeThreadRef(worker.environmentId, worker.id);
+  const approval = { thread, requestId, live: true, yes: true, no: true, requestKind: "command" };
+  expect(deskDecisionKey(row)).toBe(deskDecisionKey({ ...row, key: "card", approval }));
+});
+
 it("leaves a worker's approval to its Bot's chat, unless the worker is on another machine", () => {
   const scout = shell("scout", { bot: true });
   const asks = (worker: EnvironmentThreadShell | null) =>
     deskChatShowsItem(item(scout, "approval", "2026-11-01T14:00:00.000Z", worker));
   expect(asks(null)).toBe(true);
-  expect(asks(shell("near", { under: "scout" }))).toBe(true);
+  const near = item(
+    scout,
+    "approval",
+    "2026-11-01T14:00:00.000Z",
+    shell("near", { under: "scout" }),
+  );
+  expect(deskChatShowsItem({ ...near, requestId: RuntimeRequestId.make("ask") })).toBe(true);
+  expect(deskChatShowsItem(near)).toBe(false);
   expect(asks(shell("far", { environment: MAC, under: "scout" }))).toBe(false);
+  const thread = scopeThreadRef(MAC, ThreadId.make("far"));
+  const unreached = item(scout, "approval", "2026-11-01T14:00:00.000Z");
+  expect(deskChatShowsItem({ ...unreached, work: { id: "w", title: "Far", thread } })).toBe(false);
 });
 
 describe("buildMovingNow", () => {

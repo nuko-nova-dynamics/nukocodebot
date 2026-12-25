@@ -5,7 +5,9 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
-import { nukoIsOwnersCardAnswer } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoChiefNoticesNext } from "../nuko/botChat/chiefNotice.ts"; // nuko:
+import { nukoIsOwnerMessage } from "../nuko/ownerMessage.ts"; // nuko:
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
 // across lanes, so each lane is ordered by itself.
@@ -46,8 +48,8 @@ export function queuedRunsInDeliveryOrder(
   );
   const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
   if (queued.every((run) => laneOf(run) === "message")) return queued;
-  const nukoAnswers = new Set(
-    projection.messages.filter(nukoIsOwnersCardAnswer).map((message) => message.id),
+  const nukoOwners = new Set(
+    projection.messages.filter(nukoIsOwnerMessage).map((message) => message.id),
   ); // nuko:
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
@@ -57,11 +59,16 @@ export function queuedRunsInDeliveryOrder(
   // hold another back while more of it keeps arriving.
   const ordered: Array<OrchestrationV2Run> = [];
   for (;;) {
-    // nuko: the lane with the owner's card answer goes first until the answer is placed.
+    // nuko: the lane with what the owner sent goes first until that is placed.
     const nukoFirst = lanes.find((lane) =>
       lane.runs
         .slice(lane.index)
-        .some((run) => nukoAnswers.has(run.userMessageId) && run.queueHeld !== true),
+        .some(
+          (run) =>
+            (run.nukoWaitsFor !== undefined || nukoIsQuestionAnswerMessage(run.userMessageId)) &&
+            nukoOwners.has(run.userMessageId) &&
+            run.queueHeld !== true,
+        ),
     );
     let next:
       | { readonly lane: (typeof lanes)[number]; readonly run: OrchestrationV2Run }
@@ -77,7 +84,7 @@ export function queuedRunsInDeliveryOrder(
         next = { lane, run };
       }
     }
-    if (next === undefined) return ordered;
+    if (next === undefined) return nukoChiefNoticesNext(ordered, nukoOwners); // nuko:
     ordered.push(next.run);
     next.lane.index += 1;
   }

@@ -500,6 +500,28 @@ describe("Nuko Bot compaction", () => {
       );
       expect(denied.code).toBe("capability_denied");
 
+      const ownerWroteLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed({ activeRunId: runId } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            messages: [
+              {
+                id: flushMessageId,
+                text: nukoPreCompactionFlushText(),
+                createdBy: "agent",
+                creationSource: "server",
+              },
+              {
+                id: MessageId.make("msg:joined"),
+                text: "Send me the plan",
+                createdBy: "user",
+                creationSource: "web",
+              },
+            ],
+          } as never),
+      });
+      yield* nukoGuardSendToUser.pipe(Effect.provide(Layer.merge(scopeLayer, ownerWroteLayer)));
+
       // Normal user turn is allowed to call send_to_user.
       const normalThreadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
         getThreadShell: () => Effect.succeed({ activeRunId: runId } as never),

@@ -135,6 +135,10 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
       description:
         "Set true to pass on the owner's current message, or an approval, wait, limit or change of plan in it (attaches their attested verbatim quote); set false for unrelated messages. In a turn they did not start nothing is attached, so quote them.",
     }),
+    needsAnswer: Schema.optional(Schema.Boolean).annotate({
+      description:
+        "True if you need something back, false for an answer, a report, thanks or news. With false, the Bot's closing text does not come back to you.",
+    }),
     clientRequestId: SendFields.clientRequestId,
   }),
   success: Schema.Struct({
@@ -376,7 +380,10 @@ type SendInput = typeof NukoBotMessage.parametersSchema.Type;
 export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
-  input: Pick<SendInput, "message" | "mode" | "clientRequestId" | "ifLatestMessageId">,
+  input: Pick<
+    SendInput,
+    "message" | "mode" | "clientRequestId" | "ifLatestMessageId" | "needsAnswer"
+  >,
   options?: {
     readonly markHandoff?: boolean | undefined;
     readonly nukoBotGroup?: NukoBotGroupMeta | undefined;
@@ -401,6 +408,7 @@ export const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
         ...(input.ifLatestMessageId === undefined
           ? {}
           : { ifLatestMessageId: input.ifLatestMessageId }),
+        ...(input.needsAnswer === undefined ? {} : { needsAnswer: input.needsAnswer }),
         ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
       },
       options?.nukoBotGroup === undefined ? undefined : { nukoBotGroup: options.nukoBotGroup },
@@ -465,7 +473,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       bot: bot.name,
       environmentId: bot.environmentId,
       // A Bot's answer never starts a turn above its own modes, so this thread is not sent it.
-      ...(broader
+      ...(broader && input.needsAnswer !== false
         ? { note: `${bot.name} runs in narrower modes than this thread, so ${read}.` }
         : {}),
     };
@@ -526,7 +534,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       happened: `It waits for ${bot.machine} to pick it up. What becomes of it there does not come back here.`,
       bot: bot.name,
       environmentId: bot.environmentId,
-      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one, or comes after a turn that waits on the user." : "Then it gets a turn of its own."}`,
+      note: `${bot.name} is on ${bot.machine}. Your message is queued for ${bot.machine} to pick up over its link. ${choice === "steer" ? "Then it joins a running turn or starts one, or comes after a turn that waits on the user." : "Then it runs after the turn there, together with what other threads queued by then."}`,
     };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
@@ -542,6 +550,7 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
       ...(input.ifLatestMessageId === undefined
         ? {}
         : { ifLatestMessageId: input.ifLatestMessageId }),
+      ...(input.needsAnswer === undefined ? {} : { needsAnswer: input.needsAnswer }),
       ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
     }),
   );
@@ -554,7 +563,11 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     happened: sent.happened ?? nukoDeliveryNote(sent.delivery, {}),
     bot: bot.name,
     environmentId: bot.environmentId,
-    note: `${bot.name} is on ${bot.machine}. Its answer comes back here when that machine links back to this one; otherwise ${read}, environmentId ${bot.environmentId}.`,
+    ...(input.needsAnswer === false
+      ? {}
+      : {
+          note: `${bot.name} is on ${bot.machine}. Its answer comes back here when that machine links back to this one; otherwise ${read}, environmentId ${bot.environmentId}.`,
+        }),
   };
 });
 

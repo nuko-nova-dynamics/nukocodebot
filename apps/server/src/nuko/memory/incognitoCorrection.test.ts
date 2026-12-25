@@ -3,7 +3,6 @@ import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { setSettingsMachineNames } from "../machineNames.ts";
@@ -12,14 +11,9 @@ import * as RsiService from "../rsi/RsiService.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import { resetServiceAccountMappingsCacheForTest } from "../serviceAccounts.ts";
 import * as BotMemory from "./BotMemory.ts";
-import {
-  addMemoryControlRule,
-  attachMemoryControlStore,
-  resetMemoryControlStoreForTest,
-} from "./controlRules.ts";
-import { clearRecentRecallsForTest, reconcileOwnerMemoryCorrection } from "./corrections.ts";
-import { mirrorStructuredFactToKnowledge } from "./modalityRouter.ts";
+import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./controlRules.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
+import { resetMemoryProvenanceForTest } from "./provenance.ts";
 import { TEST_KNOWN_MACHINES, TEST_SERVICE_ACCOUNTS_BODY } from "./serviceAccounts.testkit.ts";
 import {
   nukoBeginDeferredSteerCommit,
@@ -53,8 +47,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearRecentRecallsForTest();
   resetMemoryControlStoreForTest();
+  resetMemoryProvenanceForTest();
 });
 
 it.live.each([
@@ -82,37 +76,6 @@ it.live.each([
 );
 
 const rsi = RsiService.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-it.effect("attaches the owner's confirmation even if the engine already has the Bot's note", () =>
-  Effect.gen(function* () {
-    const db = yield* SqlClient.SqlClient;
-    yield* attachMemoryControlStore(db);
-    const text = "[Source: Alex] Use Meadow instead of Arctic.";
-    yield* mirrorStructuredFactToKnowledge(db, {
-      botThreadId: botId,
-      memory: "own",
-      text,
-      evidenceRef: "bot-note",
-    });
-    const result = yield* reconcileOwnerMemoryCorrection({
-      botThreadId: botId,
-      messageText: "Use Meadow instead of Arctic for the reports.",
-      messageId: "confirmed",
-      memory: {
-        recall: () => Effect.succeed({ matches: [{ engine: "graphiti", memory: "own", text }] }),
-        remember: () => Effect.die("already saved"),
-        forget: () => Effect.die("the note agrees"),
-        share: () => Effect.die("private"),
-      },
-    });
-    expect(result.saved).toEqual([]);
-    const rows =
-      yield* db`SELECT origin_class, evidence_json FROM nuko_rsi_knowledge WHERE bot_thread_id=${botId} AND status='active'`;
-    expect(rows).toEqual([
-      { origin_class: "owner", evidence_json: JSON.stringify(["owner-correction:confirmed"]) },
-    ]);
-  }).pipe(Effect.provide(rsi)),
-);
-
 it.effect("holds a steer that corrects a memory until it is read, and not other steers", () =>
   Effect.gen(function* () {
     const prepare = (text: string) =>

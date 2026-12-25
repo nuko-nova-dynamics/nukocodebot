@@ -81,6 +81,7 @@ export interface ScriptRunOptions {
     pid: number,
     addressSpaceBytes: number,
   ) => Effect.Effect<boolean>;
+  readonly residentBytes?: (platform: NodeJS.Platform, pid: number) => Promise<number | null>;
 }
 
 export interface ScriptRunInput<R> {
@@ -375,18 +376,19 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(
         }),
     );
     let memoryKilled = false;
+    let memoryUnreadable = false;
     let workerReady = false;
     const platform = yield* HostProcess.Platform;
     // Polled from the server, so a worker that blocks its own thread cannot stop it.
     yield* Effect.promise(async () => {
       const pid = child.pid;
       if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-      const rss = await residentBytes(platform, pid);
-      // Unreadable memory is no cap: stop the worker rather than run it unbounded.
-      if ((rss === null || rss > limits.maxRssBytes) && child.exitCode === null) {
-        memoryKilled = true;
-        child.kill("SIGKILL");
-      }
+      const rss = await (options.residentBytes ?? residentBytes)(platform, pid);
+      if (child.exitCode !== null || (rss !== null && rss <= limits.maxRssBytes)) return;
+      // Unreadable memory is no cap, so the worker stops; its exit tells whether it had already ended.
+      if (rss === null) memoryUnreadable = true;
+      else memoryKilled = true;
+      child.kill("SIGKILL");
     }).pipe(
       Effect.repeat(Schedule.spaced(Duration.millis(platform === "linux" ? 25 : 50))),
       Effect.forkScoped,
@@ -468,6 +470,17 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(
         ),
       );
 
+    const exitSignal = Effect.gen(function* () {
+      const taken: Event[] = [];
+      while (true) {
+        const event = yield* Queue.take(events);
+        taken.push(event);
+        if (event._tag !== "exit") continue;
+        for (const earlier of taken) Queue.offerUnsafe(events, earlier);
+        return event.signal;
+      }
+    });
+
     const loop: Effect.Effect<ScriptOutcome, never, R> = Effect.gen(function* () {
       while (true) {
         const event = yield* Queue.take(events);
@@ -475,7 +488,7 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(
           return failed("too-large", "The worker sent a message over its cap.");
         if (event._tag === "exit") {
           // Before ready the program has not run yet: a kill then is the host's, not the program's.
-          if (memoryKilled || heapOutOfMemory)
+          if (memoryKilled || heapOutOfMemory || (memoryUnreadable && event.signal !== null))
             return failed(
               workerReady ? "memory" : "unavailable",
               "The program used more memory than it may.",
@@ -494,7 +507,8 @@ const runScriptNow = Effect.fn("NukoScript.run")(function* <R = never>(
           );
         }
         // Once the memory poll has rejected the run, nothing the worker sent after counts.
-        if (memoryKilled) return failed("memory", "The program used more memory than it may.");
+        if (memoryKilled || (memoryUnreadable && (yield* exitSignal) !== null))
+          return failed("memory", "The program used more memory than it may.");
         const message = event.message;
         switch (message.t) {
           case "ready": {

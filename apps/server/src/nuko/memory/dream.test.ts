@@ -24,7 +24,6 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables, setDeliveryRow } from "../botChat/store.ts";
-import { nukoPreCompactionFlushText } from "../botCompaction.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
@@ -59,7 +58,6 @@ import { renderOwnerText, swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
 import {
   claudeModel,
-  makeManagedHooksFsLayer,
   dreamTestLayer,
   insertProjectionMessage,
   insertProjectionRun,
@@ -297,14 +295,6 @@ describe("nightly dream routine", () => {
         yield* routines.reconcile();
         assert.isNull(yield* findDreamRun(sql, launch.commandId));
         assert.isTrue(yield* nukoSkipRestartContinuation(launch.threadId!));
-        assert.isTrue(
-          yield* nukoSkipRestartContinuation(botId, {
-            id: `pre-compact-flush:${botId}:run-1`,
-            text: nukoPreCompactionFlushText(),
-            createdBy: "agent",
-            creationSource: "server",
-          }),
-        );
       }).pipe(Effect.provide(dreamTestLayer(world)));
     },
   );
@@ -431,7 +421,7 @@ describe("nightly dream routine", () => {
         (yield* routines.list()).routines.find((r) => r.task.id === taskId)?.lastSkip?.reason,
         DREAM_MANAGED_HOOKS_REASON,
       );
-    }).pipe(Effect.provide(dreamTestLayer(world, makeManagedHooksFsLayer())));
+    }).pipe(Effect.provide(dreamTestLayer(world, true)));
   });
 
   it.effect("runs the day review first, even when the dream then skips", () => {
@@ -976,7 +966,7 @@ it.effect("keeps a forgotten fact in a note or preferences out of the dream prom
       occurrenceId: "occ:dream-forgotten",
       startedAt: "2026-12-06T02:30:00.000Z",
       isolationOf: () => "claude",
-      managedHooks: Effect.succeed(false),
+      managedHooks: () => Effect.succeed(false),
       dayReview: Effect.succeed(
         "Day review: 1 finding (severity 3).\n\n- [3] standing rule broken · macbook: Skipped review.",
       ),
@@ -1451,7 +1441,7 @@ describe("nightly dream snapshot", () => {
           occurrenceId: "occ:dream-sev3-zero",
           startedAt: "2026-12-06T02:30:00.000Z",
           isolationOf: () => "claude",
-          managedHooks: Effect.succeed(false),
+          managedHooks: () => Effect.succeed(false),
           dayReview: Effect.succeed(dayReviewText),
         });
         assert.isTrue("builtIn" in launched);

@@ -320,11 +320,12 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           // news. Clients would take a position ahead of the first run for history they have not
           // loaded, and drop it.
           ...(item.runId === null &&
-          item.nodeId !== null &&
-          (item.type === "approval_request" ||
-            item.type === "user_input_request" ||
-            item.type === "user_message" ||
-            item.type === "error")
+          (item.nodeId === null
+            ? item.type === "dynamic_tool" // nuko: a message the server posted, such as the brief
+            : item.type === "approval_request" ||
+              item.type === "user_input_request" ||
+              item.type === "user_message" ||
+              item.type === "error")
             ? { placement: "newest_run" as const }
             : {}),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));

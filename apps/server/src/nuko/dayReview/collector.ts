@@ -20,7 +20,12 @@ import type * as SqlError from "effect/sql/SqlError";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
-import { type PrivateThreads, readMessage, type SaidMessage } from "./privateThreads.ts";
+import {
+  LOOKBACK_MS,
+  type PrivateThreads,
+  readMessage,
+  type SaidMessage,
+} from "./privateThreads.ts";
 import type {
   DayReviewLeftover,
   DayReviewLeftoverCheck,
@@ -645,11 +650,17 @@ export interface LinkedReader {
   readonly listThreads: (
     environmentId: string,
     cursor: number,
+    archived?: boolean,
   ) => Effect.Effect<OrchestratorMcpThreadListResult, LinkedReadError>;
   readonly readThread: (
     environmentId: string,
     threadId: string,
     from: "start" | "end",
+  ) => Effect.Effect<OrchestratorMcpThreadReadResult, LinkedReadError>;
+  readonly readChat: (
+    environmentId: string,
+    threadId: string,
+    beforePosition: number | undefined,
   ) => Effect.Effect<OrchestratorMcpThreadReadResult, LinkedReadError>;
 }
 
@@ -662,6 +673,17 @@ const isOwnersOwn = (entry: LinkedItem) =>
   (entry.creationSource === "web" || entry.creationSource === "mobile") &&
   entry.senderThreadId === undefined;
 
+const saidIn = (items: ReadonlyArray<LinkedItem>) =>
+  items
+    .filter(({ type }) => type === "user_message")
+    .map((entry): SaidMessage => ({
+      id: entry.messageId ?? entry.itemId,
+      text: entry.text ?? "",
+      at: Date.parse(entry.updatedAt),
+      byOwner: isOwnersOwn(entry),
+      fromAgent: entry.createdBy === "agent" || entry.senderThreadId !== undefined,
+    }));
+
 const readLinked = (
   start: OrchestratorMcpThreadReadResult | undefined,
   end: OrchestratorMcpThreadReadResult | undefined,
@@ -672,17 +694,12 @@ const readLinked = (
   return {
     whole:
       end !== undefined &&
-      (end.earlierPosition === null || end.items.some(({ itemId }) => first.has(itemId))) &&
+      !end.hasMore &&
+      (end.items.length === 0 ||
+        end.earlierPosition === null ||
+        end.items.some(({ itemId }) => first.has(itemId))) &&
       !items.some(({ textTruncated }) => textTruncated),
-    said: items
-      .filter(({ type }) => type === "user_message")
-      .map((entry): SaidMessage => ({
-        id: entry.messageId ?? entry.itemId,
-        text: entry.text ?? "",
-        at: Date.parse(entry.updatedAt),
-        byOwner: isOwnersOwn(entry),
-        fromAgent: entry.createdBy === "agent" || entry.senderThreadId !== undefined,
-      })),
+    said: saidIn(items),
     texts: items.filter(({ type }) => type !== "user_message").map(({ text }) => text ?? ""),
   };
 };
@@ -735,6 +752,8 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       ),
     );
   let cursor: number | null = 0;
+  let listedSince = Infinity;
+  const saidSinceMs = sinceMs - LOOKBACK_MS;
   for (let page = 0; page < LINKED_LIST_PAGES && cursor !== null; page += 1) {
     const pageResult: Option.Option<
       Result.Result<OrchestratorMcpThreadListResult, LinkedReadError>
@@ -764,9 +783,10 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
     }
     listed.push(...result.success.threads);
     const oldest = Math.min(...result.success.threads.map((item) => Date.parse(item.updatedAt)));
-    cursor = oldest > sinceMs ? result.success.nextCursor : null;
+    cursor = oldest > saidSinceMs ? result.success.nextCursor : null;
+    listedSince = cursor === null ? -Infinity : oldest;
   }
-  if (cursor !== null)
+  if (cursor !== null && listedSince > sinceMs)
     gap("older threads", `only the newest ${LINKED_LIST_PAGES} pages of threads were listed`);
   const inWindow = listed.filter((item) => {
     const updated = Date.parse(item.updatedAt);
@@ -805,7 +825,74 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
       }),
     { concurrency: 4 },
   );
-  const privateThreads = privateHere.onLinkedMachine(details.flatMap(({ read }) => read.said));
+  const readBotChat = Effect.fnUntraced(function* (threadId: string) {
+    const items: Array<LinkedItem> = [];
+    const turnEnds = new Map<string | null, number>();
+    let before: number | undefined;
+    while (true) {
+      const read: Option.Option<OrchestratorMcpThreadReadResult> = yield* withinBudget(
+        detailSlots.withPermit(
+          reader.readChat(link.environmentId, threadId, before).pipe(Effect.option),
+        ),
+      ).pipe(Effect.map(Option.flatten));
+      if (Option.isNone(read)) return null;
+      const { hasMore, earlierPosition } = read.value;
+      if (before === undefined && hasMore) return null;
+      const recent = read.value.items.filter(
+        ({ updatedAt }) => Date.parse(updatedAt) > saidSinceMs,
+      );
+      if (recent.some((entry) => isOwnersOwn(entry) && entry.textTruncated)) return null;
+      items.push(...recent);
+      for (const run of read.value.recentRuns.toSorted((a, b) => b.ordinal - a.ordinal)) {
+        const ended = run.completedAt === null ? Infinity : Date.parse(run.completedAt);
+        const end = Math.max(turnEnds.get(run.runId) ?? 0, ended);
+        for (const runId of [run.runId, run.nukoContinuesRunId ?? run.runId])
+          turnEnds.set(runId, Math.max(turnEnds.get(runId) ?? 0, end));
+      }
+      if (earlierPosition == null || recent.length < read.value.items.length) {
+        const byRun = Map.groupBy(items, ({ runId }) => runId);
+        return items.flatMap((entry) =>
+          saidIn([entry]).map((said) => ({
+            ...said,
+            turnEnd: Math.max(
+              turnEnds.get(entry.runId) ?? 0,
+              ...(entry.runId === null ? [entry] : (byRun.get(entry.runId) ?? [])).map(
+                ({ updatedAt }) => Date.parse(updatedAt),
+              ),
+            ),
+          })),
+        );
+      }
+      if (before !== undefined && earlierPosition >= before) return null;
+      before = earlierPosition;
+    }
+  });
+  let archivedSince = Infinity;
+  let archiveCursor: number | null = 0;
+  for (let page = 0; page < LINKED_LIST_PAGES && archiveCursor !== null; page += 1) {
+    const read: Option.Option<OrchestratorMcpThreadListResult> = yield* withinBudget(
+      reader.listThreads(link.environmentId, archiveCursor, true).pipe(Effect.option),
+    ).pipe(Effect.map(Option.flatten));
+    if (Option.isNone(read)) break;
+    listed.push(...read.value.threads);
+    const oldest = Math.min(...read.value.threads.map((item) => Date.parse(item.updatedAt)));
+    archiveCursor = oldest > saidSinceMs ? read.value.nextCursor : null;
+    archivedSince = archiveCursor === null ? -Infinity : oldest;
+  }
+  const chats = yield* Effect.forEach(
+    listed.filter(
+      ({ nukoBot, updatedAt }) => nukoBot === true && Date.parse(updatedAt) > saidSinceMs,
+    ),
+    ({ threadId }) => readBotChat(threadId),
+    { concurrency: 4 },
+  );
+  const chatsReadSince = chats.includes(null) ? Infinity : Math.max(listedSince, archivedSince);
+  if (chatsReadSince > -Infinity)
+    gap("Bot chats", "not all could be read, so threads that may quote one were left out");
+  const privateThreads = privateHere.onLinkedMachine(
+    [...details.flatMap(({ read }) => read.said), ...chats.flatMap((said) => said ?? [])],
+    chatsReadSince,
+  );
   const threads = details.map(({ item, start, end, read }) => {
     const firstUser = start?.items.find(
       (entry) => entry.type === "user_message" || entry.createdBy === "user",

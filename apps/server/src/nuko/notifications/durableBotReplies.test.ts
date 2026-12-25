@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { EventId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { applyNukoBotChainUpdate, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import { nukoBotMessageListOnly } from "@t3tools/contracts/nuko/notifications";
 import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -842,6 +843,90 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))(
           `;
           yield* deliverer.flush();
           assert.deepStrictEqual(kinds, ["alert", "background"]);
+        }),
+    );
+
+    it.effect(
+      "puts what a Bot finds in a private turn on the owner's list, and alerts only for an ordinary send",
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.setTime(baseMs + 30_000);
+          const sql = yield* SqlClient.SqlClient;
+          const run = RunId.make("run:watch-finding");
+          const wake = makeMessage(MessageId.make("msg:watch"), run, "user", "Watch update.", 0, {
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const running = makeRun(run, 1, wake.id, { status: "running", completedAt: null });
+          const deliver = Effect.fnUntraced(function* (output: { readonly listOnly?: true }) {
+            const text = "The backup disk is 81% full.";
+            const item = {
+              ...makeSendToUserItem(TurnItemId.make("item:finding"), run, text, 10_000),
+              output: { sentMessage: text, ...output },
+            } as ReturnType<typeof makeSendToUserItem>;
+            yield* seedProjectionTables(sql, { runs: [running], messages: [wake] });
+            yield* nukoStageUserDeliveries(sql, [
+              {
+                sequence: 1,
+                event: {
+                  id: EventId.make("ev:finding"),
+                  type: "turn-item.updated",
+                  threadId: botId,
+                  runId: run,
+                  providerInstanceId,
+                  occurredAt: at(10_000),
+                  payload: item,
+                },
+              } as unknown as OrchestrationV2StoredEvent,
+            ]);
+            const store = makeMemoryProjectionStore({
+              runs: [running],
+              messages: [wake],
+              turnItems: [makeUserItem(wake, 1), item],
+              botConfig: { enabled: true, muteChildren: false },
+            });
+            const kinds: Array<"alert" | "background"> = [];
+            yield* makeNukoUserDeliveryProcessor({
+              sql,
+              engine: {
+                dispatch: (command: {
+                  readonly botMessagedAt?: string;
+                  readonly nukoBotChain?: NukoBotChainUpdate;
+                }) =>
+                  Effect.sync(() => {
+                    if (command.botMessagedAt !== undefined)
+                      store.botConfig = { ...store.botConfig, messagedAt: command.botMessagedAt };
+                    if (command.nukoBotChain !== undefined)
+                      store.botConfig = applyNukoBotChainUpdate(
+                        store.botConfig as never,
+                        command.nukoBotChain,
+                      ) as unknown as Record<string, unknown>;
+                  }),
+              } as never,
+              projections: store as never,
+            }).flush();
+            yield* makeNukoPushOutboxDeliverer({
+              sql,
+              environmentId: envId,
+              projections: store as never,
+              buildDelivery: buildNukoPushDelivery,
+              listTargets: () => Effect.succeed([{ token: "iphone-1", registeredAt: baseMs }]),
+              sendToTarget: (_target, delivery) =>
+                Effect.sync(() => {
+                  kinds.push(delivery.kind);
+                  return { status: "sent" as const };
+                }),
+            }).flush();
+            assert.strictEqual(store.botConfig.messagedAt, iso(10_000));
+            assert.strictEqual(store.botConfig.messagePreview, text);
+            return { kinds, listOnly: nukoBotMessageListOnly(store.botConfig) };
+          });
+
+          assert.deepStrictEqual(yield* deliver({ listOnly: true }), {
+            kinds: ["background"],
+            listOnly: true,
+          });
+          assert.deepStrictEqual(yield* deliver({}), { kinds: ["alert"], listOnly: false });
         }),
     );
 

@@ -36,10 +36,23 @@ const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
 const T3_TOOL_NAME =
   /^(?:mcp__(?:t3-code|t3_code|t3code|t3-code-direct)__|(?:t3-code|t3_code|t3code|t3-code-direct)[.:/])?(?<tool>[a-z0-9_]+)$/iu;
 
-/** The T3 tool a provider's tool name calls, when it is one that may carry a chat event. */
-function nukoChatToolName(toolName: string | null | undefined): string | undefined {
+function isT3ToolIn(tools: ReadonlySet<string>, toolName: string | null | undefined): boolean {
   const tool = toolName == null ? undefined : T3_TOOL_NAME.exec(toolName.trim())?.groups?.tool;
-  return tool !== undefined && NUKO_CHAT_TOOLS.has(tool) ? tool : undefined;
+  return tool !== undefined && tools.has(tool);
+}
+
+const NUKO_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([
+  "t3_bot_note_write",
+  "t3_bot_note_delete",
+  "t3_bot_remember",
+  "t3_bot_forget",
+  "t3_bot_open_work_reported",
+  "t3_bot_open_work_close",
+]);
+
+/** Whether a tool call only records something, so the text before it can be the whole answer. */
+export function nukoIsBookkeeping(item: OrchestrationV2TurnItem | undefined): boolean {
+  return item?.type === "dynamic_tool" && isT3ToolIn(NUKO_BOOKKEEPING_TOOLS, item.toolName);
 }
 
 /**
@@ -50,7 +63,7 @@ export function nukoChatEventFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): NukoBotChatEvent | undefined {
-  if (nukoChatToolName(item.toolName) === undefined) return undefined;
+  if (!isT3ToolIn(NUKO_CHAT_TOOLS, item.toolName)) return undefined;
   const output = item.output;
   if (typeof output !== "object" || output === null || Array.isArray(output)) return undefined;
   const fields = output as { readonly [key: string]: unknown };

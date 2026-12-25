@@ -193,6 +193,7 @@ export const makeOrchestration = () => {
         const thread = asAppThread(threads.get(threadId));
         return thread === null ? Effect.die(`no thread ${threadId}`) : Effect.succeed(thread);
       },
+      getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
       getRuntimeRequest: (threadId, requestId) =>
         Effect.succeed(runtimeRequests.get(`${threadId}:${requestId}`)),
       listGroupedWorkerIds: (threadId) =>
@@ -250,6 +251,17 @@ export const makeOrchestration = () => {
         Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
       getRunMessage: () => Effect.undefined,
       hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
+      listApprovalQuestions: () =>
+        Effect.succeed(
+          [...threads.values()].flatMap((thread) =>
+            (thread.botConfig?.approvalQuestions ?? [])
+              .filter((asked) => asked.environmentId === undefined)
+              .map((asked) => ({
+                ...asked,
+                botId: thread.id,
+              })),
+          ),
+        ),
       listBots: () =>
         Effect.succeed(
           [...threads.values()]

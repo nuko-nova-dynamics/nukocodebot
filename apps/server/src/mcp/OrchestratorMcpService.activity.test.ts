@@ -629,7 +629,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
               status: "completed",
             }),
           ),
-          makeRun({ id: activeRunId, ordinal: 6, status: "running" }),
+          {
+            ...makeRun({ id: activeRunId, ordinal: 6, status: "running" }),
+            restartContinuationOfRunId: RunId.make("run-mcp-compact-5"), // nuko:
+          },
         ],
       });
       const rows: ReadonlyArray<OrchestrationV2ThreadProjection["visibleTurnItems"][number]> = [
@@ -792,6 +795,9 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           runLimit: 4,
         });
         expect(explicit.recentRuns.map((run) => run.ordinal)).toEqual([6, 5, 4, 3]);
+        expect(explicit.recentRuns.map((run) => run.nukoContinuesRunId ?? null)).toEqual(
+          ["run-mcp-compact-5", null, null, null], // nuko:
+        );
 
         const read = { threadId: parentThreadId, itemId: replyId, maxCharsPerItem: 1_500 };
         const page = (yield* service.readThread(makeScope(), read)).items[0]!;

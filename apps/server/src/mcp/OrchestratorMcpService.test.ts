@@ -1015,6 +1015,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       let finished = false;
       let firstRun = false;
       let pendingRequest: "live" | "message" | null = null;
+      let laterTask = false;
+      let leftRunning: OrchestrationV2ThreadShell["pendingBackgroundTasks"] = [];
       const parentProjection = () =>
         makeThreadProjection(parentThreadId, {
           subagents: [
@@ -1044,7 +1046,18 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
             title: "Child task",
             forkedFrom: { type: "node", nodeId: taskId },
           },
-          runs: [childRun()],
+          runs: laterTask
+            ? [
+                childRun(),
+                makeRun({
+                  id: RunId.make("run:mcp-next-later"),
+                  threadId: childThreadId,
+                  ordinal: 2,
+                  status: "completed",
+                  delegatedTaskId: NodeId.make("node:mcp-next-later-task"),
+                }),
+              ]
+            : [childRun()],
           runtimeRequests:
             pendingRequest === null
               ? []
@@ -1112,6 +1125,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const completed = yield* service.taskStatus(scope, taskId);
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");
+        leftRunning = [{ taskId: "evals", kind: "command", description: "run evals" }];
+        const reported = yield* service.taskStatus(scope, taskId);
+        assert.equal(reported.status, "running");
+        assert.equal(reported.summary, "done");
+        assert.deepEqual(reported.pendingBackgroundTasks, leftRunning);
+
+        // Commands of a later task in the same thread do not reopen this one.
+        laterTask = true;
+        const later = leftRunning;
+        const own = { taskId: "own", kind: "command" as const, runId: childRun().id };
+        for (const untagged of [false, true]) {
+          firstRun = untagged;
+          leftRunning = later;
+          assert.equal((yield* service.taskStatus(scope, taskId)).status, "completed");
+          leftRunning = [...later, own];
+          const mixed = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(mixed.pendingBackgroundTasks, [own]);
+        }
+        firstRun = false;
+        laterTask = false;
+        leftRunning = [];
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
         assert.notProperty(waited, "next");
@@ -1125,7 +1159,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   Effect.succeed(
                     threadId === parentThreadId ? parentProjection() : childProjection(),
                   ),
-                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                getThreadShell: (threadId) =>
+                  Effect.succeed({
+                    ...liveThreadShell(threadId),
+                    pendingBackgroundTasks: leftRunning,
+                  }),
                 getProjectThreadRecords: () => Effect.succeed(childProjection()),
                 waitForThread: () =>
                   Effect.succeed({
@@ -4983,6 +5021,31 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
           assert.include(error.message, "Skipped automatic Bot reply:");
         }
         assert.equal(yield* Ref.get(sent), 0);
+        const arrived: Array<readonly [ThreadId, boolean | undefined]> = [];
+        const tellsNoAnswerCame = (target: typeof settledWorker | typeof ownLinkedWorker) =>
+          Effect.flatMap(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
+            mcp.sendToThread(linkedScope, {
+              threadId: target.id,
+              message: "Nico has not answered your message.",
+              clientRequestId: `fwd:no-answer-${target.id}`,
+              nukoAutoBotReply: true,
+              needsAnswer: false,
+            }),
+          ).pipe(
+            Effect.exit,
+            Effect.provide(
+              service([target], sent, {
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                sendToThread: (input) => {
+                  arrived.push([input.threadId, input.nukoNeedsAnswer]);
+                  return Effect.die("the test ends here");
+                },
+              }),
+            ),
+          );
+        yield* tellsNoAnswerCame(settledWorker);
+        yield* tellsNoAnswerCame(ownLinkedWorker);
+        assert.deepEqual(arrived, [[ownLinkedWorker.id, false]]);
       }),
   );
 

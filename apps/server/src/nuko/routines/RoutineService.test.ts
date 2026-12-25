@@ -19,6 +19,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { nukoIsOwnerMessage } from "../botCreateTool.ts";
+import { morningBriefText } from "../morningBrief.ts";
 import { nukoDreamFallbackMessageId } from "./dreamFallback.ts";
 import { routineChatEvent } from "./handlers.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
@@ -48,9 +49,37 @@ import {
   cheaper,
   run,
   services,
+  signInNeeded,
   routineOf,
   catchUpCycleAfterSkip,
 } from "./RoutineService.testkit.ts";
+
+it.effect("a brief whose facts cannot be read says that sent mail is missing", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const brief = yield* routines.save(
+        { botThreadId: botId, title: "Morning brief", prompt: "Write the brief." },
+        { kind: "bot" },
+      );
+      yield* sql`INSERT INTO nuko_morning_brief (id, task_id, created_at) VALUES (1, ${brief.task.id}, 'now')`;
+      world.bot.botConfig = {
+        enabled: true,
+        muteChildren: false,
+        approvalQuestions: "damaged" as never,
+      };
+      yield* scheduled.runNow({ id: brief.task.id });
+      const prompt = world.launched[0]!.initialMessage!.text;
+      assert.strictEqual(
+        morningBriefText({ kind: "attention", text: "Good morning." }, prompt),
+        "Good morning.\nGap: nothing could be read for this brief, sent mail included",
+      );
+    }),
+  );
+});
 
 it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
   const world = makeRoutineWorld();
@@ -388,6 +417,307 @@ it.effect(
     );
   },
 );
+
+const inbox = Effect.fn(function* (
+  webhookEveryMs?: number,
+  replayKey?: string,
+  prompt = "Answer this message:\n{{body.text}}",
+) {
+  const { routines, scheduled } = yield* services;
+  const { task } = yield* routines.save(
+    {
+      botThreadId: botId,
+      title: "Inbox",
+      prompt,
+      schedule: {
+        type: "webhook",
+        ...(replayKey === undefined ? {} : { dedupe: { replayKey } }),
+      },
+      ...(webhookEveryMs === undefined ? {} : { webhookEveryMs }),
+    },
+    { kind: "user" },
+  );
+  return {
+    task,
+    receive: (text: string, relayDeliveryId?: string, query = "") => {
+      const bodyText = JSON.stringify({ text });
+      return scheduled
+        .triggerWebhook({
+          hookId: task.id,
+          token: task.webhook?.path.split("/").at(-1) ?? "",
+          method: "POST",
+          path: `/api/hooks/${task.id}`,
+          query,
+          headers: { "content-type": "application/json" },
+          body: new TextEncoder().encode(bodyText),
+          bodyText,
+          ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
+        })
+        .pipe(Effect.andThen(TestClock.adjust("1 second")));
+    },
+  };
+});
+const textOf = (world: ReturnType<typeof makeRoutineWorld>, index: number) =>
+  world.launched[index]?.initialMessage?.text ?? "";
+const finishLast = Effect.fn(function* (world: ReturnType<typeof makeRoutineWorld>) {
+  const { routines } = yield* services;
+  const threadId = world.launched.at(-1)!.threadId!;
+  const settled = world.finishRun(threadId, "completed", "NOTHING TO REPORT");
+  yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+});
+const onServer = <A, E>(
+  world: ReturnType<typeof makeRoutineWorld>,
+  body: Effect.Effect<
+    A,
+    E,
+    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
+  >,
+) => body.pipe(Effect.provide(world.layer), Effect.provideService(ServerActivation, Effect.void));
+
+it.effect.each(["keeps running", "stops and starts again"] as const)(
+  "one run handles every event an hourly routine could not take, when the server %s",
+  (server) => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      const events = Effect.gen(function* () {
+        const { receive } = yield* inbox(3_600_000);
+        yield* receive("message one");
+        assert.lengthOf(world.launched, 1);
+        yield* finishLast(world);
+        yield* TestClock.adjust("10 minutes");
+        yield* receive("message two");
+        yield* TestClock.adjust("10 minutes");
+        yield* receive("message three");
+        yield* TestClock.adjust("30 minutes");
+        assert.lengthOf(world.launched, 1);
+      });
+      const afterTheHour = Effect.gen(function* () {
+        yield* TestClock.adjust("11 minutes");
+        assert.lengthOf(world.launched, 2);
+        const text = textOf(world, 1);
+        assert.notInclude(text, "message one");
+        assert.isBelow(text.indexOf("message two"), text.indexOf("message three"));
+        assert.include(text, "An outside event started this run.");
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse((yield* routineRunOwner(sql, world.launched[1]!.threadId!))?.servers);
+        yield* finishLast(world);
+        yield* TestClock.adjust("3 hours");
+        assert.lengthOf(world.launched, 2);
+      });
+      if (server === "keeps running")
+        yield* onServer(world, events.pipe(Effect.andThen(afterTheHour)));
+      else {
+        yield* onServer(world, events);
+        yield* onServer(world, afterTheHour);
+      }
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect("an event that arrives while a run works gets its run when that one ends", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      yield* receive("message one");
+      yield* receive("message two");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      yield* finishLast(world);
+      yield* TestClock.adjust("31 seconds");
+      assert.lengthOf(world.launched, 2);
+      assert.include(textOf(world, 1), "message two");
+      assert.notInclude(textOf(world, 1), "events, from Nuko");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a sender's retry of an event that waits is a duplicate", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox(3_600_000, "{{body.text}}");
+      yield* receive("message one");
+      yield* finishLast(world);
+      yield* receive("message two");
+      yield* TestClock.adjust("5 minutes");
+      yield* receive("message two");
+      yield* TestClock.adjust("61 minutes");
+      assert.lengthOf(world.launched, 2);
+      assert.lengthOf(textOf(world, 1).split("message two"), 2);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect.each(["completed", "failed"] as const)(
+  "two events whose runs end in the same words are both told, the same event once: %s",
+  (outcome) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox();
+        const told = Effect.fnUntraced(function* (event: string, query?: string) {
+          const before = world.sent.length;
+          yield* receive(event, undefined, query);
+          const threadId = world.launched.at(-1)!.threadId!;
+          const ended = world.finishRun(threadId, outcome, "A deploy failed.");
+          yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome });
+          yield* TestClock.adjust("1 minute");
+          return world.sent.slice(before).map((wake) => wake.text);
+        });
+        const first = yield* told("shop build 41");
+        assert.lengthOf(first, 1);
+        assert.match(first[0]!, /shop build 41$/mu);
+        const second = yield* told("blog build 7");
+        assert.lengthOf(second, 1);
+        assert.include(second[0], "blog build 7");
+        assert.notInclude(second[0]!, "shop build 41");
+        assert.lengthOf(yield* told("blog build 7"), 0);
+        const [byQuery] = yield* told("blog build 7", `project=docs&${"x".repeat(400)}`);
+        assert.include(byQuery, "?project=docs");
+        assert.include(byQuery, "blog build 7");
+        if (outcome === "failed") return;
+        const [masked] = yield* told('{"password":"hunter22","build":9}');
+        assert.include(masked, "build:9");
+        assert.notInclude(masked!, "hunter22");
+        const log = "x".repeat(70_000);
+        assert.lengthOf(yield* told(`${log}1`), 1);
+        assert.lengthOf(yield* told(`${log}2`), 1);
+        assert.lengthOf(world.launched, 7);
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
+  "a wake shows no field of an event whose prompt uses a credential: %s",
+  (credential) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox(
+          undefined,
+          undefined,
+          `Log in: {{body.text}} {{${credential}}}`,
+        );
+        yield* receive("opaque-value", undefined, "project=docs");
+        const threadId = world.launched[0]!.threadId!;
+        const ended = world.finishRun(threadId, "completed", "The login failed.");
+        yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+        yield* TestClock.adjust("1 minute");
+        assert.include(world.sent.at(-1)!.text, "?project=docs");
+        assert.notInclude(world.sent.at(-1)!.text, "opaque-value");
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect("a launch the server gave up on leaves its event to one later run", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launch = (command: ThreadLaunchService.ThreadLaunchInput) =>
+      ThreadLaunchService.ThreadLaunchService.pipe(
+        Effect.flatMap((launches) => launches.launch(command)),
+        Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+      );
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        const { receive } = yield* inbox();
+        yield* receive("message one");
+      }),
+    );
+    const cut = world.launched[0]!;
+    yield* sql`UPDATE nuko_routine_runs SET state = 'launching'`;
+    yield* sql`UPDATE nuko_routine_kept_events SET run_id = ${cut.commandId}`;
+    world.threads.delete(cut.threadId!);
+    yield* onServer(world, TestClock.adjust("1 minute"));
+    assert.lengthOf(world.launched, 2);
+    assert.include(textOf(world, 1), "message one");
+    yield* Effect.flip(launch(cut));
+    yield* onServer(world, TestClock.adjust("20 minutes"));
+    assert.lengthOf(world.launched, 2);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("a server stop during a launch loses neither its event nor the one behind it", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    world.hangLaunches(true);
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        const { receive } = yield* inbox();
+        yield* receive("message one");
+        yield* receive("message two");
+        yield* TestClock.adjust("5 minutes");
+        assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_runs`, 1);
+      }),
+    );
+    world.hangLaunches(false);
+    assert.lengthOf(world.launched, 0);
+    yield* onServer(
+      world,
+      Effect.gen(function* () {
+        for (let hour = 0; hour < 3; hour++) {
+          yield* TestClock.adjust("1 hour");
+          yield* finishLast(world);
+        }
+        yield* TestClock.adjust("1 hour");
+      }),
+    );
+    const texts = world.launched.map((_, index) => textOf(world, index)).join("\n");
+    assert.lengthOf(texts.split("message one"), 2);
+    assert.lengthOf(texts.split("message two"), 2);
+    assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("the relay's retry runs when the first try could not read the routine's Bot", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failNextBotProjectionRead();
+      yield* receive("message one", "relay-1");
+      assert.lengthOf(world.launched, 0);
+      yield* receive("message one", "relay-1");
+      yield* TestClock.adjust("20 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
+
+it.effect("an event whose run could not start is tried again until it does", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { receive } = yield* inbox();
+      world.failLaunches(new Error("No space left on device."));
+      yield* receive("message one");
+      assert.lengthOf(world.launched, 0);
+      world.failLaunches(null);
+      yield* TestClock.adjust("16 minutes");
+      assert.lengthOf(world.launched, 1);
+      assert.include(textOf(world, 0), "message one");
+      yield* finishLast(world);
+      yield* TestClock.adjust("1 hour");
+      assert.lengthOf(world.launched, 1);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
 
 it.effect("keeps a routine's task out of other editors and out of bound threads (2)", () => {
   const world = makeRoutineWorld();
@@ -865,7 +1195,11 @@ it.effect(
         );
         yield* scheduled.runNow({ id: routine.task.id });
         const worker = world.launched[0]!.threadId!;
-        const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+        const first = world.finishRun(
+          worker,
+          "completed",
+          "NEEDS OWNER NOW\nVerify is running in the background.",
+        );
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: first.id,
@@ -898,6 +1232,8 @@ it.effect(
         const result = (yield* routineOf(routine.task.id)).lastResult;
         assert.strictEqual(result?.kind, "nothing");
         assert.strictEqual(result?.text, "Merged and verified.");
+        const [run] = (yield* routineOf(routine.task.id)).recentRuns ?? [];
+        assert.isFalse(run?.needsOwnerNow);
         assert.lengthOf(world.sent, 1);
       }),
     );
@@ -966,8 +1302,119 @@ it.effect("keeps the catch-up cycle open when a restart cuts its agent after a s
       status: "failed",
       notices: 1,
     });
+    assert.deepStrictEqual(yield* catchUpCycleAfterSkip("continuation never started"), {
+      status: "failed",
+      notices: 1,
+    });
   }),
 );
+
+const cutByRestart = Effect.fn(function* (world: ReturnType<typeof makeRoutineWorld>) {
+  const { routines, scheduled } = yield* services;
+  const { task } = yield* routines.save(
+    { botThreadId: botId, title: "CI", prompt: "Check CI." },
+    { kind: "user" },
+  );
+  yield* scheduled.runNow({ id: task.id });
+  const worker = world.launched.at(-1)!.threadId!;
+  const cut = world.finishRun(worker, "interrupted", null);
+  const lastResult = routineOf(task.id).pipe(Effect.map((routine) => routine.lastResult));
+  return { routines, worker, cut, lastResult };
+});
+
+it.effect.each(["while the server runs", "after a restart"] as const)(
+  "a routine run whose continuation cannot start ends as failed, with the reason, %s",
+  (when) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+        const failed = world.failContinuationStart(worker, cut, signInNeeded);
+        if (when === "after a restart") yield* routines.reconcile();
+        else {
+          yield* world.domainEventsStarted;
+          yield* world.deliverDomainEvent({
+            type: "run.updated",
+            threadId: worker,
+            payload: { ...failed, completedAt: yield* DateTime.now },
+          } as never);
+        }
+        const result = yield* lastResult;
+        assert.strictEqual(result?.kind, "failed");
+        assert.strictEqual(result?.text, signInNeeded.message);
+        assert.lengthOf(world.sent, 1);
+        yield* routines.reconcile();
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: failed.id,
+          outcome: "failed",
+        });
+        assert.deepStrictEqual(yield* lastResult, result);
+        assert.lengthOf(world.sent, 1);
+      }),
+      when === "after a restart" ? Effect.never : Effect.void,
+    );
+  },
+);
+
+it.effect(
+  "a routine run waits out a continuation's retry, a restart in its backoff included",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+        const failed = world.failContinuationStart(worker, cut, {
+          class: "provider_error",
+          message: "Provider timed out.",
+        });
+        failed.completedAt = yield* DateTime.now;
+        yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
+        assert.isNull(yield* lastResult, "the retry is not written yet");
+        const retry = world.holdRestart(failed.id);
+        yield* TestClock.adjust("1 minute");
+        yield* routines.reconcile();
+        assert.isNull(yield* lastResult, "the retry waits in its backoff");
+        const retried = world.startReportRun(worker, { kind: "system" });
+        retried.restartContinuationOfRunId = failed.id;
+        retry();
+        yield* TestClock.adjust("1 minute");
+        assert.isNull(yield* lastResult, "the retry runs");
+        world.finishRun(worker, "completed", "CI on main is red.");
+        yield* routines.handleRunSettled({ threadId: worker, runId: failed.id, outcome: "failed" });
+        assert.isNull(yield* lastResult, "a late event of the failed start settles nothing");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: retried.id,
+          outcome: "completed",
+        });
+        assert.strictEqual((yield* lastResult)?.text, "CI on main is red.");
+      }),
+    );
+  },
+);
+
+it.effect("a routine run ends as failed when its continuation's retry is never written", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, worker, cut, lastResult } = yield* cutByRestart(world);
+      const failed = world.failContinuationStart(worker, cut, {
+        class: "provider_error",
+        message: "Provider timed out.",
+      });
+      failed.completedAt = yield* DateTime.now;
+      yield* routines.reconcile();
+      assert.isNull(yield* lastResult);
+      yield* TestClock.adjust("3 minutes");
+      yield* routines.reconcile();
+      assert.strictEqual((yield* lastResult)?.text, "Provider timed out.");
+    }),
+  );
+});
 
 it.effect(
   "follows its Bot's model unless overridden, enforces Bot permissions, and preserves rate",

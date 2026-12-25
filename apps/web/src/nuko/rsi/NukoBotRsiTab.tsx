@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   canApproveOrRejectImprovement,
+  canRollbackRsiImprovement,
   formatRsiDelta,
   formatRsiPercent,
   groupPolicyCheckpoints,
@@ -269,6 +270,7 @@ function ImprovementDetailPopover(props: {
   item: RsiImprovement;
   anchor: HTMLElement | null;
   canDecide: boolean;
+  canRollback: boolean;
   busy: boolean;
   onDecide: (decision: "approve" | "reject" | "rollback") => Promise<boolean>;
   onClose: () => void;
@@ -277,7 +279,7 @@ function ImprovementDetailPopover(props: {
   const { item } = props;
   const awaiting = isRsiAwaitingOwnerDecision(item);
   const showApproveReject = canApproveOrRejectImprovement(item);
-  const showRollback = item.stage === "adopted";
+  const showRollback = props.canRollback;
 
   const decide = (decision: "approve" | "reject" | "rollback") => {
     void props.onDecide(decision).then((ok) => {
@@ -516,6 +518,7 @@ function ApprovalRow(props: {
           item={item}
           anchor={rowElement}
           canDecide={props.canDecide}
+          canRollback={false}
           busy={props.busy}
           onDecide={props.onDecide}
           onClose={() => setOpen(false)}
@@ -550,6 +553,7 @@ function ApprovalRow(props: {
 function ExperimentRow(props: {
   item: RsiImprovement;
   canDecide: boolean;
+  canRollback: boolean;
   busy: boolean;
   onDecide: (decision: "approve" | "reject" | "rollback") => Promise<boolean>;
 }) {
@@ -600,6 +604,7 @@ function ExperimentRow(props: {
           item={item}
           anchor={rowElement}
           canDecide={props.canDecide}
+          canRollback={props.canRollback}
           busy={props.busy}
           onDecide={props.onDecide}
           onClose={() => setOpen(false)}
@@ -1062,6 +1067,7 @@ export function NukoBotRsiTab(props: { threadRef: ScopedThreadRef; botName: stri
                   key={item.id}
                   item={item}
                   canDecide={permissions.canDecide}
+                  canRollback={canRollbackRsiImprovement(item, snapshot)}
                   busy={actions.busyIds.has(item.id)}
                   onDecide={(decision) => actions.decideImprovement(item.id, decision)}
                 />

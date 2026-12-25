@@ -3,7 +3,7 @@ import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts/nuko/routines";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { markdownFlowLineLookup } from "@t3tools/shared/markdownChunks";
 
-import { openRoutineParts, routineParts } from "./checklist.ts";
+import { openRoutineParts, reportsBlockedPart, routineParts } from "./checklist.ts";
 
 /** Kept short: the Bot reads it in a wake, and the Routines tab shows it. */
 const ROUTINE_RESULT_MAX_CHARS = 4_000;
@@ -140,6 +140,9 @@ export const stripModelFallback = (text: string, runText: string): string => {
   return text.slice(line.length).trim();
 };
 
+const QUOTING_OPENER =
+  /^\uFEFF?[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<(?=[A-Za-z/!?])|\[\^|>|`{3,}|~{3,})/mu;
+
 /**
  * Whether the reply's last line is the marker, exactly and on its own. A marker inside a code
  * block, quoted, decorated or followed by anything else does not count, so a run cannot be
@@ -148,17 +151,18 @@ export const stripModelFallback = (text: string, runText: string): string => {
 const endsWithMarker = (reply: string): boolean => {
   if (reply === ROUTINE_NOTHING_TO_REPORT) return true;
   if (!reply.endsWith(`\n${ROUTINE_NOTHING_TO_REPORT}`)) return false;
-  // Without any HTML, footnote, fence, quote or list opener, this column-zero line cannot be
-  // quoted/indented code. Ordinary summaries never pay for Markdown parsing.
-  if (
-    !/^\uFEFF? {0,3}(?:<(?=[A-Za-z/!?])|\[\^|>|`{3,}|~{3,}|(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$))/mu.test(
-      reply,
-    )
-  )
-    return true;
+  // Without any HTML, footnote, fence or quote opener, in a list or not, this column-zero line
+  // cannot be quoted/indented code. Ordinary summaries never pay for Markdown parsing.
+  if (!QUOTING_OPENER.test(reply)) return true;
+  const above = reply.slice(0, -ROUTINE_NOTHING_TO_REPORT.length);
+  const blockAbove = above
+    .trimEnd()
+    .split(/\n[ \t\r]*\n/u)
+    .at(-1)!;
+  const text = QUOTING_OPENER.test(blockAbove) ? reply : `${above}\n${ROUTINE_NOTHING_TO_REPORT}`;
   // Relative list indentation and lazy quoted continuations belong to the block
   // parser. Retain the prior fence policy only when its bounded parse is inconclusive.
-  const flow = markdownFlowLineLookup(reply, "top-level")(reply.split(/\r\n|[\r\n]/u).length);
+  const flow = markdownFlowLineLookup(text, "top-level")(text.split(/\r\n|[\r\n]/u).length);
   if (flow === "unknown") {
     return reply.split("\n").filter((line) => /^\s*(?:```|~~~)/u.test(line)).length % 2 === 0;
   }
@@ -197,7 +201,10 @@ const partialChecklistWarning = (parts: ReadonlyArray<string>, reply: string): s
   return `\n\n[Checklist incomplete: not marked Done/Blocked/Skipped: ${missing}]`;
 };
 
-/** A completed run whose final reply ends with the marker line is silent; anything else needs attention. */
+/**
+ * A completed run whose final reply ends with the marker line is silent, whatever parts it leaves
+ * out, unless it says a part is blocked; anything else needs attention.
+ */
 export const classifyRoutineRun = (input: {
   readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
   readonly finalReply: string | null;
@@ -221,17 +228,13 @@ export const classifyRoutineRun = (input: {
       : input.prompt !== undefined
         ? routineParts(input.prompt)
         : [];
-  if (endsWithMarker(rawReply)) {
-    const rest = reply.split("\n").slice(0, -1).join("\n").trim();
-    const warning = rest === "" ? null : partialChecklistWarning(parts, rest);
-    if (warning !== null) {
-      return { kind: "attention", text: clipWithSuffix(rest, warning) };
-    }
-    return { kind: "nothing", text: clip(rest) };
-  }
-  const warning = partialChecklistWarning(parts, reply);
-  if (warning !== null) {
-    return { kind: "attention", text: clipWithSuffix(reply, warning) };
-  }
-  return { kind: "attention", text: clip(reply) };
+  const quiet = endsWithMarker(rawReply);
+  const body = quiet ? reply.split("\n").slice(0, -1).join("\n").trim() : reply;
+  if (quiet && (parts.length < 2 || !reportsBlockedPart(body)))
+    return { kind: "nothing", text: clip(body) };
+  const warning = partialChecklistWarning(parts, body);
+  return {
+    kind: "attention",
+    text: warning === null ? clip(body) : clipWithSuffix(body, warning),
+  };
 };

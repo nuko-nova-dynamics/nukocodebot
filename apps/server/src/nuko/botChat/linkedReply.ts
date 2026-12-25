@@ -23,6 +23,7 @@ export interface NukoLinkedBotReply {
   readonly text: string;
   /** Fixed per run and recipient, so a retried delivery is one message there. */
   readonly requestId: string;
+  readonly needsAnswer?: false | undefined;
 }
 
 /**

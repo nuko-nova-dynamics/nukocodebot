@@ -7,7 +7,7 @@ import {
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { type BotSystemActivityKind, isBotSetupPromptCandidate } from "@t3tools/contracts/bots";
 import { nukoBotToolStatus, type NukoBotStatusIcon } from "@t3tools/shared/nuko/botToolStatus";
-import { mSource, msg, type M } from "gt-i18n";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 export type { NukoBotStatusIcon };
 
@@ -246,12 +246,35 @@ export type NukoBotPresence =
   | { readonly kind: "blocked" }
   | { readonly kind: "thinking" }
   | { readonly kind: "typing" }
+  | { readonly kind: "waiting-on-bots"; readonly action: string }
   | {
       readonly kind: "working";
       readonly action: string;
       readonly icon?: NukoBotStatusIcon;
       readonly rawTool?: string;
     };
+
+export function nukoPresenceWaitingOnBots(
+  presence: NukoBotPresence,
+  bots: ReadonlyArray<{ readonly name: string }>,
+  resolve: M = mSource,
+): NukoBotPresence {
+  const [first, second] = bots;
+  if (presence.kind !== "idle" || first === undefined) return presence;
+  const bot = first.name;
+  const count = bots.length - 1;
+  return {
+    kind: "waiting-on-bots",
+    action:
+      second === undefined
+        ? resolve(msg`Waiting on ${{ bot }}`)
+        : count === 1
+          ? resolve(msg`Waiting on ${{ bot }} and ${{ other: second.name }}`)
+          : resolve(
+              msg`Waiting on ${{ bot }} and ${plural({ count }, { one: part`${{ count }} other`, other: part`${{ count }} others` })}`,
+            ),
+  };
+}
 
 /**
  * Where the Bot's turn stands, for its presence row. After its first tool call a turn stays
@@ -298,21 +321,23 @@ export function nukoBotPresence(input: {
   return input.replying ? { kind: "typing" } : { kind: "thinking" };
 }
 
-/** The avatar pose for a presence: a Bot typing its reply looks up from its work. */
+/** The avatar pose for a presence: a Bot typing its reply or waiting on Bots looks up from its work. */
 export function nukoBotPresencePose(
   presence: NukoBotPresence,
 ): "idle" | "waiting" | "blocked" | "thinking" | "working" {
-  return presence.kind === "typing" ? "idle" : presence.kind;
+  return presence.kind === "typing" || presence.kind === "waiting-on-bots" ? "idle" : presence.kind;
 }
 
 /**
  * What the avatar reacts to: a Bot typing its reply is still busy, so its `done` plays when the
- * turn ends, not when the reply starts.
+ * turn ends, not when the reply starts. One that waits on Bots is not done either.
  */
 export function nukoBotPresenceActivity(
   presence: NukoBotPresence,
 ): "idle" | "waiting" | "blocked" | "thinking" | "working" {
-  return presence.kind === "typing" ? "thinking" : presence.kind;
+  return presence.kind === "typing" || presence.kind === "waiting-on-bots"
+    ? "thinking"
+    : presence.kind;
 }
 
 /** Whether two presences draw the same, so a memoized row can be kept. */

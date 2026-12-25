@@ -414,12 +414,21 @@ export const NukoQuestionsWaiting = Schema.Struct({
       listOnly: Schema.optional(Schema.Boolean),
     }),
   ),
-  /** Newest failed-delivery card when `newest` is null, so Needs you names and can dismiss it. */
+  /** The newest answer that did not reach the Bot, for apps that do not read `failedCards`. */
   failedCard: Schema.optional(
     Schema.Struct({
       questionId: NukoBotQuestionId,
       question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
     }),
+  ),
+  failedCards: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        questionId: NukoBotQuestionId,
+        question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
+        answeredAt: IsoDateTime,
+      }),
+    ),
   ),
 });
 export type NukoQuestionsWaiting = typeof NukoQuestionsWaiting.Type;
@@ -437,6 +446,9 @@ export const NukoProposalsWaiting = Schema.Struct({
   suggestions: Schema.Array(Schema.Struct({ proposalId: Schema.String, createdAt: Schema.String })),
 });
 export type NukoProposalsWaiting = typeof NukoProposalsWaiting.Type;
+
+export const NukoWaitingOnBot = Schema.Struct({ threadId: ThreadId, name: Schema.String });
+export type NukoWaitingOnBot = typeof NukoWaitingOnBot.Type;
 
 export const NukoBotChatStateInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotChatStateInput = typeof NukoBotChatStateInput.Type;
@@ -464,6 +476,7 @@ export const NukoQuestionReplyInput = Schema.Struct({
   threadId: ThreadId,
   questionId: NukoBotQuestionId,
   text: AnswerText,
+  replyId: Schema.optional(Schema.String.check(Schema.isPattern(/^[\w-]{1,64}$/u))),
   client: NukoQuestionAnswerInput.fields.client,
 });
 export type NukoQuestionReplyInput = typeof NukoQuestionReplyInput.Type;
@@ -662,6 +675,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   replyToQuestion: "nuko.botChat.replyToQuestion",
   questionsWaiting: "nuko.botChat.questionsWaiting",
   proposalsWaiting: "nuko.botChat.proposalsWaiting",
+  waitingOnBots: "nuko.botChat.waitingOnBots",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   dismissListedOpenWork: "nuko.botChat.dismissListedOpenWork",
@@ -723,6 +737,12 @@ export const NUKO_BOT_CHAT_RPCS = [
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting, {
     payload: Schema.Struct({}),
     success: Schema.Array(NukoProposalsWaiting),
+    error,
+    stream: true,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.waitingOnBots, {
+    payload: NukoBotChatStateInput,
+    success: Schema.Array(NukoWaitingOnBot),
     error,
     stream: true,
   }),
@@ -833,6 +853,7 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.waitingOnBots]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
@@ -858,6 +879,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.proposalsWaiting]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.waitingOnBots]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: "nukoBotChat",

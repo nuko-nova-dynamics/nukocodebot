@@ -1,6 +1,7 @@
 /** Shared fixtures for botChatLine.test.ts and its moved regression tests. */
 import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { applyNukoBotChainUpdate, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2TurnItem,
@@ -132,6 +133,7 @@ export const world = (
     readonly initialMessagedAt?: string;
     readonly initialMessagePreview?: string;
     readonly seenCommandIds?: ReadonlySet<string>;
+    readonly cards?: ReadonlyArray<NukoBotQuestion>;
   } = {},
 ) => {
   const lines: Array<unknown> = [];
@@ -211,6 +213,7 @@ export const world = (
                 },
         ),
     } as never,
+    (questionId) => Effect.succeed(input.cards?.find((card) => card.questionId === questionId)),
   );
   return { lines, reactor, config: () => config };
 };

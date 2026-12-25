@@ -24,6 +24,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoNeedsOwnersTurn } from "../answersOwnTurn.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { renderOwnerText } from "../owner.ts";
 
@@ -87,12 +88,13 @@ const failure = (message: string) =>
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
 
-const notFromOwner = () =>
-  failure(
+const notFromOwner = (...caller: readonly [...Parameters<typeof nukoCallerTurn>]) =>
+  nukoNeedsOwnersTurn(
+    ...caller,
     renderOwnerText(
       "Only a turn {{owner's}} own message started can change notification settings. Tell {{them}} what you would change and change it when {{they}} {{verb:asks|ask}}.",
     ),
-  );
+  ).pipe(Effect.flatMap(failure));
 
 const settingsOf = (
   botThreadId: ThreadId,
@@ -144,7 +146,8 @@ export const nukoBotNotificationsAction = Effect.fn("Nuko.botNotifications")(fun
   const changes = Object.entries(change).filter(([, value]) => value !== undefined);
   if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
 
-  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner) return yield* notFromOwner();
+  if (!(yield* nukoCallerTurn(threads, callerId)).byOwner)
+    return yield* notFromOwner(threads, callerId);
   if (change.failedNight !== undefined && !chief)
     return yield* failure("Only the chief reports failed nights.");
 

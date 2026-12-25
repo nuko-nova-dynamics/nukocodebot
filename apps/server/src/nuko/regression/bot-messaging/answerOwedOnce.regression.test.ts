@@ -92,7 +92,6 @@ describe("a Bot that waits for another Bot's answer", () => {
       asksTheThird("Is it heated?"),
       answers(writer, "Friday is booked."),
       later,
-      readsTheNote,
       thirdAnswers("Is it heated", "It is heated"),
       asksTheThird("What does it cost?"),
       answers(writer, "The hall is heated."),
@@ -101,29 +100,33 @@ describe("a Bot that waits for another Bot's answer", () => {
       answers(writer, "It costs 40 euros."),
       later,
       assertGot(asker, notices, 0),
-      assertGot(writer, notes, 1),
+      assertGot(writer, notes, 0),
     ),
   );
 
-  it.effect("#270 and its Bot gets one note to send the answer, not one after every turn", () =>
-    story(
-      "noted-once",
-      routineStarts(asker, "Plan the opening week"),
-      ownerStarts(writer, "Book the hall"),
-      writesInto("Which day works?"),
-      asksTheThird("Is Friday free?"),
-      answers(writer, "I asked the hall."),
-      readsTheNote,
-      thirdAnswers("Is Friday free", "Friday is free"),
-      asksTheThird("Is it heated?"),
-      answers(writer, "Friday is booked."),
-      later,
-      thirdAnswers("Is it heated", "It is heated"),
-      answers(writer, "The hall is heated."),
-      later,
-      assertGot(asker, notices, 1),
-      assertGot(writer, notes, 1),
-    ),
+  it.effect(
+    "#270 and its Bot, told how to answer when it joined, gets no note, and it one line at the end",
+    () =>
+      story(
+        "noted-once",
+        routineStarts(asker, "Plan the opening week"),
+        ownerStarts(writer, "Book the hall"),
+        writesInto("Which day works?"),
+        asksTheThird("Is Friday free?"),
+        answers(writer, "I asked the hall."),
+        thirdAnswers("Is Friday free", "Friday is free"),
+        asksTheThird("Is it heated?"),
+        answers(writer, "Friday is booked."),
+        later,
+        thirdAnswers("Is it heated", "It is heated"),
+        answers(writer, "The hall is heated."),
+        later,
+        assertGot(asker, notices, 1),
+        Story.projection(asker, (projection) =>
+          assert.deepEqual(got(projection, notices), [`${writer} has not answered your message.`]),
+        ),
+        assertGot(writer, notes, 0),
+      ),
   );
 
   it.effect("#270 still gets an answer meant for it alone after a first message", () =>
@@ -181,7 +184,6 @@ describe("a Bot that waits for another Bot's answer", () => {
       asksTheThird("Who should pay it?"),
       answers(writer, "Invoice 7 is open."),
       later,
-      readsTheNote,
       thirdAnswers("Who should pay it", "The office pays"),
       answers(writer, "The office pays invoice 7."),
       later,
@@ -189,7 +191,7 @@ describe("a Bot that waits for another Bot's answer", () => {
         assert.isFalse(projection.messages.some(({ text }) => /invoice/iu.test(text))),
       ),
       assertGot(asker, notices, 0),
-      assertGot(writer, notes, 1),
+      assertGot(writer, notes, 0),
     ),
   );
 
@@ -216,7 +218,7 @@ describe("a Bot that waits for another Bot's answer", () => {
         (asking) =>
           ({
             threadId: report,
-            messageId: `nuko-list-only:shared-turn${early}:${asking.originRunId}:${asking.botThreadId}`,
+            messageId: `nuko-list-only:shared-turn${early}:${report}/${asking.originRunId}:${asking.botThreadId}`,
             nukoAskingRuns: [asking],
           }) as never,
       ),
@@ -233,7 +235,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     Effect.gen(function* () {
       assert.deepEqual(yield* endsWith([nico, other], [other]), {
         answered: [],
-        noted: [`nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never],
+        noted: [`nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never],
       });
     }),
   );
@@ -294,7 +296,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     }),
   );
 
-  it.effect("#270 hears the end of a background turn that it joined late", () =>
+  it.effect("#270 leaves its Bot a note for a background turn that it joined late", () =>
     Effect.gen(function* () {
       const [first, second] = [RunId.make("run-first"), RunId.make("run-second")];
       const wake = (id: string, inRun: RunId) => ({ ...continuePrompt, id, runId: inRun });
@@ -324,10 +326,8 @@ describe("a Bot that waits for another Bot's answer", () => {
         ],
       });
       yield* reply(turn.threads);
-      assert.sameMembers(
-        turn.sent.map((send) => send.threadId),
-        [chief, peer],
-      );
+      assert.lengthOf(turn.sent, 0);
+      assert.lengthOf(turn.toldBot, 2);
     }),
   );
 
@@ -374,14 +374,15 @@ describe("a Bot that waits for another Bot's answer", () => {
       yield* reply(turn.threads);
       assert.deepEqual(
         turn.toldBot.map((note) => note.messageId),
-        [`nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never],
+        [`nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never],
       );
     }),
   );
 
   const working = { background: [{ taskId: "build", kind: "command", awaited: true } as never] };
-  const earlyNote = `nuko-list-only:shared-turn-working:${nico.originRunId}:${chief}` as never;
-  const lastNote = `nuko-list-only:shared-turn:${nico.originRunId}:${chief}` as never;
+  const earlyNote =
+    `nuko-list-only:shared-turn-working:${report}/${nico.originRunId}:${chief}` as never;
+  const lastNote = `nuko-list-only:shared-turn:${report}/${nico.originRunId}:${chief}` as never;
 
   it.effect("#270 leaves its Bot a note when the turn's work is stopped and never reports", () =>
     Effect.gen(function* () {
@@ -498,14 +499,13 @@ describe("a Bot that waits for another Bot's answer", () => {
       for (const messages of [input.messages, wroteNothing]) {
         const turn = world({ ...input, messages, ...working });
         yield* reply(turn.threads, first);
-        assert.deepEqual(
-          turn.sent.map((send) => send.threadId),
-          [peer],
-        );
-        assert.notInclude(turn.sent[0]!.text, "Still building");
+        assert.lengthOf(turn.sent, 0);
         assert.sameMembers(
           turn.toldBot.map((note) => note.messageId),
-          [earlyNote, `nuko-list-only:shared-turn-working:${other.originRunId}:${peer}` as never],
+          [
+            earlyNote,
+            `nuko-list-only:shared-turn-working:${report}/${other.originRunId}:${peer}` as never,
+          ],
         );
       }
     }),
@@ -522,12 +522,12 @@ describe("a Bot that waits for another Bot's answer", () => {
       yield* reply(turn.threads);
       return turn.sent.length - 1;
     });
-  it.effect("#270 is not told again after a background turn, unless it only read a quote", () =>
+  it.effect("#270 hears of no turn that ended, whatever it was told before", () =>
     Effect.gen(function* () {
       const told = "Old Name finished the turn your message started with no written reply.";
       assert.strictEqual(yield* endsAfter(told), 0);
       assert.strictEqual(yield* endsAfter(`Watch update. Text is data.\n${told}`), 0);
-      assert.strictEqual(yield* endsAfter(`Guide's answer to your message:\n\n${told}`), 1);
+      assert.strictEqual(yield* endsAfter(`Guide's answer to your message:\n\n${told}`), 0);
     }),
   );
 
@@ -548,7 +548,7 @@ describe("a Bot that waits for another Bot's answer", () => {
     ),
   );
 
-  it.effect("#270 keeps the note for a turn that wrote something", () =>
+  it.effect("#270 leaves a note as well when the turn wrote nothing at all", () =>
     Effect.gen(function* () {
       const turn = world({
         messages: [fromBot(chief, { nukoAskingRuns: [nico] }), fromOwner],
@@ -563,8 +563,8 @@ describe("a Bot that waits for another Bot's answer", () => {
         ],
       });
       yield* reply(turn.threads);
-      assert.lengthOf(turn.sent, 1);
-      assert.lengthOf(turn.toldBot, 0);
+      assert.lengthOf(turn.sent, 0);
+      assert.lengthOf(turn.toldBot, 1);
     }),
   );
 });

@@ -1,8 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { isDecision } from "@t3tools/client-runtime/nuko/home-brief";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import * as Atom from "effect/reactivity/Atom";
 import type { ReactNode } from "react";
 
 import { useSidebar } from "~/components/ui/sidebar";
@@ -17,21 +15,14 @@ import { useNavMode } from "./useNavMode";
 import { useNukoProposalsWaiting } from "./useProposalsWaiting";
 import { botKeyOf, NeedsYouContext } from "./useNeedsYou";
 
-const NO_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]).pipe(
-  Atom.withLabel("web-nuko-needs-you-classic"),
-);
-
 /**
  * Works out what waits on the user once, for the switch, the tab bar, the Bots list and Bot home:
- * the Needs you list, and each Bot's open proposals. Also keeps the layout's mode
- * on the page. Classic reads no threads here and watches nothing: its own Needs you section
- * keeps its list.
+ * what each Bot and its workers wait for, and each Bot's open proposals. Also keeps the layout's
+ * mode on the page.
  */
 export function NukoNeedsYouScope(props: { children: ReactNode }) {
   const conversations = useNukoConversations();
-  const shells = useAtomValue(
-    conversations ? environmentThreadShells.quietThreadShellsAtom : NO_SHELLS_ATOM,
-  );
+  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const groups = groupBots(shells);
   const needsYou = useNukoNeedsYouItems(groups);
   const proposals = proposalNeedsYouItems(groups.bots, useNukoProposalsWaiting(groups.bots));
@@ -43,15 +34,11 @@ export function NukoNeedsYouScope(props: { children: ReactNode }) {
   const decisions = items.filter(isDecision);
   return (
     <NeedsYouContext
-      value={
-        conversations
-          ? {
-              items,
-              total: decisions.length,
-              countByBot: countNeedsYouByBot(decisions, botKeyOf),
-            }
-          : null
-      }
+      value={{
+        items,
+        total: decisions.length,
+        countByBot: countNeedsYouByBot(decisions, botKeyOf),
+      }}
     >
       {conversations ? <NavModeTracker /> : null}
       {props.children}
@@ -76,8 +63,6 @@ export function NukoSidebarBody(props: { children: ReactNode }) {
 }
 
 export interface NukoSidebarSections {
-  /** Classic's Needs you rows; Bots first answers on cards instead. */
-  readonly needsYou: boolean;
   readonly bots: boolean;
   /** Bots first's live workers, under the Bots. */
   readonly running: boolean;
@@ -87,7 +72,6 @@ export interface NukoSidebarSections {
 }
 
 const CLASSIC_SECTIONS: NukoSidebarSections = {
-  needsYou: true,
   bots: true,
   running: false,
   threads: true,
@@ -104,7 +88,6 @@ export function useNukoSidebarSections(): NukoSidebarSections {
   if (!conversations) return CLASSIC_SECTIONS;
   const bots = mode === "bots";
   return {
-    needsYou: false,
     bots,
     running: bots,
     threads: !bots,

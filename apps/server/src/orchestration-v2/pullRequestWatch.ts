@@ -609,10 +609,6 @@ const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "merge-queue-removed": "removed from merge queue",
 };
 
-// nuko: a wake whose only news, on each pull request it covers, is new comments.
-export const isCommentsOnlyPullRequestWake = (summary: string) =>
-  summary.split("; ").every((part) => new RegExp(`^#\\d+: ${SUMMARY.remarks}$`, "u").test(part));
-
 const WATCHING_CLOSING =
   "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and T3 Code wakes you on the next change. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.";
 const WATCHING_CLOSING_PLURAL =

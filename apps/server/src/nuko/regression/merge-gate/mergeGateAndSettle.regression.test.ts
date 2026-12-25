@@ -98,7 +98,6 @@ it("#530 a test-only file named for access is not held", () => {
   expect(
     nukoMergeGate({
       ...accessTest,
-      taskGrant: { kind: "owner" },
       files: [{ path: "convex/crm/linksAccess.ts", additions: 30, deletions: 5 }],
     }).autoMerge,
   ).toBe(false);

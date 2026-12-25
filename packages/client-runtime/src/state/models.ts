@@ -1,6 +1,7 @@
 import { presentNukoBotConfig } from "../nuko/botConfig.ts"; // nuko:
 import {
   backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
   backgroundWorkNeedsUserAction,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
@@ -313,9 +314,17 @@ function terminalRunStatus(status: OrchestrationV2RunStatus): boolean {
   );
 }
 
+/** nuko: a command a child left running after its report is its work too, until it ends. */
+export const runsBackgroundWork = (
+  thread: Pick<OrchestrationV2ThreadShell, "pendingBackgroundTasks">,
+) => (thread.pendingBackgroundTasks ?? []).some((task) => !isPullRequestWatchTask(task));
+
 /** Whether a delegated child's thread is at work now, read the way its own row reads. */
 export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boolean {
-  return threadRuntimeIsActive(shellRuntime(thread)) && thread.blockedOnThreadWait !== true;
+  return (
+    (threadRuntimeIsActive(shellRuntime(thread)) && thread.blockedOnThreadWait !== true) ||
+    runsBackgroundWork(thread) // nuko:
+  );
 }
 
 // Only work the agent waits on holds it: commands and monitors it left running

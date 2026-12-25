@@ -19,6 +19,7 @@ import { NukoApprovalRulesSection } from "../approvalRules/NukoApprovalRules";
 import { NukoBotHomeSection } from "../NukoBotHomeSection";
 import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
 import { NukoBotToolsSection } from "../NukoBotToolsSection";
+import { NukoRemovedMemorySection } from "../memory/NukoRemovedMemorySection";
 import { BotNotificationsSection } from "../notifications/BotNotificationsSection";
 import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotRsiTab, useRsiNeedsAttention } from "../rsi/NukoBotRsiTab";
@@ -179,6 +180,7 @@ export function NukoBotPanel(props: {
           </Tabs.Panel>
           <Tabs.Panel value="growth" keepMounted>
             <NukoBotRsiTab threadRef={props.threadRef} botName={bot.title} />
+            <NukoRemovedMemorySection threadRef={props.threadRef} />
           </Tabs.Panel>
           <Tabs.Panel value="settings" keepMounted>
             <ThreadDetailsSection

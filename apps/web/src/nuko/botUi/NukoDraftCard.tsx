@@ -17,7 +17,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { isElectron } from "~/env";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
@@ -281,12 +281,13 @@ export function NukoDraftCard(props: {
       typed: { to: "", cc: "", bcc: "" },
       replying: false,
       replyText: "",
+      triedReply: null,
       replied: false,
       busy: false,
       error: null,
     }),
   );
-  const { edit, files, typed, replying, replyText, replied, busy, error } = kept.work;
+  const { edit, files, typed, replying, replyText, triedReply, replied, busy, error } = kept.work;
   const setEdit = (next: NukoDraftEdit) => kept.change(() => ({ edit: next }));
   const setFiles = (
     next: (files: ReadonlyArray<NukoDraftCardFile>) => ReadonlyArray<NukoDraftCardFile>,
@@ -356,16 +357,24 @@ export function NukoDraftCard(props: {
   const submitReply = () => {
     const text = replyText.trim();
     if (text === "" || busy) return;
+    const tried = triedReply?.text === text ? triedReply : { id: randomUUID(), text };
+    kept.change(() => ({ triedReply: tried }));
     setBusy(true);
     setError(null);
     void sendReply({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, questionId: props.questionId, text, client: CLIENT },
+      input: {
+        threadId: props.botThreadId,
+        questionId: props.questionId,
+        text,
+        replyId: tried.id,
+        client: CLIENT,
+      },
     })
       .then((result) => {
         if (result._tag === "Success") {
           setReplying(false);
-          setReplyText("");
+          kept.change(() => ({ replyText: "", triedReply: null }));
           setReplied(true);
         } else {
           setError(

@@ -1373,68 +1373,78 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("nuko: isolates tools, plugins, and plugin scans on a nukoNoTools session start", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-brief-run-" });
-      const pluginPath = "./synthetic-inert-brief-plugin";
-      const pluginDirectory = path.resolve(cwd, pluginPath);
-      let pluginScans = 0;
-      const h = yield* makeClaudeHarness({
-        threadId: ThreadId.make("thread-claude-brief-run-turn"),
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, launchArgs: `--plugin-dir ${pluginPath}` },
-        runtimePolicy: { cwd },
-        fileSystem: {
-          ...fileSystem,
-          exists: (candidate) =>
-            candidate.startsWith(`${pluginDirectory}${path.sep}`)
-              ? Effect.succeed(false)
-              : fileSystem.exists(candidate),
-          readDirectory: (directory, options) =>
-            directory === pluginDirectory
-              ? Effect.sync(() => {
-                  pluginScans += 1;
-                  return [];
-                })
-              : fileSystem.readDirectory(directory, options),
-        },
-      });
-      yield* (yield* McpProviderSessions.McpProviderSessions).set(
-        makeMcpSession(h.threadId, {
-          tools: {
-            servers: [
-              {
-                name: "docs",
-                transport: { type: "stdio", command: "npx", args: ["docs-mcp"], env: [] },
-              },
-            ],
-            disabledSkills: [],
-            fingerprint: "a",
-            nukoStrictMcpConfig: true as const,
-            nukoBlockWorkspaceMcpJson: true as const,
-            nukoNoFolderServers: true as const,
-            nukoNoTools: true as const,
+  // Next to an administrator's managed-mcp.json, Claude exits when it is given strict mode.
+  it.effect.each([false, true])(
+    "nuko: isolates tools, plugins, and plugin scans on a nukoNoTools session start (managed MCP: %s)",
+    (managedMcp) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-brief-run-" });
+        const pluginPath = "./synthetic-inert-brief-plugin";
+        const pluginDirectory = path.resolve(cwd, pluginPath);
+        let pluginScans = 0;
+        const h = yield* makeClaudeHarness({
+          threadId: ThreadId.make("thread-claude-brief-run-turn"),
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: `--plugin-dir ${pluginPath} --strict-mcp-config`,
           },
-        }),
-      );
-      yield* h.startTurn("Hello.");
+          runtimePolicy: { cwd },
+          fileSystem: {
+            ...fileSystem,
+            exists: (candidate) =>
+              candidate.startsWith(`${pluginDirectory}${path.sep}`)
+                ? Effect.succeed(false)
+                : candidate.endsWith("managed-mcp.json")
+                  ? Effect.succeed(managedMcp)
+                  : fileSystem.exists(candidate),
+            readDirectory: (directory, options) =>
+              directory === pluginDirectory
+                ? Effect.sync(() => {
+                    pluginScans += 1;
+                    return [];
+                  })
+                : fileSystem.readDirectory(directory, options),
+          },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, {
+            tools: {
+              servers: [
+                {
+                  name: "docs",
+                  transport: { type: "stdio", command: "npx", args: ["docs-mcp"], env: [] },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "a",
+              nukoStrictMcpConfig: true as const,
+              nukoBlockWorkspaceMcpJson: true as const,
+              nukoNoFolderServers: true as const,
+              nukoNoTools: true as const,
+            },
+          }),
+        );
+        yield* h.startTurn("Hello.");
 
-      const openedOptions = h.claude.latestOptions();
-      assert.deepEqual(
-        { plugins: openedOptions?.plugins ?? [], pluginScans },
-        { plugins: [], pluginScans: 0 },
-      );
-      assert.isUndefined(openedOptions?.extraArgs?.["plugin-dir"]);
-      assert.notInclude(JSON.stringify(openedOptions), pluginPath);
-      assert.equal(openedOptions?.permissionMode, "bypassPermissions");
-      assert.deepEqual(openedOptions?.tools, []);
-      assert.isUndefined(openedOptions?.mcpServers);
-      assert.isTrue(openedOptions?.strictMcpConfig);
-      assert.isUndefined(openedOptions?.allowedTools);
-      const settings = openedOptions?.settings;
-      assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
-    }).pipe(Effect.provide(layerAdapterTest)),
+        const openedOptions = h.claude.latestOptions();
+        assert.deepEqual(
+          { plugins: openedOptions?.plugins ?? [], pluginScans },
+          { plugins: [], pluginScans: 0 },
+        );
+        assert.isUndefined(openedOptions?.extraArgs?.["plugin-dir"]);
+        assert.notInclude(JSON.stringify(openedOptions), pluginPath);
+        assert.equal(openedOptions?.permissionMode, "bypassPermissions");
+        assert.deepEqual(openedOptions?.tools, []);
+        assert.isUndefined(openedOptions?.mcpServers);
+        assert.strictEqual(openedOptions?.strictMcpConfig, managedMcp ? undefined : true);
+        assert.deepEqual(openedOptions?.disallowedTools, ["mcp__*"]);
+        assert.isUndefined(openedOptions?.extraArgs?.["strict-mcp-config"]);
+        assert.isUndefined(openedOptions?.allowedTools);
+        const settings = openedOptions?.settings;
+        assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
+      }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   // regression: #20413 malformed append-system-prompt / --settings launch args fail before opening
@@ -5033,6 +5043,136 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // nuko: a finished background command, then Claude's own turn about it, which names no prompt.
+  const startClaudesOwnTurn = Effect.fn("ClaudeAdapter.test.startClaudesOwnTurn")(function* (
+    h: ClaudeHarness,
+    namesPrompts = true,
+  ) {
+    yield* h.startTurn("Run the build.");
+    yield* h.claude.emitAndWait(wakeTaskStarted);
+    yield* h.claude.emitAndWait(
+      F.result({
+        result: "Building.",
+        ...(namesPrompts ? { userMessageUuid: h.claude.promptUuid(0) } : {}),
+      }),
+    );
+    yield* h.awaitTerminal(1);
+    yield* h.claude.emitAndWait(wakeNotification);
+    yield* h.claude.emitAndWait(F.init());
+    yield* h.awaitContinuation(1);
+  });
+  const lastSteerStatus = (h: ClaudeHarness) => h.harness.eventsOf("steer.updated").at(-1)?.status;
+
+  // nuko:
+  it.effect.each([
+    { arrives: "in the second the turn ends", namesPrompts: true },
+    { arrives: "while the closing turn still answers", namesPrompts: true },
+    { arrives: "in the second a process's first named turn ends", namesPrompts: false },
+  ] as const)(
+    "answers a message that comes $arrives in that same run",
+    ({ arrives, namesPrompts }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h, namesPrompts);
+        const wake = yield* h.startWakeTurn();
+        const closes = h.claude.emitAndWait(F.assistantText("Waiting for the review."));
+        if (arrives !== "while the closing turn still answers") yield* closes;
+        yield* h.steerTurn(wake, "The review approved it.", { creationSource: "server" });
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "queued"));
+        if (arrives === "while the closing turn still answers") yield* closes;
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
+        );
+        yield* h.harness.awaitMatchingEvent(() => lastSteerStatus(h) !== undefined);
+        assert.lengthOf(h.harness.terminals(), 1);
+        assert.equal(lastSteerStatus(h), "pending");
+
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAndWait(F.assistantText("Pushing it.", { userMessageUuids: [uuid] }));
+        yield* h.claude.emitAndWait(F.result({ result: "Pushing it.", userMessageUuid: uuid }));
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+        assert.include(h.harness.assistantText(), "Pushing it.");
+        assert.equal(lastSteerStatus(h), "completed");
+        assert.lengthOf(h.continuationRequests, 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko:
+  it.effect("counts a turn Claude just began by itself as work until it ends", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* startClaudesOwnTurn(h);
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+      yield* h.startWakeTurn();
+      yield* h.claude.emitAndWait(F.assistantText("Build passed."));
+      yield* h.claude.emitAndWait(
+        F.result({ result: "Build passed.", origin: { kind: "task-notification" } }),
+      );
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko:
+  it.effect.each(
+    (["process exits", "answer fails", "Bot is stopped"] as const).flatMap((cut) => [
+      { cut, calledATool: false, status: "pending" as const },
+      { cut, calledATool: true, status: "completed" as const },
+    ]),
+  )(
+    "a message Claude started is $status when the $cut (calledATool=$calledATool)",
+    ({ cut, calledATool, status }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h);
+        const wake = yield* h.startWakeTurn();
+        yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
+        );
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        const starts = (index: number, content_block: Record<string, unknown>) =>
+          h.claude.emitAndWait(
+            F.streamDelta({ type: "content_block_start", index, content_block }),
+          );
+        yield* h.claude.emitAndWait(
+          F.streamDelta({ type: "message_start", message: { id: "msg_push", usage: {} } }),
+        );
+        yield* starts(0, { type: "thinking", thinking: "", signature: "" });
+        yield* starts(1, { type: "text", text: "" });
+        if (calledATool)
+          yield* starts(2, { type: "tool_use", id: "toolu-push", name: "Bash", input: {} });
+        if (cut === "process exits") {
+          yield* h.claude.endStream;
+        } else if (cut === "answer fails") {
+          yield* h.claude.emitAndWait(F.assistantError("server_error"));
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "API Error: 500",
+              isError: true,
+              apiErrorStatus: 500,
+              terminalReason: "api_error",
+              userMessageUuid: uuid,
+            }),
+          );
+        } else {
+          yield* h.runtime.interruptTurn({
+            providerThread: h.lastProviderThread(),
+            providerTurnId: h.lastProviderTurn().id,
+          });
+        }
+        assert.equal(
+          (yield* h.awaitTerminal(2)).status,
+          cut === "Bot is stopped" ? "interrupted" : "failed",
+        );
+        assert.equal(lastSteerStatus(h), status);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "places a post-stream assistant steer echo before its streamed reply, after an intervening peer reply",
     () =>
@@ -5900,7 +6040,11 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     returned("result", "call"),
   ];
   const messageSent = [said("one"), answered("a", {}), attached("tip"), said("two")];
-  const makeSafetyHarness = (query: FakeClaudeQueryOptions = {}, exited?: Effect.Effect<void>) =>
+  const makeSafetyHarness = (
+    query: FakeClaudeQueryOptions = {},
+    exited?: Effect.Effect<void>,
+    files: Partial<FileSystem.FileSystem> = {},
+  ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const environment = yield* savedClaudeHome();
@@ -5908,6 +6052,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       const sessionIds = [NATIVE_SESSION, "22222222-2222-4222-8222-222222222222"];
       const h = yield* makeClaudeHarness({
         environment,
+        fileSystem: { ...fileSystem, ...files },
         modelSelection: chosen,
         nukoQueryRunner: (runner) => ({
           ...runner,
@@ -6066,6 +6211,117 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.lengthOf(h.harness.terminals(), 1);
       assert.lengthOf(h.claude.offers(), 2);
       assert.include(yield* send("What is next?"), "already run: Write");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("nuko: gives back the room of a mid-turn message that a safety stop removed", () =>
+    Effect.gen(function* () {
+      const { h, stop, reply, nextPrompt } = yield* makeSafetyHarness();
+      const turn = yield* h.startTurn("Send the note.");
+      yield* nextPrompt;
+      const used = () =>
+        h.lastProviderThread().nativeMetadata?.claudeAttachmentBudget?.bytesUsed ?? 0;
+      yield* h.steerTurn(turn, "x".repeat(50_000));
+      yield* nextPrompt;
+      const source_uuid = h.claude.promptUuid(1);
+      yield* stop(
+        [
+          ...stepTaken,
+          attached("steer", { type: "queued_command", commandMode: "prompt", source_uuid }),
+        ],
+        step,
+      );
+      assert.include(yield* nextPrompt, "ask for it again");
+      assert.equal((yield* reply()).status, "completed");
+      assert.isAbove(used(), 0);
+      assert.isBelow(used(), 50_000);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { rewrite: "works", metadata: { trigger: "auto" } },
+    {
+      rewrite: "fails",
+      metadata: {
+        trigger: "auto",
+        preservedMessages: { anchorUuid: "summary", uuids: ["call", "result"] },
+      },
+    },
+  ])(
+    "nuko: text removed at a compaction stays out of the session when its rewrite $rewrite",
+    ({ rewrite, metadata }) =>
+      Effect.gen(function* () {
+        const { h, stop, send, reply, nextPrompt } = yield* makeSafetyHarness(
+          {},
+          undefined,
+          rewrite === "works" ? {} : { rename: () => Effect.die(new Error("disk full")) },
+        );
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* send("Send the note.");
+        const compactMetadata = {
+          trigger: "auto",
+          preservedMessages: { anchorUuid: "summary", uuids: ["call", "result"] },
+        };
+        yield* stop(
+          [
+            ...stepTaken,
+            { ...boundary, compactMetadata },
+            said("summary", { isCompactSummary: true }),
+          ],
+          step,
+        );
+        yield* nextPrompt;
+        const reopened = h.claude.latestOptions();
+        assert.equal(reopened?.resumeSessionAt, "summary");
+        const home = String(reopened?.env?.CLAUDE_CONFIG_DIR);
+        const saved = yield* fileSystem.readFileString(
+          `${home}/projects/-workspace/${NATIVE_SESSION}.jsonl`,
+        );
+        const rows = saved
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        assert.deepEqual(rows.find(({ uuid }) => uuid === "boundary").compactMetadata, metadata);
+        assert.lengthOf(rows, 6 + refusal().length);
+        assert.equal((yield* reply()).status, "completed");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("nuko: a refusal in a cancelled wake does not stop the next one", () =>
+    Effect.gen(function* () {
+      const { h, send, reply } = yield* makeSafetyHarness();
+      const second = { taskId: "task-second", toolUseId: "tool-second" };
+      yield* send("Run both in the background.");
+      yield* h.claude.emitAll([
+        F.init(),
+        echoed(h),
+        wakeTaskStarted,
+        F.taskStarted({
+          ...second,
+          description: "Second build",
+          isBackgrounded: true,
+          taskType: "local_bash",
+        }),
+        turnOneResult,
+      ]);
+      yield* h.awaitTerminal(1);
+      yield* h.claude.emitAll([wakeNotification, F.init()]);
+      const cancelled = yield* h.awaitContinuation(1);
+      yield* cancelled.onRunEndedWithoutStarting!();
+      yield* h.claude.emitAll(refusedTurn);
+      yield* h.claude.emitAll([
+        F.taskNotification({ ...second, summary: "Second build passed" }),
+        F.init(),
+        F.assistantText("The second build passed.", { model: chosen.model }),
+        wakeResult,
+      ]);
+      yield* h.awaitContinuation(2);
+      yield* h.startWakeTurn(undefined, { providerThread: h.lastProviderThread() });
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+      assert.equal(h.claude.processCount(), 1);
+      assert.deepEqual(safetyLines(h), []);
+      yield* send("What is next?");
+      assert.equal((yield* reply()).status, "completed");
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

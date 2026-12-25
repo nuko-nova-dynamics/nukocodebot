@@ -22,6 +22,7 @@ import {
   nukoTurnRunIds,
 } from "./botChat/sharedTurn.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
+import { nukoHoldsCardAnswer } from "./ownerJoins.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 
 export const NUKO_SEND_CHOICE_DESCRIPTION =
@@ -62,7 +63,11 @@ export const nukoAdvertiseSendChoice = <S>(tool: string, schema: S): S => {
       ...properties,
       mode: { ...mode, enum: mode.enum.filter((value) => value !== "auto") },
     },
-    required: [...(required ?? []).filter((name) => name !== "mode"), "mode"],
+    required: [
+      ...(required ?? []).filter((name) => name !== "mode"),
+      "mode",
+      ...(tool === "t3_bot_message" ? ["needsAnswer"] : []),
+    ],
   };
 };
 
@@ -169,6 +174,7 @@ export const nukoSendNowRefusal = (
     providerTurnCapabilities(projection, target)?.activeSteeringAcceptsAttachments === false
   )
     return "turn";
+  if (nukoHoldsCardAnswer(projection, targetRunId)) return "owner";
   if (command.nukoBotGroup !== undefined) {
     const { groupId, conversationId } = command.nukoBotGroup;
     const opener = projection.messages.find((message) => message.id === target.userMessageId);
@@ -182,7 +188,8 @@ export const nukoSendNowRefusal = (
     (run) => run.status === "queued" && run.steerWhenReadyRunId === targetRunId,
   );
   const inTurn = new Set<RunId | null>([targetRunId, ...joining.map((run) => run.id)]);
-  const isPrivate = (target.nukoVisibility ?? "private") === "private";
+  const isPrivate =
+    (target.nukoVisibility ?? "private") === "private" || target.nukoShowsByCardOnly === true;
   if (
     !isPrivate ||
     projection.messages.some((message) => inTurn.has(message.runId) && nukoIsOwnerMessage(message))
@@ -259,7 +266,7 @@ export const nukoDeliveryNote = (
         run.queueHeld === true
           ? "The queue is on hold, for example after a stop. This runs once the queue goes on."
           : run.nukoWaitsFor === undefined
-            ? "It runs as a turn of its own after the current one."
+            ? "It runs after the current turn, together with what other threads queued by then."
             : WAITS[run.nukoWaitsFor]
       }`;
   }

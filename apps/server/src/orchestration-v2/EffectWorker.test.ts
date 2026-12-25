@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -36,6 +37,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -81,6 +83,7 @@ function makeExecutorLayer(input: {
   ).pipe(Layer.provide(baseRuntime));
   const overrides = Layer.mergeAll(
     decoratedThreads,
+    IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
     ServerSettings.layerTest(
       input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},
     ),
@@ -120,7 +123,7 @@ function makeExecutorLayer(input: {
     ),
   );
   return Layer.fresh(EffectWorker.layerExecutor).pipe(
-    Layer.provide(Layer.merge(baseRuntime, overrides)),
+    Layer.provide(Layer.mergeAll(baseRuntime, overrides, layerDatabase)), // nuko: the executor saves notices
   );
 }
 
