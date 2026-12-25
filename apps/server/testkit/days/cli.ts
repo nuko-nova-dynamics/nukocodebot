@@ -7,7 +7,7 @@ import * as NodeUtil from "node:util";
 
 import * as Effect from "effect/Effect";
 
-import { compareDays, type SavedDay, whyNotComparable } from "./compare.ts";
+import { compareDays, savedDaysIn, whyNotComparable } from "./compare.ts";
 import type { PlayedDay, PlayedStep } from "./day.ts";
 import type { Failure } from "./judge.ts";
 import { planOf } from "./plan.ts";
@@ -146,12 +146,6 @@ const print = (day: Day) => {
   }
 };
 
-const readDays = (file: string): ReadonlyArray<SavedDay> =>
-  NodeFS.readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line));
-
 const main = async () => {
   const { positionals, values } = NodeUtil.parseArgs({
     args: process.argv.slice(2).filter((arg) => arg !== "--"),
@@ -165,13 +159,18 @@ const main = async () => {
   });
   const [before, after] = positionals;
   if (values.compare && before !== undefined && after !== undefined) {
-    const files = [readDays(before), readDays(after)] as const;
-    const why = whyNotComparable(files);
-    if (why !== undefined) {
+    const [earlier, later] = [before, after].map((file) =>
+      savedDaysIn(NodeFS.readFileSync(file, "utf8")),
+    );
+    const why =
+      earlier === undefined || later === undefined
+        ? "a line is not a saved day"
+        : whyNotComparable([earlier, later]);
+    if (earlier === undefined || later === undefined || why !== undefined) {
       console.log(`Not comparable: ${why}.`);
       return 2;
     }
-    const { compared, newlyFailing, noLongerFailing, notCompared } = compareDays(...files);
+    const { compared, newlyFailing, noLongerFailing, notCompared } = compareDays(earlier, later);
     for (const { seed, found } of newlyFailing)
       for (const { check, way } of found) console.log(`day ${seed}: ${check}, ${way}`);
     console.log(
@@ -209,5 +208,5 @@ if (process.argv[2] === "--player") await playJobs();
 else
   process.exitCode = await main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
-    return 1;
+    return 2;
   });

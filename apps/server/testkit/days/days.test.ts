@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { compareDays, whyNotComparable } from "./compare.ts";
+import { compareDays, savedDaysIn, whyNotComparable } from "./compare.ts";
 import { makeLedger } from "./owed.ts";
 import { shorten } from "./shorten.ts";
 
@@ -76,7 +76,8 @@ describe("what reaches a turn", () => {
     ledger.arrivals.set("QU1", BOT).set("PR2", BOT);
     ledger.closes(ledger.starts("run-1", OTHER, "Your message still waits: Question QU1X?"));
     const note = "Note: Stop also stopped watching these pull requests:\n- #2 (site-PR2X)";
-    ledger.starts("run-2", BOT, `${note}\n\nUser message:\nQuestion QU1X?`);
+    const deferred = `Another Bot answered while you worked.\n\n${note}`;
+    ledger.starts("run-2", BOT, `${deferred}\n\nUser message:\nQuestion QU1X?`);
     assert.isFalse(ledger.cameAgainAfterItsAnswer("QU1"));
     assert.lengthOf(ledger.turnsReachedBy("QU1"), 1);
     assert.lengthOf(ledger.turnsReachedBy("PR2"), 0);
@@ -141,4 +142,12 @@ it("refuses to compare days that were not played the same way", () => {
   assert.isDefined(whyNotComparable([[day(1, false)], [day(1, true)]]));
   assert.isDefined(whyNotComparable([[day(1, false), day(1, false)], [day(1, false)]]));
   assert.isDefined(whyNotComparable([[], [day(1, false)]]));
+  assert.lengthOf(savedDaysIn(`${JSON.stringify(day(1, false))}\n`) ?? [], 1);
+  for (const line of [
+    "null",
+    "{",
+    '{"seed":1,"stops":false,"found":[{}]}',
+    '{"seed":1,"found":[]}',
+  ])
+    assert.isUndefined(savedDaysIn(line));
 });

@@ -37,7 +37,7 @@ interface Result {
 
 const MARK = /\b(OW|RT|QU|RE|BG|WA|DE|WK|CB|RU|PR|BU|AN|TK)(\d+)X\b/g;
 
-const NOTES_IN_FRONT = /^(?:Note: .*(?:\n- .*)*\n*)+/;
+const NOTE = /(?<=^|\n\n)Note: .*(?:\n- .*)*/g;
 
 const NEWS: Readonly<Record<string, string>> = {
   OW: "owner",
@@ -175,12 +175,13 @@ export const makeLedger = () => {
 
   const receives = (turn: Turn, received: string, how: "startedWith" | "joinedBy") => {
     const said = received.split("\n\n[Earlier in this chat,")[0]!;
-    const goesOnWithStoppedWork =
-      said.includes("background work was cancelled before it finished") &&
-      said.includes("Continue where you left off");
-    const notes = goesOnWithStoppedWork ? "" : (NOTES_IN_FRONT.exec(said)?.[0] ?? "");
-    for (const mark of marksIn(notes)) namedInNotes.add(`${mark} ${turn.thread}`);
-    const text = said.slice(notes.length);
+    const goesOn = said.includes("Continue where you left off");
+    const [inFront] = said.split("\n\nUser message:\n");
+    const notes = (inFront!.match(NOTE) ?? []).filter(
+      (note) => !(goesOn && note.includes("background work was cancelled before it finished")),
+    );
+    for (const mark of notes.flatMap(marksIn)) namedInNotes.add(`${mark} ${turn.thread}`);
+    const text = notes.reduce((left, note) => left.replace(note, ""), said);
     turn.mustAnswerItself.push(...askersToAnswer(text));
     const news = [
       ...cardMarksIn(text),

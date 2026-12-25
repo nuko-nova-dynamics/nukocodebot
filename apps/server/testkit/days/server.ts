@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
+  OrchestratorMcpFailure,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -15,6 +16,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -39,6 +41,7 @@ import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
 import { pullRequestWatchMessage } from "../../src/orchestration-v2/pullRequestWatch.ts";
 import * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
+import { StepFailed } from "../story/Report.ts";
 import { Story } from "../story/Story.ts";
 
 const layerConfig = ServerConfig.layerTest(process.cwd(), { prefix: "nuko-days-" }).pipe(
@@ -48,6 +51,10 @@ const layerCards = Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).p
   Layer.provide(Layer.mergeAll(layerConfig, NodeServices.layer, NodeCrypto.layer)),
 );
 const layerCheckBacks = CheckBackService.layer.pipe(Layer.provide(Layer.mock(CheckBackProbes)({})));
+
+const isToolFailure = Schema.is(OrchestratorMcpFailure);
+/** Starts the message of a tool call that the server answers with no. */
+export const REFUSED = "The server says no";
 
 export type Sender =
   | { readonly at: "here"; readonly thread: ThreadId; readonly bot: boolean }
@@ -105,6 +112,11 @@ const callsTool = <A, E>(
   }).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, callerOf(sender)),
     Effect.provide(OwnerChat.layerMcpService),
+    Effect.mapError((error) =>
+      isToolFailure(error) && error.code !== "orchestration_error"
+        ? new StepFailed({ message: `${REFUSED}: ${error.message}` })
+        : error,
+    ),
   );
 
 export const sends = (

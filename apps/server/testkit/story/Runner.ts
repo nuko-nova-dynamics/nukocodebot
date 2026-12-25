@@ -297,7 +297,8 @@ const run = Effect.fn("Story.run")(function* (
                 failsAfter(DRIVEN_STEP_TIMEOUT, `"${describeStep(one)}"`),
               );
             if (unasserted !== undefined) {
-              return yield* new StepFailed({ message: unasserted.error });
+              const type = lastOutcome?._tag === "Rejected" ? lastOutcome.error._tag : "rejected";
+              return yield* new StepFailed({ message: `${type}: ${unasserted.error}` });
             }
           },
           Effect.ensuring(

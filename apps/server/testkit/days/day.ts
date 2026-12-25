@@ -56,7 +56,15 @@ const launcherOfLinked = (worker: string): ThreadId | undefined => BOTS[Number(w
 
 const CHIEF_REVIEWS = ["answer", "answer", "pass it on", "leave it"];
 const MOST_TURNS_AT_THE_END = 240;
-const SERVER_SAYS_NO = /\bOrchestrator\w*(?:Failure|Error)\b/;
+const REJECTIONS = [
+  "CommandRejected",
+  "CommandPreviouslyRejected",
+  "NewerMessage",
+  "ProviderSelectionBusy",
+  "SteerBlockedByQuestion",
+  "SubagentThreadReadOnly",
+  "ThreadMoved",
+].map((type) => `Orchestrator${type}Error: `);
 const COMPACTION = /^(compaction|owner's command)$/;
 const QUIET_WAITS = ["2 seconds", "2 minutes", "15 minutes", "16 minutes"] as const;
 
@@ -108,7 +116,8 @@ const playsOut = (story: LiveStory, day: Day, steps: ReadonlyArray<DayStep>) => 
       Effect.as(true),
       Effect.catchCause((cause) => {
         const why = Cause.pretty(cause).split("\n")[0]!.slice(0, 200);
-        if (!SERVER_SAYS_NO.test(why)) return Effect.failCause(cause);
+        if (![Server.REFUSED, ...REJECTIONS].some((no) => why.includes(no)))
+          return Effect.failCause(cause);
         return Effect.sync(() => {
           refused.push(`${what}: ${why}`);
           note(`    refused: ${why}`);

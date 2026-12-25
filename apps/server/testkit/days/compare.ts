@@ -7,16 +7,33 @@ export interface SavedDay {
   readonly found: ReadonlyArray<Pick<Failure, "check" | "way">>;
 }
 
+const isSavedDay = (line: unknown): line is SavedDay => {
+  const { found, seed, stops, unplayed } = (line ?? {}) as Partial<SavedDay>;
+  return (
+    Number.isSafeInteger(seed) &&
+    typeof stops === "boolean" &&
+    (unplayed === undefined || typeof unplayed === "string") &&
+    Array.isArray(found) &&
+    found.every((failure) => typeof failure?.check === "string" && typeof failure.way === "string")
+  );
+};
+
+/** Undefined when a line is not a saved day. */
+export const savedDaysIn = (text: string): ReadonlyArray<SavedDay> | undefined => {
+  try {
+    const lines: ReadonlyArray<unknown> = text
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line));
+    return lines.every(isSavedDay) ? lines : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const whyNotComparable = (files: ReadonlyArray<ReadonlyArray<SavedDay>>) => {
   for (const days of files) {
     if (days.length === 0) return "a file has no days";
-    if (
-      days.some(
-        ({ found, seed, stops }) =>
-          !Number.isSafeInteger(seed) || typeof stops !== "boolean" || !Array.isArray(found),
-      )
-    )
-      return "a line is not a saved day";
     if (new Set(days.map(({ seed }) => seed)).size < days.length) return "a seed is saved twice";
   }
   return new Set(files.flat().map(({ stops }) => stops)).size > 1
