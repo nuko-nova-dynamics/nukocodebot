@@ -17,6 +17,7 @@ import {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -695,6 +696,31 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       `;
       yield* storesOldTexts;
       assert.deepStrictEqual(yield* values(bot, alone), { "Nothing new.": null });
+    }),
+  );
+
+  // Regression for #483
+  it.effect("#483 stores old turns of a busy Bot in a gap between two of its turns", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const bot = yield* newBot("busy");
+      const old = yield* startRun(bot, "owner");
+      yield* play(bot, old, [{ text: "On it." }, { end: "completed" }]);
+      yield* sql`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_remove(payload_json, '$.nukoShows') WHERE run_id = ${old}
+      `;
+      yield* sql`DELETE FROM nuko_old_texts_stored`.pipe(Effect.ignore);
+      const working = yield* startRun(bot, "owner");
+      yield* play(bot, working, [{ text: "Working.", phase: "commentary" }]);
+      const run = yield* Effect.forkChild(makeNukoStoreOldTexts(sql, store)());
+      yield* TestClock.adjust("1 minute");
+      assert.deepStrictEqual(yield* values(bot, old), { "On it.": null });
+      yield* play(bot, working, [{ end: "completed" }]);
+      yield* TestClock.adjust("1 minute");
+      yield* Fiber.join(run);
+      assert.deepStrictEqual(yield* values(bot, old), { "On it.": "answer" });
     }),
   );
 

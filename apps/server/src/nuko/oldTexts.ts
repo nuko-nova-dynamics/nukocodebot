@@ -24,7 +24,9 @@ type Text = Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message
 
 const TURNS_AT_A_TIME = 25;
 const PAUSE = "50 millis";
-const WAIT_FOR_A_TURN = "1 minute";
+const LOOK_FOR_A_GAP = "2 seconds";
+
+type TurnValues = ReadonlyArray<readonly [id: string, shows: NukoShows]>;
 
 const entryOf = (item: OrchestrationV2TurnItem): OldChatEntry | null => {
   switch (item.type) {
@@ -147,22 +149,15 @@ export const makeNukoStoreOldTexts = (
       finalAnswerOnlyRunIds: botFinalAnswerOnlyRunIds(projection),
       ...(setupPromptId === undefined ? {} : { setupPromptId }),
     });
-    return turns.map(({ run, texts, rule, setup }) => ({
-      runId: run.id,
-      values: texts.map((text) => {
-        const inChat = setup || known.has(run.id) || joined.has(run.id);
+    return turns.map(({ run, texts, rule, setup }): TurnValues => {
+      const inChat = setup || known.has(run.id) || joined.has(run.id);
+      return texts.map((text) => {
         const value = rule.get(text.id);
-        const shows: NukoShows =
-          inChat && chat.shown.has(text.messageId)
-            ? value === "also"
-              ? "also"
-              : "answer"
-            : value === "bot" || chat.toBots.has(text.messageId)
-              ? "bot"
-              : "kept";
-        return { id: text.id, shows };
-      }),
-    }));
+        if (inChat && chat.shown.has(text.messageId))
+          return [text.id, value === "also" ? "also" : "answer"];
+        return [text.id, value === "bot" || chat.toBots.has(text.messageId) ? "bot" : "kept"];
+      });
+    });
   });
 
   const isWorking = (threadId: ThreadId) =>
@@ -170,27 +165,26 @@ export const makeNukoStoreOldTexts = (
       .getThreadRecords(threadId, ["runs"], { latestRunLimit: 5 })
       .pipe(Effect.map(({ runs }) => runs.some((run) => nukoTurnEnd(run.status) === "running")));
 
-  const storeOf = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const turns = yield* valuesOf(threadId);
-    for (let at = 0; at < turns.length; at += TURNS_AT_A_TIME) {
-      yield* sql.withTransaction(
-        Effect.forEach(
-          turns.slice(at, at + TURNS_AT_A_TIME).flatMap(({ values }) => values),
-          ({ id, shows }) => sql`
-            UPDATE orchestration_v2_projection_turn_items
-            SET payload_json = json_set(payload_json, '$.nukoShows', ${shows})
-            WHERE turn_item_id = ${id} AND json_extract(payload_json, '$.nukoShows') IS NULL
-          `,
-          { discard: true },
-        ),
-      );
-      yield* Effect.sleep(PAUSE);
-    }
-    yield* sql`INSERT OR IGNORE INTO nuko_old_texts_stored (thread_id, at) VALUES (${threadId}, ${DateTime.formatIso(yield* DateTime.now)})`;
-  });
+  const store = (values: ReadonlyArray<readonly [id: string, shows: NukoShows]>) => sql`
+    UPDATE orchestration_v2_projection_turn_items
+    SET payload_json = json_set(payload_json, '$.nukoShows', text.value)
+    FROM json_each(${JSON.stringify(Object.fromEntries(values))}) AS text
+    WHERE turn_item_id = text.key AND json_extract(payload_json, '$.nukoShows') IS NULL
+  `;
+
+  const markDone = (what: string) =>
+    Effect.flatMap(
+      DateTime.now,
+      (now) => sql`
+        INSERT OR IGNORE INTO nuko_old_texts_stored (thread_id, at)
+        VALUES (${what}, ${DateTime.formatIso(now)})
+      `,
+    );
 
   return Effect.fn("nuko.storeOldTexts")(function* () {
-    yield* sql`CREATE TABLE IF NOT EXISTS nuko_old_texts_stored (thread_id TEXT PRIMARY KEY, at TEXT NOT NULL)`;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS nuko_old_texts_stored (thread_id TEXT PRIMARY KEY, at TEXT NOT NULL)
+    `;
     const [all] = yield* sql`SELECT 1 FROM nuko_old_texts_stored WHERE thread_id = 'all'`;
     if (all !== undefined) return;
     const bots = yield* sql<{ readonly id: ThreadId }>`
@@ -198,16 +192,23 @@ export const makeNukoStoreOldTexts = (
       WHERE json_extract(payload_json, '$.botConfig.enabled') = 1
         AND thread_id NOT IN (SELECT thread_id FROM nuko_old_texts_stored)
     `;
-    let waiting = bots.map(({ id }) => id);
-    while (waiting.length > 0) {
-      const busy: ThreadId[] = [];
-      for (const id of waiting) {
-        if (yield* isWorking(id)) busy.push(id);
-        else yield* storeOf(id);
+    const left = new Map<ThreadId, ReadonlyArray<TurnValues>>();
+    for (const { id } of bots) left.set(id, yield* valuesOf(id));
+    while (left.size > 0) {
+      let wrote = false;
+      for (const [id, turns] of left) {
+        if (turns.length === 0) {
+          yield* markDone(id);
+          left.delete(id);
+        } else if (!(yield* isWorking(id))) {
+          yield* store(turns.slice(0, TURNS_AT_A_TIME).flat());
+          left.set(id, turns.slice(TURNS_AT_A_TIME));
+          wrote = true;
+          yield* Effect.sleep(PAUSE);
+        }
       }
-      waiting = busy;
-      if (busy.length > 0) yield* Effect.sleep(WAIT_FOR_A_TURN);
+      if (!wrote && left.size > 0) yield* Effect.sleep(LOOK_FOR_A_GAP);
     }
-    yield* sql`INSERT OR IGNORE INTO nuko_old_texts_stored (thread_id, at) VALUES ('all', ${DateTime.formatIso(yield* DateTime.now)})`;
+    yield* markDone("all");
   });
 };
