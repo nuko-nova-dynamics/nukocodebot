@@ -203,9 +203,9 @@ describe("the owner types the answer to the one open approval", () => {
   it.effect.each([
     { text: "Yes", decision: "accept" },
     { text: "  yes ", decision: "accept" },
-    { text: "YES!", decision: "accept" },
+    { text: "YES", decision: "accept" },
     { text: "No", decision: "decline" },
-    { text: "no.", decision: "decline" },
+    { text: " nO", decision: "decline" },
   ] as const)('"$text" presses the button, and the Bot still reads it', ({ text, decision }) =>
     story("typed-counts")(
       ...ownerWasAsked,
@@ -218,10 +218,18 @@ describe("the owner types the answer to the one open approval", () => {
     ),
   );
 
-  it.effect.each(["yes, go ahead", "ok", "yes but", "Yes..", "Yes?", "yes!!", "si"])(
-    '"%s" still needs the button',
-    (text) =>
-      story("typed-other-words")(...ownerWasAsked, types(text), stillWaits(), botReads(text)),
+  it.effect.each([
+    "yes, go ahead",
+    "ok",
+    "yes but",
+    "Yes.",
+    "Yes!",
+    "No.",
+    "Yes?",
+    '"Yes"',
+    "yes yes",
+  ])('"%s" still needs the button', (text) =>
+    story("typed-other-words")(...ownerWasAsked, types(text), stillWaits(), botReads(text)),
   );
 
   it.effect.each<{ readonly why: string; readonly message: Partial<OwnerMessage> }>([

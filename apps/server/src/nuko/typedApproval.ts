@@ -24,7 +24,7 @@ type Message = Extract<OrchestrationV2Command, { readonly type: "message.dispatc
 const DELIVERY_WATCH = "15 minutes";
 
 const typedDecision = (text: string): NukoTypedDecision | undefined => {
-  const word = /^(yes|no)[.!]?$/i.exec(text.trim())?.[1]?.toLowerCase();
+  const word = /^ *(yes|no) *$/i.exec(text)?.[1]?.toLowerCase();
   return word === undefined ? undefined : word === "yes" ? "accept" : "decline";
 };
 
