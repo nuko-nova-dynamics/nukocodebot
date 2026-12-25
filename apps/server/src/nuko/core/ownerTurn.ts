@@ -506,11 +506,39 @@ export const makeNukoOwnerTurn = Effect.fn("Nuko.makeOwnerTurn")(function* (deps
     const latest = latestExecutedRun(rows.runs);
     if (latest === null || latest.providerInstanceId === instanceId)
       return yield* nukoLimitedUntil({ ...rows, modelSelection, workedSince });
-    const all = yield* projectionStore.getThreadRecords(rows.thread.id, ["runs", "turnItems"], {
+    const threadId = rows.thread.id;
+    const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["error"],
     });
-    const runs = all.runs.filter((run) => run.providerInstanceId === instanceId);
-    return yield* nukoLimitedUntil({ ...all, runs, modelSelection, workedSince });
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const limitedRunIds = new Set(
+      turnItems.flatMap((item) =>
+        item.type === "error" &&
+        item.runId !== null &&
+        item.failure.class === "usage_limit" &&
+        item.failure.resetAt != null &&
+        Date.parse(item.failure.resetAt) > now
+          ? [item.runId]
+          : [],
+      ),
+    );
+    const limited = yield* Effect.forEach(limitedRunIds, (id) =>
+      projectionStore.getRun(threadId, id),
+    );
+    const last = limited
+      .flatMap((run) => (run?.providerInstanceId === instanceId ? [run] : []))
+      .toSorted((left, right) => left.ordinal - right.ordinal)
+      .at(-1);
+    if (last === undefined) return undefined;
+    const ranSince = yield* deps.sql`
+      SELECT 1 FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${threadId} AND ordinal > ${last.ordinal} AND status <> 'queued'
+        AND provider_instance_id = ${instanceId}
+        AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+      LIMIT 1
+    `;
+    if (ranSince.length > 0) return undefined;
+    return yield* nukoLimitedUntil({ runs: [last], turnItems, modelSelection, workedSince });
   });
 
   const plannedFor = Effect.fnUntraced(function* (rows: OwnerRows) {

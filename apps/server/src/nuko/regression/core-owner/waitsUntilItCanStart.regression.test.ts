@@ -3,6 +3,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { Step } from "../../../../testkit/story/Step.ts";
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import { messagesBot, QUEUE } from "../bot-messaging/ownerChat.testkit.ts";
 import {
@@ -82,6 +83,49 @@ describe("what the owner writes while nothing can start", () => {
       Story.turnStarts(bot, /And the menu/, { model: "other" }),
       joins(/And the poster/),
       done,
+    ),
+  );
+});
+
+const onCodex = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
+const onTheOther = { instanceId: ProviderInstanceId.make("other"), model: "claude-opus-5-5" };
+
+// Regression for c596b6fa5e3
+describe("a provider at its limit, after a turn on another one", () => {
+  it.effect("c596b6fa5e3 still keeps the owner's message for it until the reset", () =>
+    Story.make({
+      name: "limit-behind-another-provider",
+      openEnded: true,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: { reportsSteerAcceptance: true },
+        other: { driver: "claudeAgent", reportsSteerAcceptance: true },
+      },
+    })(
+      Story.when(Thread.create(bot, { title: bot, bot: true })),
+      Story.when(Thread.send(bot, "Check the deploy")),
+      Story.turnStarts(bot, /Check the deploy/),
+      Story.emit(
+        Provider.turnFailed(bot, {
+          message: "Usage limit reached",
+          class: "usage_limit",
+          resetInMs: 60 * 60_000,
+        }),
+      ),
+      Story.when(Thread.send(bot, "And the menu?", { modelSelection: onTheOther })),
+      Story.call(Provider.unloadThread, { threadId: bot }),
+      Story.succeed(Provider.unloadThread),
+      Story.turnStarts(bot, /And the menu/),
+      Story.emit(Provider.assistantMessage(bot, "Done.")),
+      Story.emit(Provider.turnCompleted(bot)),
+      Story.advance("5 seconds"),
+      Story.when(
+        Thread.send(bot, "And the poster?", { deliveryIntent: "auto", modelSelection: onCodex }),
+      ),
+      Story.advance("10 minutes"),
+      assertWaits("And the poster?") as Step,
+      Story.advance("1 hour"),
+      Story.turnStarts(bot, /And the poster/),
     ),
   );
 });
