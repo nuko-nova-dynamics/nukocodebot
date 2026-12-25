@@ -660,7 +660,7 @@ const layerBase: Layer.Layer<
     // nuko: "read" commits with the start of the provider's turn, so a crash between never sends twice
     const nukoReadWithTheStart = makeNukoReadWithTheStart(sql, projectionStore);
     const nukoStampRunVisibility = makeNukoRunVisibility(sql, projectionStore); // nuko:
-    const nukoStampTexts = makeNukoStampTexts(sql, projectionStore); // nuko:
+    const nukoStampTexts = makeNukoStampTexts(sql, projectionStore);
     const readStoredProviderThread = Effect.fnUntraced(function* (id: ProviderThreadId) {
       const rows = yield* sql<{ readonly payload_json: string }>`
         SELECT payload_json

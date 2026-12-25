@@ -1,12 +1,16 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { botChatRunIds, botFinalAnswerOnlyRunIds } from "@t3tools/contracts/bots";
 import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
-import type { OrchestrationV2ConversationMessage, OrchestrationV2Run, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
@@ -65,7 +69,7 @@ const isWritten = (item: OrchestrationV2TurnItem): item is Text =>
   item.type === "assistant_message" && item.text.trim() !== "";
 
 export const makeNukoStoreOldTexts = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getThreadRecords">,
 ) => {
   const valuesOf = Effect.fnUntraced(function* (threadId: ThreadId) {

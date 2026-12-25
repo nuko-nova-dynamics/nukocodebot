@@ -1,10 +1,20 @@
-import { EventId, type RunId, type ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  EventId,
+  type RunId,
+  type ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import { isBotSetupPromptCandidate } from "@t3tools/contracts/bots";
 import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
-import type { OrchestrationV2ConversationMessage, OrchestrationV2DomainEvent, OrchestrationV2Run, OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { readNukoChatRunIds } from "./nukoChatRunIds.ts";
@@ -24,11 +34,12 @@ type Projections = Pick<
   "findThread" | "getThreadRecords" | "getTurnItem"
 >;
 
-const INPUTS: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+export const NUKO_INPUTS = [
   "user_message",
   "notification",
   "user_input_request",
-]);
+] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
+const INPUTS: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set(NUKO_INPUTS);
 const CUT: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "failed",
   "interrupted",
@@ -87,9 +98,11 @@ export const nukoRunItems = Effect.fnUntraced(function* <E>(
   threadId: ThreadId,
   runId: RunId,
   changed: ReadonlyMap<TurnItemId, OrchestrationV2TurnItem> = new Map(),
+  types?: ReadonlyArray<OrchestrationV2TurnItem["type"]>,
 ) {
   const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,
+    ...(types === undefined ? {} : { turnItemTypes: types }),
   });
   const items = new Map(turnItems.map((item) => [item.id, item]));
   for (const [id, item] of changed) items.set(id, item);
@@ -108,7 +121,7 @@ export const nukoRunItems = Effect.fnUntraced(function* <E>(
   });
 });
 
-export const makeNukoStampTexts = (sql: SqlClient, projections: Projections) => {
+export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projections) => {
   const bots = new Map<ThreadId, boolean>();
   const undecided = new Set<TurnItemId>();
 
