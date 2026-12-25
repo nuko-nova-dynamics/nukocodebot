@@ -1,8 +1,8 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
-export const ensureOrderNames = (sql: SqlClient) => sql`
+export const ensureOrderNames = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_order_names (
     bot_thread_id TEXT NOT NULL,
     order_id TEXT NOT NULL,
@@ -12,7 +12,7 @@ export const ensureOrderNames = (sql: SqlClient) => sql`
 `;
 
 export const nameOrder = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   order: string,
   name: string,
@@ -21,7 +21,7 @@ export const nameOrder = (
   VALUES (${botThreadId}, ${order}, ${name})
 `;
 
-export const namedOrder = (sql: SqlClient, botThreadId: ThreadId, order: string) =>
+export const namedOrder = (sql: SqlClient.SqlClient, botThreadId: ThreadId, order: string) =>
   sql<{ readonly name: string }>`
     SELECT name FROM nuko_order_names WHERE bot_thread_id = ${botThreadId} AND order_id = ${order}
   `.pipe(Effect.map(([row]) => row?.name));

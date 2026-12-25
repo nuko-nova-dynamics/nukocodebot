@@ -1,11 +1,10 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { trustedContinuationSourceRunId } from "../botTurnNote.ts";
 import { workersBehindMessages } from "../constitution/carriedOrder.ts";
@@ -30,7 +29,9 @@ interface TurnRecords<E> {
   >;
 }
 
-export const ensureCardOrders = Effect.fn("NukoCardOrders.ensure")(function* (sql: SqlClient) {
+export const ensureCardOrders = Effect.fn("NukoCardOrders.ensure")(function* (
+  sql: SqlClient.SqlClient,
+) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_card_orders (
       bot_thread_id TEXT NOT NULL,
@@ -79,7 +80,7 @@ const turnStart = Effect.fnUntraced(function* <E>(
 });
 
 const workersBehind = Effect.fnUntraced(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   starter: OrchestrationV2ConversationMessage,
 ) {
@@ -94,7 +95,7 @@ const workersBehind = Effect.fnUntraced(function* (
 });
 
 const orderBehind = Effect.fn("NukoCardOrders.orderBehind")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   starter: OrchestrationV2ConversationMessage,
 ) {
@@ -110,7 +111,7 @@ const orderBehind = Effect.fn("NukoCardOrders.orderBehind")(function* (
 });
 
 export const orderOfTurn = Effect.fn("NukoCardOrders.orderOfTurn")(function* <E>(
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   records: TurnRecords<E>,
   botThreadId: ThreadId,
   latest: RunId,
@@ -135,7 +136,7 @@ export const ownerOrderInTurn = Effect.fn("NukoCardOrders.ownerOrderInTurn")(fun
 });
 
 export const fileUnderOrder = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   threadId: string,
   order: string,
@@ -153,7 +154,7 @@ interface Worker {
 }
 
 export const recordCardOrder = Effect.fn("NukoCardOrders.record")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   worker: Worker,
   from: { readonly order: string; readonly byOwner: boolean } | null,
   startsJob: boolean,
@@ -182,7 +183,7 @@ export const recordCardOrder = Effect.fn("NukoCardOrders.record")(function* (
 });
 
 export const recordLaunch = Effect.fn("NukoCardOrders.recordLaunch")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   { botThreadId, environmentId, threadId }: Worker,
   order: string,
   at: string,
@@ -201,7 +202,7 @@ export const recordLaunch = Effect.fn("NukoCardOrders.recordLaunch")(function* (
 
 export const markOwnWork = Effect.fn("NukoCardOrders.markOwnWork")(
   function* (
-    sql: SqlClient,
+    sql: SqlClient.SqlClient,
     input: { readonly ownWork?: boolean | undefined },
     { botThreadId, environmentId, threadId }: Worker,
   ) {

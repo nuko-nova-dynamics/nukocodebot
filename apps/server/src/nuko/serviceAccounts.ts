@@ -1,4 +1,4 @@
-import { BOT_FILE_MAX_CHARS, type BotNote, type BotNoteSummary } from "@t3tools/contracts";
+import { BOT_FILE_MAX_CHARS, type BotNote, type BotNoteSummary } from "@t3tools/contracts/bots";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

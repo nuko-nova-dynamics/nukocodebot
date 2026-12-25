@@ -1,15 +1,12 @@
-import {
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  StandbyError,
-  StandbyHandBack,
-  StandbyExchange,
-  type OrchestrationV2Run,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { StandbyError } from "@t3tools/contracts/nuko/standby";
+import { StandbyHandBack, StandbyExchange } from "@t3tools/contracts/nuko/standbyChat";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import { handBackContext, handBackEntries } from "./handBackPrompt.ts";
 
@@ -20,18 +17,22 @@ const encodeExchange = Schema.encodeSync(Schema.fromJsonString(StandbyExchange))
 const HISTORY_BYTES = 1024 * 1024;
 
 // The database remains authoritative. The index keeps bot turns with no pending import off the SQL path.
-const pendingByDatabase = new WeakMap<SqlClient, Map<ThreadId, number>>();
-export const hasPendingHandBack = (sql: SqlClient, bot: ThreadId) =>
+const pendingByDatabase = new WeakMap<SqlClient.SqlClient, Map<ThreadId, number>>();
+export const hasPendingHandBack = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   pendingByDatabase.get(sql)?.has(bot) === true;
 
-export function acknowledgeStandbyContext(sql: SqlClient, bot: ThreadId, through: number) {
+export function acknowledgeStandbyContext(
+  sql: SqlClient.SqlClient,
+  bot: ThreadId,
+  through: number,
+) {
   const pending = pendingByDatabase.get(sql);
   const latest = pending?.get(bot);
   if (latest !== undefined && latest <= through) pending?.delete(bot);
 }
 
 export const ensureHandBackTables = Effect.fn("Standby.ensureHandBackTables")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
 ) {
   yield* sql`CREATE TABLE IF NOT EXISTS nuko_standby_hand_backs (
     seq INTEGER PRIMARY KEY, bot TEXT NOT NULL, hand_back_id TEXT NOT NULL,
@@ -59,7 +60,7 @@ export const ensureHandBackTables = Effect.fn("Standby.ensureHandBackTables")(fu
 
 /** Called while applying the same transaction as the successful, fenced terminal event. */
 export const recordStandbyReceipt = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   run: Pick<OrchestrationV2Run, "status" | "threadId" | "nukoStandbyThrough">,
 ) =>
   run.status !== "completed" || run.nukoStandbyThrough === undefined
@@ -69,7 +70,7 @@ export const recordStandbyReceipt = (
       ON CONFLICT(bot) DO UPDATE SET through=max(through,excluded.through)`.pipe(Effect.asVoid);
 
 export const importHandBack = Effect.fn("Standby.importHandBack")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   bot: ThreadId,
   record: StandbyHandBack,
 ) {
@@ -107,7 +108,7 @@ export const importHandBack = Effect.fn("Standby.importHandBack")(function* (
 }, Effect.uninterruptible);
 
 export const readHandBackHistory = Effect.fn("Standby.readHandBackHistory")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   bot: ThreadId,
 ) {
   let before = Number.MAX_SAFE_INTEGER;
@@ -140,7 +141,7 @@ export const readHandBackHistory = Effect.fn("Standby.readHandBackHistory")(func
   return exchanges.reverse();
 });
 
-const historyRowsAfter = (sql: SqlClient, bot: ThreadId, through: number) =>
+const historyRowsAfter = (sql: SqlClient.SqlClient, bot: ThreadId, through: number) =>
   sql<{ seq: number; quoted: string }>`SELECT seq,quoted FROM nuko_standby_history_parts
     WHERE bot=${bot} AND seq>${through} ORDER BY seq LIMIT 64`;
 
@@ -161,7 +162,7 @@ function fitHistory(
 }
 
 export const readHandBackBatch = Effect.fn("Standby.readHandBackBatch")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   bot: ThreadId,
   through: number,
   room: number,
@@ -171,7 +172,7 @@ export const readHandBackBatch = Effect.fn("Standby.readHandBackBatch")(function
 
 export const readHandBackPrompt = Effect.fn("Standby.readHandBackPrompt")(
   function* <E>(
-    sql: SqlClient,
+    sql: SqlClient.SqlClient,
     bot: ThreadId,
     userText: string,
     context: readonly string[],

@@ -3,12 +3,12 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  NukoRsiError,
   ProjectId,
-  ProviderInstanceId,
   ScheduledTaskId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { NukoRsiError } from "@t3tools/contracts/nuko/rsi";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

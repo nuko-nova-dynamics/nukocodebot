@@ -1,4 +1,4 @@
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { botSessionInstructions } from "../bots/botInstructions.ts";

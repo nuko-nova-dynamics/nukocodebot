@@ -4,7 +4,7 @@ import {
   nukoWorkerLineState,
   type NukoWorkerLineState,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useMessages } from "gt-react";
 import {
   ChevronDownIcon,

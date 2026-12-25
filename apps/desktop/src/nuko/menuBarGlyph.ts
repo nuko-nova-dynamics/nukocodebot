@@ -1,4 +1,4 @@
-import type { NukoMenuBarBotState } from "@t3tools/contracts";
+import type { NukoMenuBarBotState } from "@t3tools/contracts/nuko/menuBar";
 
 // The glyph is drawn on a 16-unit grid and scaled to the pixel size asked for.
 const GRID = 16;

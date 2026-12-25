@@ -1,4 +1,7 @@
-import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import type {
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+} from "@t3tools/contracts/scheduledTask";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { mSource, msg, part, plural, type Msg } from "gt-react-native";
 

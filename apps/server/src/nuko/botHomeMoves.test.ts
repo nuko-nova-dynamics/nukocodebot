@@ -1,15 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import {
-  type ApplicationStoredEvent,
-  EnvironmentId,
-  EventId,
-  type MilestoneEvent,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Command,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { EnvironmentId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";

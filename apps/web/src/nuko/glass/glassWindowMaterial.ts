@@ -1,4 +1,4 @@
-import type { DesktopBridge } from "@t3tools/contracts";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 
 type GlassWindowBridge = Pick<DesktopBridge, "setGlassWindow">;
 type MaterialRoot = Pick<HTMLElement, "dataset">;

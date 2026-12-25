@@ -1,6 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useState } from "react";
 
 import { NukoBotChatStyles } from "~/nuko/botUi/NukoBotChat";

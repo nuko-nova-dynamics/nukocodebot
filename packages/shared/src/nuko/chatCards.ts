@@ -3,7 +3,7 @@ import {
   type NukoBotQuestionAnswer,
   type NukoMemorySave,
   nukoQuestionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 
 const NUKO_MEMORY_ENGINE_NAMES = {
   hindsight: "Hindsight",

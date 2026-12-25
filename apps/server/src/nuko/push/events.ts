@@ -1,8 +1,12 @@
-import { botAvatarLook, nukoIsBot, type BotAvatarChoice } from "@t3tools/contracts";
 import {
   type EnvironmentId,
-  isListedThreadLineage,
-  isProviderNativeSubagentThread,
+  RuntimeRequestId,
+  type ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { botAvatarLook, type BotAvatarChoice, type ThreadBotConfig } from "@t3tools/contracts/bots";
+import { nukoIsBot, nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import {
   nukoApprovalIsForPerson,
   nukoApprovalOffers,
   nukoAlertInterruption,
@@ -10,7 +14,6 @@ import {
   type NukoBotMessagePriority,
   nukoBotMessageKind,
   nukoBotMessageListOnly,
-  nukoBotMessagePreview,
   nukoBotMessageUrgent,
   nukoBreaksQuietHours,
   nukoCardCameWithMessage,
@@ -18,17 +21,17 @@ import {
   type NukoInterruptionLevel,
   type NukoNotifyKind,
   nukoNotifyDecision,
-  type NukoOpenWorkOutcome,
   type NukoQuietHours,
+} from "@t3tools/contracts/nuko/notifications";
+import type { NukoOpenWorkOutcome } from "@t3tools/contracts/nuko/openWork";
+import {
+  isListedThreadLineage,
+  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
-  RuntimeRequestId,
-  type ScheduledTaskId,
-  type ThreadBotConfig,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -38,7 +41,7 @@ import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoIsPluginUserInput } from "../pluginUserInput.ts";
 
@@ -416,7 +419,10 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
 
   const readCurrent = Effect.fn("NukoPushEvents.readCurrent")(function* (
     candidate: Candidate,
-  ): Effect.fn.Return<CurrentItem | null, ProjectionStore.ProjectionStoreV2Error | SqlError> {
+  ): Effect.fn.Return<
+    CurrentItem | null,
+    ProjectionStore.ProjectionStoreV2Error | SqlError.SqlError
+  > {
     const now = yield* Clock.currentTimeMillis;
     const thread = yield* projection.getThreadShell(candidate.threadId);
     if (!isLiveThread(thread)) return null;

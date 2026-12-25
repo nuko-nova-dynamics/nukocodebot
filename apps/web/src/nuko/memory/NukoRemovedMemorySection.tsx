@@ -1,9 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   NukoRsiMemoryCleanupEntry,
   NukoRsiUndoMemoryCleanupResult,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import { recentCleanupKey } from "@t3tools/shared/nuko/memoryCleanup";
 import { T, useGT } from "gt-react";
 import { CheckIcon, Undo2Icon } from "lucide-react";

@@ -5,9 +5,9 @@ import {
   hasRelayRoute,
 } from "@t3tools/client-runtime/connection";
 import { nukoBotHostUnreachable } from "@t3tools/client-runtime/nuko/bot-failure";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
