@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -13,6 +13,7 @@ import {
 } from "../../constitution/store.ts";
 import type { HandedJob } from "../../constitution/handedOrder.ts";
 import type { OwnerAnswer } from "../../pullRequests/ownerAnswers.ts";
+import { keepOffTheRecord, resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
 import {
@@ -33,6 +34,7 @@ import {
 } from "./mergeHold.testkit.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
+beforeEach(resetMemoryControlStoreForTest);
 
 type World = ReturnType<typeof makeHoldWorld>;
 
@@ -479,8 +481,10 @@ describe("an order handed to a worker the Bot already has", () => {
         play((world) =>
           Effect.gen(function* () {
             yield* ownWork(world);
-            const words = how === "off the record" ? `Off the record: ${ORDER}` : ORDER;
-            yield* world.says("owner", harbor, "turn-4", words, pm(4));
+            const id = MessageId.make("message:the-order");
+            yield* world.says("owner", harbor, "turn-4", ORDER, pm(4), { id });
+            if (how === "off the record")
+              yield* keepOffTheRecord({ threadId: harbor, id, sentAtMs: pm(4) });
             yield* world.endTurn;
             const report =
               how === "forwarded inline"

@@ -29,6 +29,7 @@ import {
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
 } from "./memory/controlRules.ts";
+import { privateMomentsNote } from "./memory/offTheRecord/privateMoments.ts";
 import { factWords } from "./memory/hygiene.ts";
 import { stripMemoryEnvelope } from "./memory/scope.ts";
 import { maskSecretsIn } from "./memory/secrets.ts";
@@ -55,7 +56,9 @@ Drop tool output and worker text that is already saved in notes or memory; keep 
   const tombstones = formatForgetTombstonesForCompaction(
     listActiveControlRules(botThreadId, { modes: ["forget"] }),
   );
-  return tombstones === null ? base : `${base}\n${tombstones}`;
+  return [base, tombstones, privateMomentsNote(botThreadId)]
+    .filter((part) => part !== null)
+    .join("\n");
 };
 
 /** Claude Code takes the instructions as one prompt; keep it well under a screen of text. */
@@ -100,9 +103,12 @@ export const nukoIdleCompactionMinTokens = (
 // so a flush written before an owner change still counts.
 const PRE_COMPACT_FLUSH_HEADER = "[Pre-compaction memory flush, from Nuko]";
 
-export const nukoPreCompactionFlushText = (): string =>
-  renderOwnerText(`${PRE_COMPACT_FLUSH_HEADER}
+export const nukoPreCompactionFlushText = (botThreadId?: ThreadId): string => {
+  const flush = renderOwnerText(`${PRE_COMPACT_FLUSH_HEADER}
 This chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember (include scope and source for service/account/machine rules) or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message {{owner}}. When done, reply FLUSHED.`);
+  const privateMoments = botThreadId === undefined ? null : privateMomentsNote(botThreadId);
+  return privateMoments === null ? flush : `${flush}\n${privateMoments}`;
+};
 
 /** Minimum remaining prompt-cache TTL required to run a silent flush turn before `/compact`. */
 const NUKO_PRE_COMPACTION_MIN_MARGIN_MS = 45_000;
@@ -271,7 +277,7 @@ export const nukoCompactionCommand = (input: {
         ),
         messageId: MessageId.make(`${PRE_COMPACT_FLUSH_PREFIX}${input.thread.id}:${input.runId}`),
         threadId: input.thread.id,
-        text: nukoPreCompactionFlushText(),
+        text: nukoPreCompactionFlushText(input.thread.id),
         attachments: [],
         createdBy: "agent" as const,
         creationSource: "server" as const,

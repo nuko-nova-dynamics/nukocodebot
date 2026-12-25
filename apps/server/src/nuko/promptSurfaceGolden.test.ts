@@ -23,6 +23,7 @@ import { BotService } from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import { OrchestratorMcpService } from "../mcp/OrchestratorMcpService.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
@@ -41,6 +42,8 @@ import type {
 import type { ConstitutionStore } from "./constitution/store.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "./maintenanceStatus.ts";
 import { BotHistorySearchService } from "./memory/HistorySearchService.ts";
+import { offTheRecordHandlers } from "./memory/offTheRecord/handler.ts";
+import { OffTheRecordToolkit } from "./memory/offTheRecord/tool.ts";
 import { registerBotMemoryTools } from "./memory/register.ts";
 import { OpenWork } from "./openWork/OpenWorkService.ts";
 import { hasOwnerTokens, ownerWords, setNukoOwner } from "./owner.ts";
@@ -150,6 +153,7 @@ const layerNukoTools = Layer.mergeAll(
       validBanks: true,
     },
   }),
+  McpHttpServer.toolkitRegistration(OffTheRecordToolkit, offTheRecordHandlers),
   McpHttpServer.toolkitRegistration(
     NukoThreadMove.ThreadMoveToolkit,
     NukoThreadMove.threadMoveToolHandlers,
@@ -162,6 +166,7 @@ const layerNukoTools = Layer.mergeAll(
       Layer.mock(BotHistorySearchService)({}),
       Layer.mock(BotService)({}),
       Layer.mock(CheckBackService)({}),
+      Layer.mock(EventSinkV2)({}),
       Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
       Layer.mock(OpenWork)({}),
       Layer.mock(OrchestratorMcpService)({}),

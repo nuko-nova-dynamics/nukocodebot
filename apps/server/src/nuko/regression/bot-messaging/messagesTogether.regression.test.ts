@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { beforeEach, assert, describe, it } from "@effect/vitest";
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NukoBotTurn } from "@t3tools/contracts/nuko/botTurnNote";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -13,6 +13,9 @@ import { nukoAttestedTurn } from "../../botTurnNote.ts";
 import { orderBehindMessages } from "../../constitution/carriedOrder.ts";
 import { ensureOpenWorkTable } from "../../openWork/openWorkStore.ts";
 import { answers, createsBots, linkedTurnEnds, messagesBot, QUEUE } from "./ownerChat.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const bot = Thread.ref("bot-guide");
 const other = Thread.ref("bot-studio");

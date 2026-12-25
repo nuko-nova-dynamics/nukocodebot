@@ -16,6 +16,7 @@ Write or run an eval when a change affects what a model sees or does: agent inst
 | [workflow-authoring](workflow-authoring/) | Whether a model writes a working workflow file from the `t3-workflows` skill alone.                  |
 | [approval-rules](nuko/approval-rules/)    | Whether the approval rule check keeps Ask-first ahead of Allow and ignores injected action text.     |
 | [bot-asks](nuko/bot-asks/)                | Whether a Bot goes on when a yes to the job covers a step, and asks when the owner must decide.      |
+| [off-the-record](nuko/off-the-record/)    | Whether a Bot keeps a message out of memory when asked, and not when the words are only mentioned.   |
 | [rsi-verifier](nuko/rsi-verifier/)        | Whether the automatic RSI verifier approves concrete, harmless changes and rejects unsafe ones.      |
 
 ## Run an eval

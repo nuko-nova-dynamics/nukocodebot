@@ -9,7 +9,7 @@ import {
   DEFAULT_RSI_MEMORY_POLICY,
   type RsiFleetUsageReview,
 } from "@t3tools/contracts/nuko/rsi";
-import { it } from "@effect/vitest";
+import { beforeEach, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect } from "vite-plus/test";
@@ -63,6 +63,9 @@ import {
   stageDreamNoteUpdates,
 } from "./dream.ts";
 import { type MemorySensitivity } from "./scope.ts";
+import { swapBotDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 describe("Cycle 2 Long-Horizon Memory & RSI Eval Suites", () => {
   it.effect(

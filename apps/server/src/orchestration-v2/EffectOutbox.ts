@@ -156,6 +156,11 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("nuko.bot-reply"),
     runId: RunId,
   }),
+  // nuko: a Bot's turn ended, so what the owner wrote in it may be learned now.
+  Schema.Struct({
+    type: Schema.Literal("nuko.learn-turn"),
+    runId: RunId,
+  }),
   // nuko: a session took this thread's background work with it; the thread that delegated it hears.
   Schema.Struct({
     type: Schema.Literal("nuko.lost-work"),
@@ -183,6 +188,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "delegated-tasks.stop",
   "nuko.bot-reply", // nuko: each send replays under its fixed message id
   "nuko.lost-work", // nuko: as above
+  "nuko.learn-turn", // nuko: each engine keeps a message under its id
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -220,6 +226,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "thread-content.purge": "housekeeping",
   "nuko.bot-reply": "turns",
   "nuko.lost-work": "turns", // nuko:
+  "nuko.learn-turn": "housekeeping", // nuko:
 };
 
 const EFFECT_TYPES_BY_LANE: Record<
@@ -570,6 +577,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               -- nuko: nor for an answer to an approval or question that a frozen agent never confirms.
               AND active.effect_type IN ('provider-turn.steer', 'runtime-request.respond')
             )
+            -- nuko: learning from a turn waits for nothing and holds nothing up.
+            AND candidate.effect_type <> 'nuko.learn-turn'
+            AND active.effect_type <> 'nuko.learn-turn'
             -- nuko: a second look at an unfinished turn waits to see whether another turn of this
             -- thread continues it, so it cannot hold that turn back.
             AND NOT (

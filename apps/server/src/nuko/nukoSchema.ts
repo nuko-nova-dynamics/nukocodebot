@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ensureOwnerMessagesIndex, OWNER_MESSAGES_INDEX } from "./constitution/ownerTexts.ts";
+import { continuesRunOf } from "./memory/offTheRecord/decided.ts";
+import {
+  ensureUndecidedMessages,
+  UNDECIDED_MESSAGES_TABLE,
+} from "./memory/offTheRecord/undecided.ts";
 import { ensureUnwatchedWorkers } from "./unwatchedWorkers.ts";
 import { ensureLaterNotices } from "./wakeNews.ts";
 import { MANUAL_CONTINUATION_SOURCE } from "../orchestration-v2/manualContinuationLookup.ts";
@@ -70,6 +75,7 @@ const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_conti
 const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
 const THREAD_BOTS_INDEX = "nuko_projection_threads_bots_idx";
+const RUN_CONTINUES_INDEX = "nuko_projection_runs_continues_idx";
 const USER_DELIVERY_OUTBOX_TABLE = "nuko_user_delivery_outbox";
 const USER_DELIVERY_OUTBOX_INDEX = "nuko_user_delivery_outbox_pending_idx";
 const LATER_NOTICES_TABLE = "nuko_later_notices";
@@ -91,8 +97,10 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     SELECT name FROM sqlite_master
     WHERE name IN (
       ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
-      ${THREAD_BOTS_INDEX}, ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
-      ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}, ${OWNER_MESSAGES_INDEX}
+      ${THREAD_BOTS_INDEX}, ${RUN_CONTINUES_INDEX},
+      ${USER_DELIVERY_OUTBOX_TABLE}, ${USER_DELIVERY_OUTBOX_INDEX},
+      ${LATER_NOTICES_TABLE}, ${UNWATCHED_WORKERS_TABLE}, ${OWNER_MESSAGES_INDEX},
+      ${UNDECIDED_MESSAGES_TABLE}
     ) OR name IN ${sql.in(REMOVED_TABLES)}
   `;
   const names = new Set(present.map((row) => row.name));
@@ -101,11 +109,13 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
     names.has(THREAD_PARENT_INDEX) &&
     names.has(THREAD_GROUP_INDEX) &&
     names.has(THREAD_BOTS_INDEX) &&
+    names.has(RUN_CONTINUES_INDEX) &&
     names.has(USER_DELIVERY_OUTBOX_TABLE) &&
     names.has(USER_DELIVERY_OUTBOX_INDEX) &&
     names.has(LATER_NOTICES_TABLE) &&
     names.has(UNWATCHED_WORKERS_TABLE) &&
     names.has(OWNER_MESSAGES_INDEX) &&
+    names.has(UNDECIDED_MESSAGES_TABLE) &&
     REMOVED_TABLES.every((name) => !names.has(name))
   );
 });
@@ -142,6 +152,12 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
       AND json_extract(payload_json, '$.botConfig') IS NOT NULL
       AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
   `;
+  const continues = sql.literal(continuesRunOf("payload_json"));
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_projection_runs_continues_idx
+    ON orchestration_v2_projection_runs(${continues})
+    WHERE json_valid(payload_json) AND ${continues} IS NOT NULL
+  `;
   // Durable outbox for Bot-to-user replies (`turn_reply`, `send_to_user`, `question` cards).
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_user_delivery_outbox (
@@ -169,6 +185,7 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
   yield* ensureLaterNotices(sql);
   yield* ensureUnwatchedWorkers(sql);
   yield* ensureOwnerMessagesIndex(sql);
+  yield* ensureUndecidedMessages(sql);
   // Dropping a table drops its indexes and any rows left in it.
   for (const table of REMOVED_TABLES) yield* sql`DROP TABLE IF EXISTS ${sql(table)}`;
 });

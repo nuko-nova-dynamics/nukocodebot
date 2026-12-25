@@ -1731,6 +1731,11 @@ export const ServerSettings = Schema.Struct({
    */
   nukoSight: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
+   * nuko: the Bot decides what "off the record" meant, and learns from a message only once its turn
+   * ended. Off, a word pattern turns memory off for an hour, as before.
+   */
+  nukoBotDecidesOffTheRecord: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
    * nuko: the name of the Bot secret (1Password, NUKO_SECRETS_VAULT) that holds a Sidetone webhook
    * URL wired to an on-call group. When set, a Bot's urgent `send_to_user` also pages that group.
    */
@@ -2508,6 +2513,7 @@ export const ServerSettingsPatch = Schema.Struct({
   nukoSight: Schema.optionalKey(Schema.Boolean),
   nukoUrgentSidetoneSecret: Schema.optionalKey(TrimmedString),
   nukoCoreDecidesBotTurns: Schema.optionalKey(Schema.Boolean),
+  nukoBotDecidesOffTheRecord: Schema.optionalKey(Schema.Boolean),
   nukoBugFixAutoMerge: Schema.optionalKey(Schema.Boolean), // nuko:
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),

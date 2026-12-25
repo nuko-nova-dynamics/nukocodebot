@@ -150,6 +150,9 @@ export interface MemoryEngine {
     | undefined;
   /** Removes what one save added, found again from what was saved. Never fails. */
   readonly forget?: ((save: SavedMemory) => Effect.Effect<ForgetResult>) | undefined;
+  readonly unlearn?:
+    | ((bot: ThreadId, messageIds: ReadonlyArray<string>) => Effect.Effect<ForgetResult>)
+    | undefined;
   /**
    * Marks what this engine holds that says nearly the same as `text`, in one Bot's own memory or
    * the shared one, as no longer true. The engine keeps it, so it can be restored. Never fails.

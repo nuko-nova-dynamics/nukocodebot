@@ -67,6 +67,7 @@ import { makeNukoReadWithTheStart } from "../nuko/readWithTheStart.ts"; // nuko:
 import { makeNukoRunVisibility } from "../nuko/runVisibility.ts"; // nuko:
 import { makeNukoStampTexts } from "../nuko/shownTextsStamp.ts"; // nuko:
 import { makeNukoOffTheRecordPlace } from "../nuko/memory/offTheRecordPlace.ts"; // nuko:
+import { nukoStageTurnEnds } from "../nuko/memory/offTheRecord/turnEnds.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -837,6 +838,7 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
         yield* nukoStageBotReplies(sql, effectOutbox, storedEvents); // nuko:
+        yield* nukoStageTurnEnds(sql, effectOutbox, storedEvents); // nuko:
         yield* nukoStageUserDeliveries(sql, storedEvents); // nuko:
         // nuko: staged before the batch's projection writes, so each reads the prior projection.
         yield* Effect.forEach(

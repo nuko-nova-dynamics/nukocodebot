@@ -126,7 +126,7 @@ describe("memory eval scoring", () => {
     ).toEqual(["921"]);
   });
 
-  it("retains attested Alex turns and replies while excluding automated, secret-bearing, and commentary runs", async () => {
+  it("retains attested Alex turns and replies from a copy without the newest table, while excluding automated, secret-bearing, marked, and commentary runs", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-replay-input-"));
     const file = NodePath.join(dir, "fictional.sqlite");
     const date = "2026-01-01T00:00:00.000Z";
@@ -163,6 +163,8 @@ describe("memory eval scoring", () => {
             { ...owner, text: "Fake API key: sk-ant-api03-1234567890abcdefghijklmnop" },
           ],
           ["tainted-reply", "tainted", "assistant", { text: "Synthetic credential echo marker." }],
+          ["private-start", "private", "user", { ...owner, text: "Synthetic private question." }],
+          ["private-reply", "private", "assistant", { text: "Synthetic private answer." }],
           ["commentary-start", "commentary", "user", { ...owner, text: "What was the result?" }],
           ["previous-final", "commentary", "assistant", { text: "The fictional check passed." }],
           [
@@ -172,6 +174,13 @@ describe("memory eval scoring", () => {
             { text: "Fictional trailing commentary." },
           ],
         ] as const;
+        db.exec(`CREATE TABLE nuko_memory_control_rules (
+          id TEXT, bot_thread_id TEXT, mode TEXT, raw_claim TEXT, normalized_claim TEXT,
+          topic_tokens_json TEXT, scope_json TEXT, excluded_message_ids_json TEXT,
+          expires_at_ms INTEGER, created_at_ms INTEGER, created_by TEXT, reason TEXT, active INTEGER
+        );
+        INSERT INTO nuko_memory_control_rules VALUES ('mark', 'fictional-bot', 'withhold', '', '',
+          '[]', NULL, '["private-start"]', NULL, 0, 'owner', '', 1)`);
         const insertRun = db.prepare(
           "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 'completed', ?, '{}')",
         );
@@ -242,6 +251,10 @@ describe("memory eval scoring", () => {
       expect(lines.filter((line) => line.author === "Bot").map((line) => line.id)).toEqual([
         "owner-reply",
       ]);
+      const copy = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+      const tables = copy.prepare("SELECT name FROM sqlite_master").all();
+      copy.close();
+      expect(tables.map(({ name }) => name)).not.toContain("nuko_undecided_messages");
     } finally {
       vi.useRealTimers();
       NodeFS.rmSync(dir, { force: true, recursive: true });
