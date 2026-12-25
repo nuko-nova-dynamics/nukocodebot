@@ -11,6 +11,8 @@ import {
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import { sentListOnlyFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
+import { nukoIsOwnersOwnStop } from "./ownerRunsNext.ts";
+
 type Text = Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>;
 type Asker = "owner" | "bot" | "nobody";
 
@@ -49,6 +51,7 @@ const isWork = (item: OrchestrationV2TurnItem): boolean => {
     case "reasoning":
     case "todo_list":
     case "checkpoint":
+    case "run_interrupt_request":
       return false;
     case "notification":
       return item.source.kind !== "nuko_bot_group";
@@ -131,7 +134,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
       decide(open ? settled : answerSoFar(), "bot");
     } else if (open) {
       show(final);
-      show(settled);
+      show(settled ?? overtaken);
       if (latest !== undefined && latest.fuller.length > 0) show(latest.text);
     }
   };
@@ -173,7 +176,7 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
       else if (isWork(item)) {
         const message = sentBy(item);
         if (message !== undefined) sent.add(message);
-        settled = undefined;
+        settled = overtaken = undefined;
         if (nukoIsBookkeeping(item)) {
           noted = true;
           thenSaved = newest;
@@ -186,10 +189,8 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     if (isBotTextWithoutContent(item.text)) continue;
     if (!isFinished(item)) {
       if (final === undefined) last = item;
-      if (asker === "bot" && open && onlyFinalAnswer) {
-        overtaken = settled ?? overtaken;
-        settled = undefined;
-      } else if (!onlyFinalAnswer) settled = undefined;
+      overtaken = settled ?? overtaken;
+      if (asker === "bot" || !onlyFinalAnswer) settled = undefined;
       continue;
     }
     if (sent.has(item.text.trim())) continue;
@@ -224,6 +225,13 @@ export function nukoDecideTexts(turn: NukoTurn): NukoDecidedTexts {
     return { decided, closing: undefined };
   }
   if (answer !== undefined && !isFinished(answer)) {
+    const stoppedByOwner = items.some(
+      (item) =>
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        nukoIsOwnersOwnStop(item),
+    );
+    decide(overtaken, stoppedByOwner ? "also" : "answer");
     decide(answer, "also");
     return { decided, closing: undefined };
   }

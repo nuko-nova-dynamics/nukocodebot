@@ -6,6 +6,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type NukoShows,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type RunId,
@@ -48,7 +49,13 @@ const layerTest = Layer.mergeAll(
 
 type Phase = "commentary" | "final_answer";
 type Step =
-  | { readonly text: string; readonly phase?: Phase; readonly streaming?: true }
+  | {
+      readonly text: string;
+      readonly phase?: Phase;
+      readonly streaming?: true;
+      readonly cut?: true;
+    }
+  | { readonly stop: string; readonly by?: "a worker" }
   | { readonly owner: string; readonly above?: string }
   | { readonly studio: string }
   | { readonly result: RunId }
@@ -141,7 +148,9 @@ const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: Re
               ? step.tool
               : "saves" in step
                 ? step.saves
-                : "result";
+                : "stop" in step
+                  ? step.stop
+                  : "result";
     const existing = turnItems.find((item) => item.id === itemId(name));
     const scope = { threadId: bot, runId, nodeId: null };
     const messageId = MessageId.make(`message:${runId}:${name}`);
@@ -154,7 +163,12 @@ const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: Re
       parentItemId: null,
       ordinal: existing?.ordinal ?? Math.max(0, ...turnItems.map(({ ordinal }) => ordinal)) + 1,
       title: null,
-      status: "text" in step && step.streaming ? "running" : "completed",
+      status:
+        "text" in step && step.streaming
+          ? "running"
+          : "text" in step && step.cut
+            ? "interrupted"
+            : "completed",
       startedAt: now,
       completedAt: "text" in step && step.streaming ? null : now,
       updatedAt: now,
@@ -162,6 +176,19 @@ const play = Effect.fnUntraced(function* (bot: ThreadId, runId: RunId, steps: Re
     if ("tool" in step) {
       yield* sink.write({
         events: [event("turn-item.updated", { ...item, type: "command_execution", input: name })],
+      } as never);
+      continue;
+    }
+    if ("stop" in step) {
+      yield* sink.write({
+        events: [
+          event("turn-item.updated", {
+            ...item,
+            type: "run_interrupt_request",
+            message: step.stop,
+            ...(step.by === undefined ? {} : { stoppedBy: { threadId: "thread:worker" } }),
+          }),
+        ],
       } as never);
       continue;
     }
@@ -427,6 +454,45 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
     "routine",
     () => [{ text: "Nothing new." }, { end: "completed" }],
     { "Nothing new.": null },
+  );
+
+  // Regression for #483
+  it.effect.each([
+    {
+      cut: "Alex stopped it",
+      ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
+      shows: "also",
+      alerts: [],
+    },
+    {
+      cut: "a worker stopped it",
+      ends: [{ stop: "Stopped by user", by: "a worker" }, { end: "interrupted" }],
+      shows: "answer",
+      alerts: ["The hall is free."],
+    },
+    { cut: "it failed", ends: [{ end: "failed" }], shows: "answer", alerts: ["The hall is free."] },
+  ] satisfies ReadonlyArray<{
+    readonly cut: string;
+    readonly ends: ReadonlyArray<Step>;
+    readonly shows: NukoShows;
+    readonly alerts: ReadonlyArray<string>;
+  }>)("#483 a turn that ends in a half-written text because $cut", ({ cut, ends, shows, alerts }) =>
+    Effect.gen(function* () {
+      const bot = yield* newBot(cut);
+      const runId = yield* startRun(bot, "owner");
+      yield* play(bot, runId, [
+        { text: "The hall is free." },
+        { text: "It would co", cut: true },
+        ...ends,
+      ]);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+      assert.deepStrictEqual([...new Set(replies.map(nukoAlertTextOf))], alerts);
+      assert.deepStrictEqual(yield* values(bot, runId), {
+        "The hall is free.": shows,
+        "It would co": "also",
+      });
+    }),
   );
 
   // Regression for #429
