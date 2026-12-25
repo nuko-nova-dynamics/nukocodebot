@@ -3,14 +3,10 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { deliverLaunchClaims, launchNoticeClaimed } from "./autoSettle/launchClaims.ts";
 import { hasLaunchClaim } from "./autoSettle/dbGuards.ts";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  type PeerLink,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

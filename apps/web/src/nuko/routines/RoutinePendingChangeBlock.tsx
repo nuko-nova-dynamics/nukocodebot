@@ -1,4 +1,5 @@
-import type { EnvironmentId, RoutinePendingChange } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RoutinePendingChange } from "@t3tools/contracts/nuko/routines";
 import { T, useGT, useMessages } from "gt-react";
 
 import { Button } from "~/components/ui/button";

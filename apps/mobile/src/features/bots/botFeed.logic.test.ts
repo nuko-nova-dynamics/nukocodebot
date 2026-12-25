@@ -1,14 +1,13 @@
 import {
-  botChatRunIds,
   EnvironmentId,
   MessageId,
-  nukoBotGroupKey,
-  nukoBotGroupMemberKey,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import { nukoBotGroupKey, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";

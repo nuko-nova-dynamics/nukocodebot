@@ -4,7 +4,7 @@ import {
   type NukoBotPresence,
   nukoPresenceWaitingOnBots,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useMessages } from "gt-react";
 
 import { environmentPresentations } from "~/state/presentation";

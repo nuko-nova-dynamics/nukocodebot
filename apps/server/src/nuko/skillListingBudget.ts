@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
   NukoBotSkillListingBudgetFraction,
-  nukoIsBot,
-  type OrchestrationV2AppThread,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/skillListingBudget";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

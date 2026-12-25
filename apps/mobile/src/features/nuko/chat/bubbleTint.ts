@@ -7,7 +7,7 @@ import {
   type Rgb,
 } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import { themeColorWithContrast } from "@t3tools/shared/mobileTheme";
 
 /** The theme colors of the user's bubble: its surface and what is drawn straight on it. */

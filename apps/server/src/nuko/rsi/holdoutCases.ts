@@ -7,8 +7,8 @@ import {
   type RsiKnowledgeStatus,
   type RsiMemoryPolicy,
   type RsiRiskTier,
-  type UsageModelPriceOverride,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
+import type { UsageModelPriceOverride } from "@t3tools/contracts/settings";
 
 /**
  * Protected immutable benchmark fixtures for Nuko's 7 RSI evaluation suites.

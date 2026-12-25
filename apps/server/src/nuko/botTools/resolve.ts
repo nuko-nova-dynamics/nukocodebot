@@ -1,8 +1,11 @@
 import {
   McpServerName,
-  NUKO_BOT_TOOL_SKILLS_MAX,
   type McpServerConfig,
   type McpServerTransport,
+  type ResolvedMcpServer,
+} from "@t3tools/contracts/agentTools";
+import {
+  NUKO_BOT_TOOL_SKILLS_MAX,
   type NukoBotToolArrival,
   type NukoBotToolCheck,
   type NukoBotToolChoice,
@@ -11,8 +14,7 @@ import {
   type NukoBotTools,
   type NukoBotToolSource,
   nukoSameToolRef,
-  type ResolvedMcpServer,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import * as Schema from "effect/Schema";
 

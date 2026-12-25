@@ -1,4 +1,5 @@
-import type { McpServerTransport, ServerSettings } from "@t3tools/contracts";
+import type { McpServerTransport } from "@t3tools/contracts/agentTools";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

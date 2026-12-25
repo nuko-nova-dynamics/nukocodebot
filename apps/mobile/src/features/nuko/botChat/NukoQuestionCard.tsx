@@ -1,14 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
-  nukoIsBot,
   type NukoBotChatEvent,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
-  type ThreadId,
   nukoQuestionOptions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { nukoOptionLabel } from "@t3tools/client-runtime/nuko/home-brief";
 import {
   nukoComposerAnswerState,

@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 
 import { steerTaken } from "../../../../testkit/story/Step.ts";

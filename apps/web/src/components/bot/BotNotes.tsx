@@ -11,8 +11,8 @@ import {
   type BotFilesReadResult,
   type BotNote,
   type BotNoteSummary,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { PlusIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";

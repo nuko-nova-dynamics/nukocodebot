@@ -1,3 +1,4 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   botReplyNotificationOwner,
   isBotChatMessage,
@@ -5,14 +6,13 @@ import {
   isBotPeerMessage,
   isBotRestartBackgroundWorkNoticeMessage,
   isBotTextWithoutContent,
-  nukoBotMessagePlainText,
-  nukoBotMessagePreview,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
+import { nukoBotMessagePlainText, nukoBotMessagePreview } from "@t3tools/contracts/nuko";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { nukoIsBookkeeping } from "@t3tools/shared/nuko/chatEvent";
 import {
   sentListOnlyFromToolItem,

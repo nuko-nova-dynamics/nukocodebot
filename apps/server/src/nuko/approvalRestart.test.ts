@@ -1,10 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  type NukoApprovalLapse,
-  type OrchestrationV2RuntimeRequest,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+import { CommandId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { NukoApprovalLapse } from "@t3tools/contracts/nuko/approvalRules";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 

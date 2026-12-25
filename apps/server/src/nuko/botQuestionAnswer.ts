@@ -1,11 +1,10 @@
-import {
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
-  MessageId,
-  CommandId,
-} from "@t3tools/contracts";
+import { MessageId, CommandId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2AppThread,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";

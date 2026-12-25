@@ -1,4 +1,5 @@
-import { botChatRunIds, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { botChatRunIds } from "@t3tools/contracts/bots";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";

@@ -3,12 +3,9 @@ import "../../../test/fakeConnection";
 
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  EnvironmentId,
-  NUKO_BOT_CHAT_WS_METHODS,
-  type ResolvedKeybindingsConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import { NUKO_BOT_CHAT_WS_METHODS } from "@t3tools/contracts/nuko/botChat";
 import {
   type ClientSettings,
   DEFAULT_CLIENT_SETTINGS,
