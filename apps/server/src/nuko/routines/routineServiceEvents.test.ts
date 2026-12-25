@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ROUTINE_AWAY_THRESHOLD_MS } from "@t3tools/contracts/nuko/routines";
@@ -78,10 +79,10 @@ describe("RoutineService event-driven loops", () => {
       world,
       Effect.gen(function* () {
         yield* world.domainEventsStarted;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         queries.length = 0;
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.deepStrictEqual(loopQueryCounts(queries), {
           keptEvents: 20,
           keptEventWrites: 0,
@@ -109,10 +110,10 @@ describe("RoutineService event-driven loops", () => {
           },
           { kind: "user" },
         );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         queries.length = 0;
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.deepStrictEqual(loopQueryCounts(queries), {
           keptEvents: 20,
           keptEventWrites: 0,
@@ -158,7 +159,7 @@ describe("RoutineService event-driven loops", () => {
                 body: new TextEncoder().encode(bodyText),
                 bodyText,
               })
-              .pipe(Effect.andThen(TestClock.adjust("1 second")));
+              .pipe(Effect.andThen(SlowClock.adjust("1 second")));
           };
 
           const sql = yield* SqlClient.SqlClient;
@@ -177,18 +178,18 @@ describe("RoutineService event-driven loops", () => {
             outcome: "completed",
           });
 
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           yield* receive("second");
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           assert.lengthOf(world.launched, 1);
 
           queries.length = 0;
           const beforeRateMs = rateDeadlineMs - DateTime.toEpochMillis(yield* DateTime.now) - 1_000;
-          yield* TestClock.adjust(Duration.millis(beforeRateMs));
+          yield* SlowClock.adjust(Duration.millis(beforeRateMs));
           assert.lengthOf(world.launched, 1);
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.lengthOf(world.launched, 2);
           assert.include(world.launched[1]!.initialMessage!.text, "second");
 
@@ -199,9 +200,9 @@ describe("RoutineService event-driven loops", () => {
             runId: secondRun.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           queries.length = 0;
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
           assert.strictEqual(loopQueryCounts(queries).keptEvents, 20);
 
@@ -227,12 +228,12 @@ describe("RoutineService event-driven loops", () => {
                 body: new TextEncoder().encode(bodyText),
                 bodyText,
               })
-              .pipe(Effect.andThen(TestClock.adjust("1 second")));
+              .pipe(Effect.andThen(SlowClock.adjust("1 second")));
           };
 
           world.failLaunches(new Error("Transient disk full."));
           yield* receiveRetry("third");
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           assert.lengthOf(world.launched, 2);
           const [failedRow] = yield* sql<{ readonly started_at: string }>`
             SELECT started_at FROM nuko_routine_runs
@@ -245,11 +246,11 @@ describe("RoutineService event-driven loops", () => {
           queries.length = 0;
           const beforeRetryMs =
             retryDeadlineMs - DateTime.toEpochMillis(yield* DateTime.now) - 1_000;
-          yield* TestClock.adjust(Duration.millis(beforeRetryMs));
+          yield* SlowClock.adjust(Duration.millis(beforeRetryMs));
           assert.lengthOf(world.launched, 2);
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
 
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           assert.lengthOf(world.launched, 3);
           assert.include(world.launched[2]!.initialMessage!.text, "third");
 
@@ -260,9 +261,9 @@ describe("RoutineService event-driven loops", () => {
             runId: thirdRun.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           queries.length = 0;
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
           assert.strictEqual(loopQueryCounts(queries).keptEvents, 20);
         }),
@@ -304,7 +305,7 @@ describe("RoutineService event-driven loops", () => {
                 body: new TextEncoder().encode(bodyText),
                 bodyText,
               })
-              .pipe(Effect.andThen(TestClock.adjust("1 second")));
+              .pipe(Effect.andThen(SlowClock.adjust("1 second")));
           };
 
           yield* receive("one");
@@ -319,11 +320,11 @@ describe("RoutineService event-driven loops", () => {
             runId: run.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           assert.lengthOf(world.launched, 1);
 
           paused = false;
-          yield* TestClock.adjust("31 seconds");
+          yield* SlowClock.adjust("31 seconds");
           assert.lengthOf(world.launched, 2);
           assert.include(world.launched[1]!.initialMessage!.text, "two");
 
@@ -334,9 +335,9 @@ describe("RoutineService event-driven loops", () => {
             runId: run2.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           queries.length = 0;
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
           assert.strictEqual(loopQueryCounts(queries).keptEvents, 20);
         }),
@@ -380,14 +381,14 @@ describe("RoutineService event-driven loops", () => {
           world,
           Effect.gen(function* () {
             yield* world.domainEventsStarted;
-            yield* TestClock.adjust("1 second");
+            yield* SlowClock.adjust("1 second");
             const arrived = (world.messages.get(botId) ?? []).filter(({ text }) =>
               text.includes("Disk is at 95%"),
             );
             assert.lengthOf(arrived, 1);
 
             queries.length = 0;
-            yield* TestClock.adjust("1 hour");
+            yield* SlowClock.adjust("1 hour");
             assert.strictEqual(loopQueryCounts(queries).unsentWakes, 20);
           }),
         );
@@ -425,12 +426,12 @@ describe("RoutineService event-driven loops", () => {
             { kind: "user" },
           );
 
-          yield* TestClock.adjust("12 hours");
+          yield* SlowClock.adjust("12 hours");
           assert.isTrue((yield* routineOf(digest.task.id)).task.enabled);
 
           yield* routines.recordUserActivity(DateTime.formatIso(yield* DateTime.now));
           const activeAtMs = DateTime.toEpochMillis(yield* DateTime.now);
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           queries.length = 0;
 
           const beforeAwayMs =
@@ -438,18 +439,18 @@ describe("RoutineService event-driven loops", () => {
             ROUTINE_AWAY_THRESHOLD_MS -
             DateTime.toEpochMillis(yield* DateTime.now) -
             1_000;
-          yield* TestClock.adjust(Duration.millis(beforeAwayMs));
+          yield* SlowClock.adjust(Duration.millis(beforeAwayMs));
           assert.strictEqual(loopQueryCounts(queries).awayState, 47);
           assert.isTrue((yield* routineOf(digest.task.id)).task.enabled);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.isFalse((yield* routineOf(digest.task.id)).task.enabled);
           assert.isTrue((yield* routineOf(digest.task.id)).pausedWhileAway);
           assert.isTrue((yield* routineOf(optedOut.task.id)).task.enabled);
 
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           queries.length = 0;
-          yield* TestClock.adjust("2 hours");
+          yield* SlowClock.adjust("2 hours");
           assert.deepStrictEqual(loopQueryCounts(queries), {
             keptEvents: 40,
             keptEventWrites: 0,
@@ -485,16 +486,16 @@ describe("RoutineService event-driven loops", () => {
         }),
       );
 
-      yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
+      yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 60_000));
       yield* onServer(
         world,
         Effect.gen(function* () {
           yield* world.domainEventsStarted;
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("59 seconds");
           assert.isTrue((yield* routineOf(digestId)).task.enabled);
           assert.isFalse((yield* routineOf(digestId)).pausedWhileAway);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.isFalse((yield* routineOf(digestId)).task.enabled);
           assert.isTrue((yield* routineOf(digestId)).pausedWhileAway);
 
@@ -504,9 +505,9 @@ describe("RoutineService event-driven loops", () => {
             { id: digestId, botThreadId: botId, pauseWhenAway: false },
             { kind: "user" },
           );
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           queries.length = 0;
-          yield* TestClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 3_600_000));
+          yield* SlowClock.adjust(Duration.millis(ROUTINE_AWAY_THRESHOLD_MS + 3_600_000));
           assert.strictEqual(loopQueryCounts(queries).awayState, 0);
           assert.isTrue((yield* routineOf(digestId)).task.enabled);
         }),
@@ -549,7 +550,7 @@ describe("RoutineService event-driven loops", () => {
                 body: new TextEncoder().encode(bodyText),
                 bodyText,
               })
-              .pipe(Effect.andThen(TestClock.adjust("1 second")));
+              .pipe(Effect.andThen(SlowClock.adjust("1 second")));
           };
 
           yield* receive("first");
@@ -561,9 +562,9 @@ describe("RoutineService event-driven loops", () => {
             runId: run.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           yield* receive("queued before switch");
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           assert.lengthOf(world.launched, 1);
 
           yield* routines.save(
@@ -576,12 +577,12 @@ describe("RoutineService event-driven loops", () => {
             },
             { kind: "user" },
           );
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.lengthOf(yield* sql`SELECT * FROM nuko_routine_kept_events`, 0);
           assert.lengthOf(world.launched, 1);
 
           queries.length = 0;
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           assert.lengthOf(world.launched, 1);
           assert.strictEqual(loopQueryCounts(queries).keptEventWrites, 0);
           assert.strictEqual(loopQueryCounts(queries).keptEvents, 20);
@@ -619,7 +620,7 @@ describe("RoutineService event-driven loops", () => {
             },
             { kind: "user" },
           );
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
 
           const nowIso = DateTime.formatIso(yield* DateTime.now);
           yield* sql`
@@ -636,11 +637,11 @@ describe("RoutineService event-driven loops", () => {
               'pending', 'Dropped wake recovered by safety net.', 'Safety net wake')
           `;
 
-          yield* TestClock.adjust("119 seconds");
+          yield* SlowClock.adjust("119 seconds");
           assert.lengthOf(world.launched, 0);
           assert.lengthOf(world.messages.get(botId) ?? [], 0);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.lengthOf(world.launched, 1);
           assert.include(world.launched[0]!.initialMessage!.text, "dropped webhook payload");
           assert.isTrue(
@@ -656,7 +657,7 @@ describe("RoutineService event-driven loops", () => {
             runId: run.id,
             outcome: "completed",
           });
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
 
           const overdueIso = DateTime.formatIso(
             DateTime.makeUnsafe(
@@ -667,10 +668,10 @@ describe("RoutineService event-driven loops", () => {
             UPDATE nuko_away_state SET last_user_activity_at = ${overdueIso} WHERE id = 1
           `;
 
-          yield* TestClock.adjust("1739 seconds");
+          yield* SlowClock.adjust("1739 seconds");
           assert.isTrue((yield* routineOf(digest.task.id)).task.enabled);
 
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.isFalse((yield* routineOf(digest.task.id)).task.enabled);
           assert.isTrue((yield* routineOf(digest.task.id)).pausedWhileAway);
         }),

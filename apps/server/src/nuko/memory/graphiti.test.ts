@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
@@ -127,9 +128,9 @@ it.effect(
       expect(before).not.toContain(ended);
 
       // Wake cache stays warm before boundary and exposes the newly valid fact at boundary without re-querying.
-      yield* TestClock.adjust(4_999);
+      yield* SlowClock.adjust(4_999);
       expect(yield* runWake("w2")).not.toContain(future);
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       const atBoundary = yield* runWake("w3");
       expect(atBoundary).toContain(future);
       expect(atBoundary).not.toContain(ended);
@@ -145,7 +146,7 @@ it.effect(
         .recall(threadId, "Recall operational details.")
         .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.forkChild);
       yield* Effect.promise(() => explicitRequested!.promise);
-      yield* TestClock.adjust(2_000);
+      yield* SlowClock.adjust(2_000);
       holdExplicit.resolve();
       const settled = yield* Fiber.join(pending);
       const futureMatch = settled.matches.find(({ text }) => text.startsWith(future));
@@ -280,7 +281,7 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
     yield* memory.remember(threadId, "A one-off note.");
     graphiti.setMode("up");
     const written = graphiti.nextEpisode();
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Effect.promise(() => written);
     yield* Effect.promise(() => graphiti.nextEpisode());
 
@@ -367,7 +368,7 @@ it.effect("adds Graphiti's facts to the turn and gives up on it after its budget
       Effect.forkChild,
     );
     yield* Effect.promise(() => graphiti.requested);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     expect(yield* Fiber.join(turn)).toBe("Prompt\n\n[Bot memory is unavailable for this turn.]");
   }),
 );
@@ -601,7 +602,7 @@ it.effect("ranks explicit Graphiti recall at settlement time", () =>
       .recall(threadId, "deliveries")
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.forkChild);
     yield* Effect.promise(() => requested.promise);
-    yield* TestClock.adjust(2);
+    yield* SlowClock.adjust(2);
     release.resolve();
     const { matches } = yield* Fiber.join(pending);
     expect(

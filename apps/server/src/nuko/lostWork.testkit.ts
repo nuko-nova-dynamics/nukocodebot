@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -464,7 +465,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       );
   const idleUntil = <E>(reached: Effect.Effect<boolean, E>) =>
     Effect.gen(function* () {
-      while (!(yield* reached)) yield* TestClock.adjust("1 minute");
+      while (!(yield* reached)) yield* SlowClock.adjust("1 minute");
     });
   const dispatch = (command: OrchestrationV2Command) => orchestrator.dispatch(command);
   return {
@@ -498,7 +499,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         const draining = yield* Effect.forkChild(drain);
         for (let refusal = 0; refusal < count; refusal += 1) {
           yield* Queue.take(refusals);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
         }
         yield* Fiber.join(draining);
       }),
@@ -559,7 +560,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
         `;
         yield* after(threadId, "provider-thread.updated", turns.get(threadId)!.crash);
         yield* sql`DROP TRIGGER refuse_loss`;
-        yield* after(threadId, "turn-item.updated", TestClock.adjust("2 seconds"));
+        yield* after(threadId, "turn-item.updated", SlowClock.adjust("2 seconds"));
         yield* drain;
       }),
     finishTurn: (threadId: ThreadId) =>
@@ -629,7 +630,7 @@ const makeServer = Effect.fn("test.makeWorkServer")(function* (
       Effect.gen(function* () {
         let minutes = 0;
         while ((yield* autoSettle(threadId)) !== "settled") {
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           minutes += 1;
         }
         return minutes;

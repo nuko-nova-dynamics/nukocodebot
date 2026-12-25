@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -292,7 +293,7 @@ it.effect.each(["startup", "shutdown"] as const)(
       });
       assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [threadId]);
 
-      yield* TestClock.adjust("60 days");
+      yield* SlowClock.adjust("60 days");
       const summary = yield* recovery.reconcile(trigger);
 
       assert.equal(summary.stoppedSessions, 1);
@@ -1839,7 +1840,7 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
         Stream.runHead,
       ),
     );
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const statuses = Effect.map(orchestrator.getThreadProjection(parentThreadId), ({ runs }) =>
       runs.map((run) => [run.status, run.restartContinuationOfRunId]),
     );
@@ -1868,7 +1869,7 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
       ),
       Stream.take(1),
       Stream.runDrain,
-      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))), // nuko:
+      Effect.raceFirst(Effect.forever(SlowClock.adjust("1 second"))), // nuko:
     );
     assert.deepEqual(yield* statuses, [
       ["cancelled", undefined],

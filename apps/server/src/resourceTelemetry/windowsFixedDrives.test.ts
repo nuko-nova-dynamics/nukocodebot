@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it, vi } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -71,7 +72,7 @@ module.exports = {
       );
       // Time out only after the worker has started the stalled call, as a real stuck query would have.
       yield* Effect.promise(() => stalled);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       const first = yield* Fiber.join(fiber);
       expect(first).toBeNull();
       expect(terminate).not.toHaveBeenCalled();

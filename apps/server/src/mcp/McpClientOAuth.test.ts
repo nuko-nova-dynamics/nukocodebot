@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the fake OAuth server is a plain node:http server the client reaches over a real socket
 import * as NodeHttp from "node:http";
 
@@ -453,13 +454,13 @@ it.effect("refreshes an idle sign-in ahead of its expiry", () =>
 
     // The first token is already inside the margin: refreshed after the minimum wait.
     const second = nextRefresh("second");
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* second;
     assert.strictEqual(yield* oauth.accessToken(server), "second");
 
     // Its replacement lasts an hour, so the next refresh comes five minutes before it ends.
     const third = nextRefresh("third");
-    yield* TestClock.adjust("55 minutes");
+    yield* SlowClock.adjust("55 minutes");
     yield* third;
     assert.strictEqual(yield* oauth.accessToken(server), "third");
     assert.deepStrictEqual(mock.grants, ["authorization_code", "refresh_token", "refresh_token"]);

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -269,19 +270,19 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* normal.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           assert.lengthOf(yield* normal.compactions, 0);
           yield* normal.changeSettings({ idleCompaction: "beforeCacheExpires" });
-          yield* TestClock.adjust(8 * minute - 2);
+          yield* SlowClock.adjust(8 * minute - 2);
           assert.lengthOf(yield* normal.compactions, 0);
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           assert.lengthOf(yield* normal.compactions, 1);
           assert.lengthOf(yield* expired.compactions, 0);
           assert.lengthOf(yield* busy.compactions, 0);
         }),
       );
       // Restarting in the final two minutes does not send a second compaction.
-      yield* Effect.scoped(normal.start.pipe(Effect.andThen(TestClock.adjust(30_000))));
+      yield* Effect.scoped(normal.start.pipe(Effect.andThen(SlowClock.adjust(30_000))));
       assert.lengthOf(yield* normal.compactions, 1);
     }).pipe(Effect.provide(layerTest)),
 );
@@ -311,7 +312,7 @@ it.effect("applies the 100,000 token Bot threshold during recovery", () =>
         const flushed = yield* forkNextFlush(ThreadId.make("at-floor-flush"));
         const compacted = yield* forkNextCompaction(ThreadId.make("at-floor-tight"));
         yield* atFloorFlush.start;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Fiber.join(flushed);
         yield* Fiber.join(compacted);
       }),
@@ -449,16 +450,16 @@ it.effect(
         Effect.gen(function* () {
           const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(flushed);
           assert.lengthOf(yield* bot.flushes, 1);
           const flushRun = yield* completeFlushRun(threadId);
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           // The orchestrator holds the run as unfinished until its capture commits.
           assert.lengthOf(yield* bot.compactions, 0);
           const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(flushRun);
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(compacted);
           assert.lengthOf(yield* bot.compactions, 1);
         }),
@@ -484,7 +485,7 @@ it.effect.each([
         Effect.gen(function* () {
           const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(flushed);
         }),
       );
@@ -524,7 +525,7 @@ it.effect.each([
         Effect.gen(function* () {
           const compacted = yield* forkNextCompaction(threadId);
           yield* bot.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Effect.raceFirst(
             Fiber.join(compacted),
             TestClock.withLive(Effect.sleep("2 seconds")),
@@ -548,11 +549,11 @@ it.effect("compacts a Bot's chat after a restart between its flush and its /comp
       Effect.gen(function* () {
         const flushed = yield* forkNextFlush(threadId);
         yield* bot.start;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Fiber.join(flushed);
         assert.lengthOf(yield* bot.flushes, 1);
         const run = yield* completeFlushRun(threadId);
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         return run;
       }),
     );
@@ -563,7 +564,7 @@ it.effect("compacts a Bot's chat after a restart between its flush and its /comp
       Effect.gen(function* () {
         const compacted = yield* forkNextCompaction(threadId);
         yield* bot.start;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Fiber.join(compacted);
       }),
     );
@@ -580,10 +581,10 @@ it.effect("drops a Bot's pending /compact when Alex writes during the flush capt
       Effect.gen(function* () {
         const flushed = yield* forkNextFlush(threadId);
         yield* bot.start;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Fiber.join(flushed);
         const flushRun = yield* completeFlushRun(threadId);
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("owner-writes"),
@@ -596,7 +597,7 @@ it.effect("drops a Bot's pending /compact when Alex writes during the flush capt
           dispatchMode: { type: "start_immediately" },
         });
         yield* commitFlushCapture(flushRun);
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         assert.lengthOf(yield* bot.compactions, 0);
       }),
     );
@@ -631,7 +632,7 @@ it.effect("compacts after an upgrade from a server that dropped the Bot's /compa
       Effect.gen(function* () {
         const flushed = yield* forkNextFlush(threadId);
         yield* bot.start;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Fiber.join(flushed);
       }),
     );
@@ -674,12 +675,12 @@ it.effect.each([{ reportsCacheExpiry: true }, { reportsCacheExpiry: false }])(
         Effect.gen(function* () {
           const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(flushed);
           const run = yield* completeFlushRun(threadId, reportsCacheExpiry);
           const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(run);
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(compacted);
           return run;
         }),
@@ -746,12 +747,12 @@ it.effect.each([{ outcome: "failed" as const }, { outcome: "interrupted" as cons
         Effect.gen(function* () {
           const flushed = yield* forkNextFlush(threadId);
           yield* bot.start;
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(flushed);
           const flushRun = yield* completeFlushRun(threadId);
           const compacted = yield* forkNextCompaction(threadId);
           yield* commitFlushCapture(flushRun);
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           yield* Fiber.join(compacted);
           const [compact] = yield* bot.compactions;
           assert.isDefined(compact);
@@ -861,12 +862,12 @@ it.effect.each([{ outcome: "failed" as const }, { outcome: "interrupted" as cons
             effects: [],
           });
           // The failed /compact closed the spell: no second /compact on the stale deadline.
-          yield* TestClock.adjust(57 * minute);
+          yield* SlowClock.adjust(57 * minute);
           assert.lengthOf(yield* bot.compactions, 1);
           assert.lengthOf(yield* bot.flushes, 1);
           // The new spell flushes first, two minutes before the wake's cache expires.
           const flushedAgain = yield* forkNextFlush(threadId);
-          yield* TestClock.adjust(minute);
+          yield* SlowClock.adjust(minute);
           yield* Fiber.join(flushedAgain);
           assert.lengthOf(yield* bot.flushes, 2);
           assert.lengthOf(yield* bot.compactions, 1);

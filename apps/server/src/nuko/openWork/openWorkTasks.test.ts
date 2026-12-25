@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -320,7 +321,7 @@ it.effect(
           assert.strictEqual(fixClaimVal.task.claimedMachine, "laptop");
           assert.strictEqual(fixClaimVal.claim.epoch, 1);
 
-          yield* TestClock.adjust("60 seconds");
+          yield* SlowClock.adjust("60 seconds");
           const fixRenew = yield* callTool(laptopFixer, "t3_bot_open_work_task_claim_update", {
             id: fixTask!.id,
             action: "renew",
@@ -362,7 +363,7 @@ it.effect(
           assert.strictEqual(reviewClaim1Val.claim.epoch, 1);
 
           // Advance past box-2's 60s lease -> instabox takes over at epoch 2.
-          yield* TestClock.adjust("61 seconds");
+          yield* SlowClock.adjust("61 seconds");
           const reviewClaim2 = yield* callTool(instaboxReviewer, "t3_bot_open_work_task_claim", {
             from: [leadBot],
             labels: { step: "review" },
@@ -546,7 +547,7 @@ it.effect(
           assert.strictEqual(assignedClaimVal.task.id, assignedTask!.id);
 
           // Sweep expires the lapsed claim and advances its epoch.
-          yield* TestClock.adjust("61 seconds");
+          yield* SlowClock.adjust("61 seconds");
           const openWork = yield* OpenWork.OpenWork;
           yield* openWork.sweep;
           const afterSweep = (yield* openWork.getTask(assignedTask!.id))!;
@@ -639,7 +640,7 @@ it.effect(
           yield* Deferred.await(lockHeld);
 
           // Advance to T+59s (still live), queue complete, then advance past expiry before releasing lock.
-          yield* TestClock.adjust("59 seconds");
+          yield* SlowClock.adjust("59 seconds");
           const queuedComplete = yield* openWork
             .updateTaskClaim({
               id: taskId,
@@ -649,7 +650,7 @@ it.effect(
             })
             .pipe(Effect.forkChild);
           yield* Effect.yieldNow;
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* Deferred.succeed(releaseLock, undefined);
           yield* Fiber.join(blocker);
           const lateResult = yield* Fiber.join(queuedComplete);
@@ -789,7 +790,7 @@ it.effect(
           assert.strictEqual(claimVal.task.claimedMachine, "laptop");
 
           // After lease expiry, fenced worker receives structured `claim_lost` over real forwarding.
-          yield* TestClock.adjust("61 seconds");
+          yield* SlowClock.adjust("61 seconds");
           const stale = yield* callTool(fencedScope, "t3_bot_open_work_task_claim_update", {
             environmentId: homeEnv,
             id: taskId,

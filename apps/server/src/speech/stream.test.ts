@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { it } from "@effect/vitest";
 import { expect } from "vite-plus/test";
@@ -227,7 +228,7 @@ it.effect("releases the stream when a started client goes silent", () =>
         Effect.acquireRelease(Effect.succeed(stream), () => Deferred.succeed(released, undefined)),
     }).pipe(Effect.scoped, Effect.forkChild);
 
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     expect(yield* Deferred.isDone(released)).toBe(true);
   }),
 );
@@ -257,9 +258,9 @@ it.effect("releases the stream when the engine never answers a frame", () =>
         Effect.acquireRelease(Effect.succeed(stream), () => Deferred.succeed(released, undefined)),
     }).pipe(Effect.scoped, Effect.forkChild);
 
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     expect(yield* Deferred.isDone(released)).toBe(false);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(yield* Deferred.isDone(released)).toBe(true);
   }),
 );

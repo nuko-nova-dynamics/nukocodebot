@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -171,7 +172,7 @@ it.effect(
           }).pipe(Effect.scoped),
         { concurrency: "unbounded" },
       ).pipe(Effect.forkScoped);
-      yield* TestClock.adjust(9_999);
+      yield* SlowClock.adjust(9_999);
       // A failed continuation emits both a failed retry item and the turn terminal.
       const failed = { ...limit, status: "failed", updatedAt: yield* DateTime.now } as const;
       yield* launches.observe(instance, failed, context);
@@ -188,14 +189,14 @@ it.effect(
         );
       assert.isTrue(independent);
       assert.deepEqual(started, []);
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       assert.deepEqual(started, [0]);
-      yield* TestClock.adjust("65 seconds");
+      yield* SlowClock.adjust("65 seconds");
       assert.deepEqual(started, [0]);
       yield* Deferred.succeed(first, undefined);
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       assert.deepEqual(started, [0, 2]);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* Fiber.join(batch);
       assert.deepEqual(started, [0, 2, 1]);
     }).pipe(
@@ -600,9 +601,9 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
       Effect.forkChild,
     );
     yield* Deferred.await(firstLockTimeout);
-    yield* TestClock.adjust(Duration.millis(99));
+    yield* SlowClock.adjust(Duration.millis(99));
     assert.isFalse(yield* Ref.get(requeued));
-    yield* TestClock.adjust(Duration.seconds(1));
+    yield* SlowClock.adjust(Duration.seconds(1));
     yield* Effect.exit(Fiber.join(workerFiber));
 
     assert.isTrue(yield* Ref.get(requeued));

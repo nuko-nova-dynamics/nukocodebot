@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -241,7 +242,7 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
       expect((yield* enrich(false)).versionAdvisory?.status).toBe("unknown");
       expect(requests).toBe(0);
       const pending = yield* enrich(true).pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("4 seconds");
+      yield* SlowClock.adjust("4 seconds");
       expect((yield* Fiber.join(pending)).versionAdvisory?.status).toBe("unknown");
       expect(requests).toBe(1);
     }),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -176,7 +177,7 @@ it.effect("waits out timed-out Git checks until Git answers", () =>
           assert.isTrue(Option.isNone(yield* scratch.scratchRoot));
           const settled = yield* Effect.forkChild(scratch.settledScratchRoot);
           yield* Deferred.await(secondCheckFailed);
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           assert.deepEqual(
             yield* Fiber.join(settled),
             Option.some(path.resolve(baseDir, "scratch")),

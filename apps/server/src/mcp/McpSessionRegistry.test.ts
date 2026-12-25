@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -169,11 +170,11 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
     const extended = yield* issueToken("thread-extended");
     // setTime backwards moves wall time only; adjust moves both clocks.
     yield* TestClock.setTime(1_000);
-    yield* TestClock.adjust(101);
+    yield* SlowClock.adjust(101);
     expect(yield* registry.resolve(extended)).toBeUndefined();
 
     const revived = yield* issueToken("thread-revived");
-    yield* TestClock.adjust(101);
+    yield* SlowClock.adjust(101);
     expect(yield* registry.resolve(revived)).toBeUndefined();
     const active = yield* issueToken("thread-active");
     yield* TestClock.setTime(0);

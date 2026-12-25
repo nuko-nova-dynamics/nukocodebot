@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeSqlite from "node:sqlite";
 
 import { assert, it, vi } from "@effect/vitest";
@@ -689,7 +690,7 @@ it.effect("marks a never-visited thread's first completion unread", () =>
         createdBy: "agent",
         creationSource: "mcp",
       });
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const dispatchedAt = yield* DateTime.now;
     yield* dispatch("first-completion-watermark");
     yield* orchestrator.dispatch({
@@ -710,7 +711,7 @@ it.effect("marks a never-visited thread's first completion unread", () =>
       DateTime.toEpochMillis(ended.lastVisitedAt),
     );
 
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* dispatch("second-completion-watermark");
     assert.deepEqual(
       (yield* projections.getThreadShell(threadId))?.lastVisitedAt,
@@ -759,7 +760,7 @@ const completeAndSnoozeThread = Effect.fn("test.completeAndSnoozeThread")(functi
   });
   const completedAt = (yield* projections.getThreadProjection(threadId)).runs.at(-1)?.completedAt;
   assert.ok(completedAt);
-  yield* TestClock.adjust("1 second");
+  yield* SlowClock.adjust("1 second");
   const snoozedUntil = DateTime.add(yield* DateTime.now, { minutes: snoozeMinutes });
   yield* orchestrator.dispatch({
     type: "thread.snooze",
@@ -778,7 +779,7 @@ it.effect("mark unread leaves a future snooze untouched", () =>
       "mark-unread-future-snooze",
       60,
     );
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* orchestrator.dispatch({
       type: "thread.visit",
       commandId: CommandId.make("visit-snoozed"),
@@ -2025,7 +2026,7 @@ it.effect.each([
       assert.isTrue(held?.queueHeld);
       assert.isTrue(held?.nukoWorkspaceHeld);
       // The server that held it has read its last event by the time the next one recovers.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       backgroundWork.pending = false;
       yield* orchestrator.recoverDelegatedTasks;
       const after = (yield* projections.getThreadRecords(threadId, ["runs"])).runs.find(
@@ -2505,8 +2506,8 @@ it.effect(
         Stream.runForEach((event) => Effect.sync(() => starts.push(event.id))),
         Effect.forkScoped({ startImmediately: true }),
       );
-      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
-      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
       yield* Effect.yieldNow;
       const after = yield* projections.getThreadRecords(threadId, ["runs", "providerSessions"]);
       const started = after.runs.find((run) => run.id === queued.id);
@@ -2666,8 +2667,8 @@ it.effect("bounds the hold of a provider switch queued after the Bot's home move
       Stream.runForEach((event) => Effect.sync(() => starts.push(event.id))),
       Effect.forkScoped({ startImmediately: true }),
     );
-    yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
-    yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+    yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+    yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
     yield* Effect.yieldNow;
     const after = yield* projections.getThreadRecords(threadId, ["runs", "providerSessions"]);
     const started = after.runs.find((run) => run.id === queued.id);
@@ -2815,8 +2816,8 @@ it.effect(
       assert.equal(held?.status, "queued");
       assert.isTrue(held?.queueHeld);
       assert.isTrue(held?.nukoWorkspaceHeld);
-      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
-      yield* TestClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
+      yield* SlowClock.adjust(ProviderSessionManager.DEFAULT_MAX_IDLE_PIN_MS);
       yield* Effect.yieldNow;
       const after = yield* projections.getThreadRecords(threadId, ["runs", "providerSessions"]);
       const stillHeld = after.runs.find((run) => run.id === queued.id);
@@ -4372,7 +4373,7 @@ it.effect("rejects thread.create for an existing id", () =>
     assert.isNotNull(before.activeProviderThreadId);
     assert.isNull(before.deletedAt);
     const sequence = yield* orchestrator.getThreadEventSequence(threadId);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const duplicate = {
       ...create,
       commandId: CommandId.make(`duplicate:${threadId}`),
@@ -4715,7 +4716,7 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
         snoozedUntil,
         snoozedAt: yield* DateTime.now,
       });
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const commandId = CommandId.make(`settle-snoozed-${round}`);
       yield* orchestrator.dispatch({ type: "thread.settle", commandId, threadId });
       const expected = {
@@ -4733,7 +4734,7 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
       assert.deepInclude(settled, expected);
       assert.deepInclude((yield* projections.getThreadProjection(threadId)).thread, expected);
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make(`settle-again-${round}`),
@@ -4760,7 +4761,7 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
     // while Undo still restores either the previous anchor or null explicitly.
     for (const restoreUnsettledAt of [DateTime.formatIso(now), null]) {
       const priorUnsettledAt = (yield* projections.getThreadShell(threadId))?.unsettledAt ?? null;
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* orchestrator.dispatch({
         type: "thread.settle",
         commandId: CommandId.make(`settle-before-undo-${restoreUnsettledAt}`),
@@ -5374,7 +5375,7 @@ it.effect("keeps thread groups one level deep without bumping activity", () =>
     yield* create(leader);
     yield* create(worker);
     yield* create(other);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
 
     assert.isTrue(Exit.isFailure(yield* Effect.exit(group(worker, worker))));
     yield* group(worker, leader);

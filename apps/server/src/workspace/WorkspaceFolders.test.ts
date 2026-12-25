@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- FileSystem cannot create a FIFO.
 import * as NodeChildProcess from "node:child_process";
 
@@ -174,7 +175,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         Effect.forkChild,
       );
       yield* Deferred.await(firstStall);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const found = yield* Fiber.join(discovery);
       assert.deepEqual(
         found.map((entry) => entry.path),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -319,7 +320,7 @@ describe("AlreadyHandled scorer, fallback classifier, service, and tool", () => 
           }),
         );
         yield* Effect.yieldNow;
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         const failoverResult = yield* Fiber.join(failoverFiber);
         expect(calls).toEqual(["opencode/muse-ember-1.1-free", "px/go-deepseek-v4.1-flash"]);
         expect(failoverResult?.verdict).toBe("already_handled");

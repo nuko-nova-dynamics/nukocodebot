@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -463,7 +464,7 @@ it.effect.each(["the switch to the backup", "a check that confirms the outage"] 
       const retry = yield* end("completed");
       yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
       signIn.signedIn = true;
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* send;
       const next = yield* end("completed");
       yield* joined(backupModel.onRunSettled(settled(threadId, next.id, "completed")));

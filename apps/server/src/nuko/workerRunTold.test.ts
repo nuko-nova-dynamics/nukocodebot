@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -206,7 +207,7 @@ it.effect("an end stops waiting for a completion that does not come, and wakes t
       yield* saveTask("running", null);
       yield* followEnded;
       expect(orchestration.sent).toHaveLength(0);
-      yield* TestClock.adjust(TOLD_WAIT_MS);
+      yield* SlowClock.adjust(TOLD_WAIT_MS);
       yield* followEnded;
       expect(orchestration.sent).toHaveLength(1);
     }),
@@ -273,7 +274,7 @@ it.effect.each([
       const entry = orchestration.workerRuns.get(event.runId)!;
       entry.run = { ...entry.run, startedAt: DateTime.makeUnsafe(STARTED) };
       yield* bots.handleMilestone(event);
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       yield* bots.flushWakeBatches();
       expect(orchestration.sent.map(({ text }) => text)).toEqual(
         told === undefined ? [] : [expect.stringContaining(told)],
@@ -294,7 +295,7 @@ const looksFor = (minutes: number) =>
   Effect.gen(function* () {
     const bots = yield* BotService;
     for (let minute = 0; minute < minutes; minute += 1) {
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* bots.flushWakeBatches();
     }
   });
@@ -482,7 +483,7 @@ it.effect("a linked worker's failure after its message counts as told only once 
       watched,
     );
     expect(yield* reached).toBe(false);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* bots.flushWakeBatches();
     expect(orchestration.sent.map(({ text }) => text)).toEqual([
       expect.stringContaining("turn failed"),
@@ -511,7 +512,7 @@ it.effect("a worker message the Bot never took does not stand for the run's end"
         started: false,
       });
       yield* saveTask("completed", "claimed");
-      yield* TestClock.adjust(TOLD_QUEUED_WAIT_MS);
+      yield* SlowClock.adjust(TOLD_QUEUED_WAIT_MS);
       yield* followEnded;
       expect(orchestration.dispatched).not.toContainEqual(
         expect.objectContaining({ type: "delegated_task.completion-delivery.acknowledge" }),
@@ -560,7 +561,7 @@ it.effect(
         });
         yield* saveTask("running", null);
         yield* followEnded;
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         yield* startBotRun("2026-12-17T09:47:50.000Z", "bot-run-7");
         yield* followEnded;
         expect(orchestration.sent).toHaveLength(0);
@@ -662,7 +663,7 @@ it.effect("a told end drops its worker's stall alert still waiting in the batch 
     });
     yield* saveTask("completed", "delivered");
     yield* followEnded;
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* bots.flushWakeBatches();
     expect(orchestration.sent).toHaveLength(0);
   }).pipe(provideBots(orchestration, 15_000));
@@ -695,9 +696,9 @@ it.effect("open work nobody asked for brings no reminder once its end reached th
           });
           yield* service.linkedEnded({ ...at, runId, outcome: "completed" });
         }
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
       }),
     );
@@ -754,9 +755,9 @@ it.effect.each([
           w.shells.get(localWorker)!.activeRunId = null;
           yield* service.onMilestone(settled(localWorker, workerRun));
           w.shells.get(bot)!.activeRunId = null;
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
           yield* service.sweep;
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
           yield* service.sweep;
         }),
       );
@@ -796,7 +797,7 @@ it.effect("an end told again after a failed turn needs no reminder once the owne
         yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
         w.shells.get(bot)!.activeRunId = null;
 
-        yield* TestClock.adjust(2 * MINUTE);
+        yield* SlowClock.adjust(2 * MINUTE);
         for (const { batchId, tries } of yield* wakes.toTellAgain(START + 2 * MINUTE))
           yield* wakes.tellAgain(batchId, tries);
         const second = yield* wakes.next(bot, "second", new Set());
@@ -812,9 +813,9 @@ it.effect("an end told again after a failed turn needs no reminder once the owne
           { text: "The audit is done.", at: START + 3 * MINUTE },
         ]);
 
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
         yield* service.sweep;
       }),
     );

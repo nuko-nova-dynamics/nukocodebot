@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { expect, expectTypeOf, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
@@ -125,16 +126,16 @@ it.effect.each([
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.forkChild);
     yield* Effect.promise(() => requested.promise);
     const hindsightFirst = withHindsight && hindsightAt < graphitiAt;
-    yield* TestClock.adjust((hindsightFirst ? hindsightAt : graphitiAt) + 2);
+    yield* SlowClock.adjust((hindsightFirst ? hindsightAt : graphitiAt) + 2);
     if (hindsightFirst) {
       releaseHindsight.resolve();
       expect(yield* Effect.promise(() => hindsightSettled.promise)).toBe(boundary + hindsightAt);
-      yield* TestClock.adjust(graphitiAt - hindsightAt);
+      yield* SlowClock.adjust(graphitiAt - hindsightAt);
     }
     releaseGraphiti.resolve();
     expect(yield* Effect.promise(() => graphitiSettled.promise)).toBe(boundary + graphitiAt);
     if (withHindsight && !hindsightFirst) {
-      if (hindsightAt > graphitiAt) yield* TestClock.adjust(hindsightAt - graphitiAt);
+      if (hindsightAt > graphitiAt) yield* SlowClock.adjust(hindsightAt - graphitiAt);
       releaseHindsight.resolve();
       expect(yield* Effect.promise(() => hindsightSettled.promise)).toBe(boundary + hindsightAt);
     }

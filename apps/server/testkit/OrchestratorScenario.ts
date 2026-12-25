@@ -1,3 +1,4 @@
+import * as SlowClock from "./slowClock.ts";
 import type { CommandId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Command,
@@ -628,7 +629,7 @@ export function runOrchestratorV2Scenario(
             });
           }
           consumedFinishReceipts = gate.finishArmedCount();
-          yield* TestClock.adjust(armed.value);
+          yield* SlowClock.adjust(armed.value);
           const settled = yield* Effect.raceFirst(
             waitForRunStatus(step.threadId, step.runId, step.status).pipe(Effect.as(true)),
             Effect.promise(() => gate.waitForFinishArmed(consumedFinishReceipts)).pipe(
@@ -677,13 +678,13 @@ export function runOrchestratorV2Scenario(
           }
           case "advance_clock": {
             if (step.awaitProviderSessionRelease === undefined) {
-              yield* TestClock.adjust(step.duration);
+              yield* SlowClock.adjust(step.duration);
               break;
             }
             // The release runs on a woken fiber; a dispatch before it commits cancels it.
             const released = yield* Deferred.make<void>();
             releaseWatch = { threadId: step.awaitProviderSessionRelease, released };
-            yield* TestClock.adjust(step.duration);
+            yield* SlowClock.adjust(step.duration);
             const settled = yield* Deferred.await(released).pipe(
               Effect.timeoutOption(Duration.millis(SCENARIO_WAIT_DEADLINE_MS)),
               Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),

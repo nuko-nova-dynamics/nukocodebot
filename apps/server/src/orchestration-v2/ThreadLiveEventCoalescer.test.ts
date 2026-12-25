@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   EventId,
   MessageId,
@@ -377,13 +378,13 @@ describe("ThreadLiveEventCoalescer", () => {
         const serializedBytes = (events: ReadonlyArray<ThreadEvent>) =>
           events.reduce((sum, event) => sum + Buffer.byteLength(encodeEvent(event)), 0);
         yield* coalescer.offerAll(first);
-        yield* TestClock.adjust("40 millis");
+        yield* SlowClock.adjust("40 millis");
         yield* coalescer.offerAll(latest);
         expect(yield* coalescer.usage).toEqual({
           retainedItems: 2,
           retainedSerializedBytes: serializedBytes(latest),
         });
-        yield* TestClock.adjust("10 millis");
+        yield* SlowClock.adjust("10 millis");
         const expectedUsage = {
           retainedItems: 2,
           retainedSerializedBytes: serializedBytes(latest),
@@ -395,7 +396,7 @@ describe("ThreadLiveEventCoalescer", () => {
 
         const next = [makeStreamingMessage(5), makeTextItem(6)];
         yield* coalescer.offerAll(next);
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         expect(yield* pull).toEqual(next);
         yield* coalescer.end;
         yield* pull.pipe(Effect.result);

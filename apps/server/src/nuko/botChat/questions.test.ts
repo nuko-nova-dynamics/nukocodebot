@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -261,10 +262,10 @@ it.effect("an answer held behind a failed turn waits for Alex, then says it did 
       world.dispatched.map((command) => command.type),
       ["message.dispatch"],
     );
-    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS - 1_000);
+    yield* SlowClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS - 1_000);
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
-    yield* TestClock.adjust(1_000);
+    yield* SlowClock.adjust(1_000);
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
     const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
@@ -303,7 +304,7 @@ it.effect("an answer given while a refused one waits for background work goes af
       const questionId = yield* ask(chat, text);
       yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
       yield* delivery.reconcile;
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       return questionId;
     });
     const first = yield* answered("Deploy it?");
@@ -333,7 +334,7 @@ it.effect("a yes that waits for its own turn does not hold back a later no", () 
     });
     yield* chat.delivery.openOwnTurn(yes);
     yield* delivery.reconcile;
-    yield* TestClock.adjust(1);
+    yield* SlowClock.adjust(1);
     const no = yield* ask(chat, "Go on with it?");
     yield* delivery.answerAsBot({
       threadId: botId,
@@ -560,14 +561,14 @@ it.effect("an answer recorded before Alex pressed Stop does not start after it",
     const questionId = yield* ask(chat);
     // Recorded; the look that sends it has not run yet.
     yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
-    yield* TestClock.adjust(1_000);
+    yield* SlowClock.adjust(1_000);
     // Stop pressed; the provider has not stopped the turn yet.
     world.state.stops.set("run-busy", 1_000);
     yield* delivery.reconcile;
     assert.strictEqual(world.state.sends, 0);
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
     world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_500) });
-    yield* TestClock.adjust(1_000);
+    yield* SlowClock.adjust(1_000);
     // Send again is his to press, and it sends.
     yield* delivery.retry({ threadId: botId, questionId });
     assert.strictEqual(world.state.sends, 1);
@@ -584,14 +585,14 @@ it.effect("a wake's turn after Alex's Stop does not start the answer the Stop he
     const questionId = yield* ask(chat);
     yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
     yield* delivery.reconcile;
-    yield* TestClock.adjust(1_000);
+    yield* SlowClock.adjust(1_000);
     world.state.stops.set("run-busy", 1_000);
     world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_200) });
     world.setRun("run-answer", { status: "queued", queueHeld: true });
     yield* delivery.reconcile;
     assert.strictEqual(world.state.starts, 0);
     world.setRun("run-wake", { status: "completed", completedAt: DateTime.makeUnsafe(2_000) });
-    yield* TestClock.adjust(1_000);
+    yield* SlowClock.adjust(1_000);
     yield* delivery.reconcile;
     assert.strictEqual(world.state.starts, 0);
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
@@ -1004,7 +1005,7 @@ it.effect("a reply sent again after a lost connection reaches the Bot once", () 
       client: "ios",
     } as const;
     yield* delivery.reply(reply);
-    yield* TestClock.adjust("20 seconds");
+    yield* SlowClock.adjust("20 seconds");
     assert.strictEqual((yield* delivery.reply(reply)).status, "open");
     assert.strictEqual(world.state.sends, 1);
     yield* chat.closeQuestion({ botThreadId: botId, questionId, reason: "Revised" });
@@ -1240,7 +1241,7 @@ it.effect("Needs you names every answer that did not arrive, also beside an open
     for (const text of ["Deploy the fix?", "Refund order 41?"]) {
       const questionId = yield* ask(chat, text);
       yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "ios" });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
     }
     yield* delivery.reconcile;
     yield* ask(chat, "Which logo, some day?");
@@ -1677,7 +1678,7 @@ it.effect(
       const questionId = yield* ask(chat, "Deploy staging?");
       yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
       yield* delivery.reconcile;
-      yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
+      yield* SlowClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
       yield* delivery.reconcile;
       assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
 

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
@@ -1097,7 +1098,7 @@ describe("one-way peer Bot relay", () => {
         peerRpcCalls = 0;
         for (let tick = 1; tick <= 60; tick++) {
           currentTick = tick;
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           if (sendTicks.has(tick)) {
             yield* provideBuildBox(
               nukoSendToBot({
@@ -1215,17 +1216,17 @@ describe("one-way peer Bot relay", () => {
 
         yield* tickOnce([[buildBox, workerId]]);
         peerCalls = 0;
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* tickOnce([]);
         assert.strictEqual(peerCalls, 1);
 
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* tickOnce([]);
         assert.strictEqual(peerCalls, 1);
 
         nicoMode = "full-access";
         syncer.invalidateRoster();
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* tickOnce([]);
         assert.strictEqual(peerCalls, 2);
         const rosterRow = yield* sql<{ readonly bot_runtime_mode: string }>`
@@ -1234,7 +1235,7 @@ describe("one-way peer Bot relay", () => {
         assert.strictEqual(rosterRow[0]?.bot_runtime_mode, "full-access");
 
         for (let i = 0; i < 20; i++) {
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           yield* tickOnce([]);
         }
         assert.strictEqual(peerCalls, 4);
@@ -1242,11 +1243,11 @@ describe("one-way peer Bot relay", () => {
 
         const secondWorker = ThreadId.make("build-box-worker-2");
         yield* syncer.recordWatched([[buildBox, workerId]]);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         peerOnline = false;
         peerCalls = 0;
         for (let i = 0; i < 60; i++) {
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           yield* tickOnce([]);
         }
         assert.isAtMost(peerCalls, 5);
@@ -1310,7 +1311,7 @@ describe("one-way peer Bot relay", () => {
         assert.deepStrictEqual(failedRead, []);
 
         failNico = false;
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         const recovered = yield* syncer.loadRoster();
         assert.strictEqual(recovered.length, 1);
         assert.strictEqual(recovered[0]?.runtimeMode, "auto");

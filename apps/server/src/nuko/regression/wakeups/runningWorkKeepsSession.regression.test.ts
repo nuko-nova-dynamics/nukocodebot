@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -40,7 +41,7 @@ it.effect("#329 a worker's running command outlives its turn, its report and idl
       Effect.gen(function* () {
         const { workerId, isOpen } = yield* workerLeavesRunning(server, ["sleep 300"]);
         assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
-        yield* TestClock.adjust("5 hours");
+        yield* SlowClock.adjust("5 hours");
         assert.isTrue(yield* isOpen);
         assert.deepStrictEqual(yield* server.told(workerId), []);
 
@@ -67,7 +68,7 @@ it.effect("#329 a command detached with & holds the session as a reported one do
         assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
         yield* server.idleUntilListed(workerId);
         assert.deepStrictEqual(yield* server.listed(workerId), ["bash eval-run.sh"]);
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.isTrue(yield* isOpen);
 
         detached.clear();
@@ -99,7 +100,7 @@ it.effect.each([
           yield* server.finishTurn(workerId);
           yield* server.finishTurn(leadId);
           assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
-          yield* TestClock.adjust(heldFor);
+          yield* SlowClock.adjust(heldFor);
           assert.strictEqual(yield* server.autoSettle(workerId), "kept open");
 
           assert.isAtMost(yield* server.sweepUntilSettled(workerId), 10);

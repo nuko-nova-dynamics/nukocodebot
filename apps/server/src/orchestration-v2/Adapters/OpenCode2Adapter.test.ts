@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeURL from "node:url";
 import { assert, it } from "@effect/vitest";
 import {
@@ -1146,7 +1147,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             "turn_item.updated",
             (e) => e.turnItem.type === "command_execution" && e.turnItem.output === "retained\n",
           );
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
         }
         yield* turn.awaitTerminal();
         const commandItemsOf = () =>
@@ -1195,7 +1196,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         );
         const seen = new Set(harness.events());
         if (stop === "stream") {
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* harness.awaitEventOf("command_output.delta", (e) => e.chunk === "polled\n");
           gate.release("shell-exit");
         } else if (stop === "thread") yield* turn.interrupt({ requestRuntimeRestart: true });
@@ -1462,7 +1463,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         ).pipe(Effect.forkScoped);
         if (failure === "timeout") {
           yield* Effect.promise(() => gate.waitForReached("recovery-pending"));
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
         }
         const { harness, thread, session } = yield* Fiber.join(recovery);
         yield* harness.awaitEventOf(
@@ -1862,7 +1863,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       );
       const t1 = yield* thread.startTurn("hi");
       const stop = yield* t1.interrupt().pipe(Effect.exit, Effect.forkScoped);
-      yield* TestClock.adjust("11 seconds");
+      yield* SlowClock.adjust("11 seconds");
       const stopExit = yield* Fiber.join(stop);
       assert.propertyVal(
         Exit.isFailure(stopExit) ? Cause.squash(stopExit.cause) : { _tag: "ok" },
@@ -2802,15 +2803,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       if (cancelled) {
         yield* Queue.take(inboxReads);
         assert.deepInclude(yield* Fiber.join(steering), { _tag: "Success" });
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         for (const delay of retryDelays) {
           yield* Queue.take(inboxReads);
           // The stalled read times out after five seconds, then the backoff runs.
-          yield* TestClock.adjust(`${5 + delay} seconds`);
+          yield* SlowClock.adjust(`${5 + delay} seconds`);
         }
       } else if (continues) {
         yield* Effect.promise(() => gate.waitForReached("next-execution"));
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         gate.release("next-execution");
       }
       const terminal = yield* turn.awaitTerminal();
@@ -3097,7 +3098,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const turn = yield* thread.startTurn("hi");
       for (let i = 0; i < 6; i += 1) {
         yield* Queue.take(attempts);
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
       }
       yield* Queue.take(attempts);
       yield* Deferred.succeed(allow, undefined);
@@ -3132,7 +3133,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const turn = yield* thread.startTurn("hi");
       for (let i = 1; i < tries; i += 1) {
         yield* Queue.take(q);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
       assert.equal((yield* turn.awaitTerminal()).status, "failed");
@@ -3188,7 +3189,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           yield* Effect.promise(() => gate.waitForReached("late-permission"));
           gate.release("late-permission");
         }
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.equal(harness.requests().length, 0);
         yield* Deferred.succeed(resume, undefined);
         yield* turn.respond({
@@ -3883,9 +3884,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         for (let i = 0; i < 2; i++) {
           const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
           if (i === 0) {
-            yield* TestClock.adjust("249 millis");
+            yield* SlowClock.adjust("249 millis");
             assert.lengthOf(prompts, 0);
-            yield* TestClock.adjust("1 millis");
+            yield* SlowClock.adjust("1 millis");
           }
           assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
         }
@@ -3998,7 +3999,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       for (const servers of [["docs", "docs_wiki"], ["docs"], ["docs"]]) {
         yield* setTools(servers, ["grill-me"]);
         const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
-        yield* TestClock.adjust("250 millis");
+        yield* SlowClock.adjust("250 millis");
         assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
       }
       yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
@@ -4078,7 +4079,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         });
         for (const wait of ["6 seconds", "0 millis"] as const) {
           const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
-          yield* TestClock.adjust(wait);
+          yield* SlowClock.adjust(wait);
           assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
         }
         const unloaded = yield* harness.session.unloadThread!({
@@ -4507,7 +4508,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const turn = yield* thread.startTurn("hi");
         if (outcome === "fails") {
           yield* harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "error");
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           gate.releaseAll();
         }
         const term = yield* turn.awaitTerminal();
@@ -4724,7 +4725,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const rb = yield* thread
           .rollback(turnTarget("cp:stall", turns[0]!), turns)
           .pipe(Effect.exit, Effect.forkScoped);
-        yield* TestClock.adjust("11 seconds");
+        yield* SlowClock.adjust("11 seconds");
         const exit = yield* Fiber.join(rb);
         if (stalled === "head") {
           assert.isTrue(Exit.isSuccess(exit));

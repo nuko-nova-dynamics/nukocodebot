@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as CodexSampleUsage from "./CodexSampleUsage.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
@@ -1521,7 +1522,7 @@ describe("UsageService", () => {
           assert.deepStrictEqual(cursorSource(restored), cursorSource(original));
           assert.strictEqual(after.state.calls.length, 0);
 
-          yield* TestClock.adjust(Duration.minutes(2));
+          yield* SlowClock.adjust(Duration.minutes(2));
           const refreshed = yield* restarted.readSummary({ ...WINDOW, awaitRefresh: true });
           assert.deepStrictEqual(refreshed.buckets, original.buckets);
           assert.deepStrictEqual(after.state.calls, [
@@ -3325,7 +3326,7 @@ describe("UsageService", () => {
             claudeLine(3, 9).replace("2026-08-01T10:00:00Z", "2026-08-02T13:00:00Z"),
           ),
         );
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         const cachedWide = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
         assert.strictEqual(totalOutputTokens(cachedWide), 12);
         // A reused answer keeps its scan time, so a newer scan of the same directory still wins a merge.
@@ -3352,7 +3353,7 @@ describe("UsageService", () => {
             claudeLine(4, 4).replace("2026-08-01T10:00:00Z", "2026-08-02T14:00:00Z"),
           ),
         );
-        yield* TestClock.adjust("65 seconds");
+        yield* SlowClock.adjust("65 seconds");
         const expired = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
         assert.strictEqual(totalOutputTokens(expired), 25);
       }),
@@ -3404,7 +3405,7 @@ describe("UsageService", () => {
       const totalCost = (summary: UsageSummary) =>
         summary.buckets.reduce((sum, bucket) => sum + bucket.costUsd, 0);
       const refresh = Effect.gen(function* () {
-        yield* TestClock.adjust("61 seconds");
+        yield* SlowClock.adjust("61 seconds");
         return yield* service.refreshRates;
       });
       const readSavedRates = Effect.promise(async () =>
@@ -3481,7 +3482,7 @@ describe("UsageService", () => {
 
         // Advance past the 24h TTL: the next scan answers immediately with cached rates while
         // the slow network refresh completes in the background.
-        yield* TestClock.adjust(Duration.hours(25));
+        yield* SlowClock.adjust(Duration.hours(25));
         const stale = yield* first.readSummary(WINDOW);
         assert.strictEqual(stale.pricing.status, "cached");
         assert.closeTo(stale.buckets[0]?.costUsd ?? -1, 0.00035, 1e-12);
@@ -3760,7 +3761,7 @@ describe("UsageService", () => {
         // - maxStaleMs: 60_000 reuses the fresh scan for the wide summary (still includes both providers!)
         // - maxStaleMs: 1_000 is stricter than 10s and MUST NOT coalesce with the 60_000 scan.
         yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 9)));
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         const [relaxed, strict] = yield* Effect.all(
           [
             service.readSummary({ ...WINDOW, maxStaleMs: 60_000 }),
@@ -4054,7 +4055,7 @@ describe("UsageService", () => {
 
           // Cached summary reuse under maxStaleMs preserves revision and honors ifRevision.
           yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 15)));
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           const staleNotModified = yield* service.readSummary({
             ...WINDOW,
             maxStaleMs: 60_000,

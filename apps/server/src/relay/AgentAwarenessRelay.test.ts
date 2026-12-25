@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -393,7 +394,7 @@ describe("AgentAwarenessRelay", () => {
 
       yield* setShell(waitingChild({ pendingRuntimeRequest: null }));
       yield* relay.publishThread(CHILD_THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.length, 6);
       assert.equal(publications[5]?.state?.phase, "completed");
@@ -605,7 +606,7 @@ describe("AgentAwarenessRelay", () => {
       yield* send({ ...run, payload: { ...run.payload, status: "completed", completedAt: now } });
       yield* Ref.set(currentShell, shell({ status: "completed" }));
       yield* send(tool);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.at(-1)?.state?.phase, "completed");
     }),
@@ -689,21 +690,21 @@ describe("AgentAwarenessRelay", () => {
         yield* relay.publishThread(THREAD_ID);
         assert.equal(publications.length, 1);
 
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         yield* relay.drain;
         assert.equal(publications.length, 1);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* relay.drain;
         assert.equal(publications.length, 2);
         assert.equal(publications[1]?.state?.phase, "running");
         assert.notEqual(publications[1]?.state?.updatedAt, publications[0]?.state?.updatedAt);
 
         // A heartbeat the relay rejects is retried, not left for the next sweep.
-        yield* TestClock.adjust("4 minutes");
+        yield* SlowClock.adjust("4 minutes");
         yield* relay.drain;
         assert.equal(publications.length, 3);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* relay.drain;
         assert.equal(publications.length, 4);
         assert.equal(publications[3]?.state?.phase, "running");
@@ -735,13 +736,13 @@ describe("AgentAwarenessRelay", () => {
             ? null
             : { ...thread, updatedAt: DateTime.makeUnsafe("2026-09-04T12:00:00.013Z") },
         );
-        yield* TestClock.adjust("12 minutes");
+        yield* SlowClock.adjust("12 minutes");
         yield* relay.drain;
         assert.equal(publications.length, before);
 
         // A project rename emits no thread event; the sweep picks it up with the wait's own time.
         yield* Ref.update(currentProject, (project) => ({ ...project, title: "Renamed project" }));
-        yield* TestClock.adjust("4 minutes");
+        yield* SlowClock.adjust("4 minutes");
         yield* relay.drain;
         assert.equal(publications.length, before + 1);
         assert.equal(publications[before]?.state?.projectTitle, "Renamed project");
@@ -764,7 +765,7 @@ describe("AgentAwarenessRelay", () => {
       const terminal = shell({ status: "completed" });
       yield* Ref.set(currentShell, terminal);
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications[1]?.state?.phase, "completed");
 
@@ -786,7 +787,7 @@ describe("AgentAwarenessRelay", () => {
       yield* Queue.take(pulls);
       yield* relay.drain;
       assert.equal(publications.length, 2);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.length, 3);
       assert.equal(publications[2]?.state, null);
@@ -801,7 +802,7 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.publishThread(THREAD_ID);
       yield* Ref.set(currentShell, shell());
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase),
@@ -811,7 +812,7 @@ describe("AgentAwarenessRelay", () => {
       yield* Ref.set(currentShell, shell({ status: "completed" }));
       yield* relay.publishThread(THREAD_ID);
       assert.equal(publications.length, 1);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase),
@@ -876,7 +877,7 @@ describe("AgentAwarenessRelay", () => {
           settledAt: DateTime.makeUnsafe(NOW),
         };
         yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* relay.drain;
         full = running;
       } else {
@@ -898,7 +899,7 @@ describe("AgentAwarenessRelay", () => {
           botConfig: { ...sent, notifications: { message: scenario.settled } },
         };
       }
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       // A null clear for a previous live card is permitted, never a spurious completion.
       assert.equal(
@@ -932,7 +933,7 @@ describe("AgentAwarenessRelay", () => {
       const publish = Effect.fnUntraced(function* (next: OrchestrationV2ThreadShell) {
         yield* Ref.set(currentShell, next);
         yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* relay.drain;
       });
       const completed = sideChat({ status: "completed", latestRunCompletedAt });
@@ -973,14 +974,14 @@ describe("AgentAwarenessRelay", () => {
         lastVisitedAt: null,
       });
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase ?? null),
         ["running", "completed"],
       );
 
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase ?? null),
@@ -1001,7 +1002,7 @@ describe("AgentAwarenessRelay", () => {
       const completed = shell({ status: "completed" });
       yield* Ref.set(currentShell, completed);
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       yield* Ref.set(currentShell, {
         ...completed,
@@ -1009,14 +1010,14 @@ describe("AgentAwarenessRelay", () => {
         settledAt: yield* DateTime.now,
         lastVisitedAt: null,
       });
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase ?? null),
         ["running", "completed", "completed"],
       );
 
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.at(-1)?.state ?? null, null);
     }),
@@ -1040,7 +1041,7 @@ describe("AgentAwarenessRelay", () => {
             : Response.json({ ok: true, deliveries: [] }),
       });
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* relay.publishThread(THREAD_ID);
       yield* relay.drain;
       assert.equal(publications.length, 1);
@@ -1082,7 +1083,7 @@ describe("AgentAwarenessRelay", () => {
       const first = DateTime.makeUnsafe(NOW);
       yield* Ref.set(currentShell, completed("first", first));
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications[0]?.state?.phase, "completed");
 
@@ -1093,15 +1094,15 @@ describe("AgentAwarenessRelay", () => {
 
       // The relay never saw the next run start. Its completion still needs to reach the relay.
       rateLimited = false;
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const next = DateTime.add(first, { seconds: 35 });
       yield* Ref.set(currentShell, completed("next", next));
       yield* relay.publishThread(THREAD_ID);
       assert.equal(publications.length, 2);
 
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* relay.drain;
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
       assert.equal(publications.length, 3);
       assert.include(publications[2]?.state, {
@@ -1153,7 +1154,7 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
         relayReachable = false;
         yield* Ref.set(before.currentShell, null);
         yield* before.relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* before.relay.drain;
         assert.deepEqual(
           before.publications.map((publication) => publication.state?.phase ?? null),
@@ -1166,9 +1167,9 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
     const after = yield* makeTestRelay({ respond, sharedSecrets });
     yield* Ref.set(after.currentShell, null);
     yield* after.relay.start();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* after.relay.drain;
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* after.relay.drain;
     assert.deepEqual(
       after.publications.map((publication) => publication.state),
@@ -1178,7 +1179,7 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
     const again = yield* makeTestRelay({ respond, sharedSecrets });
     yield* Ref.set(again.currentShell, null);
     yield* again.relay.start();
-    yield* TestClock.adjust("6 seconds");
+    yield* SlowClock.adjust("6 seconds");
     yield* again.relay.drain;
     assert.equal(again.publications.length, 0);
   }),
@@ -1212,7 +1213,7 @@ it.effect.each([
     yield* Ref.set(currentShell, null);
     yield* relay.publishThread(THREAD_ID);
     if (status !== null) {
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* relay.drain;
     }
     assert.deepEqual(
@@ -1231,7 +1232,7 @@ it.effect.each([
     yield* relay.start();
     // Past the catch-up, the rate limit, every retry delay and the confirmation that follows.
     for (const step of ["1 second", "60 seconds", "5 seconds"] as const) {
-      yield* TestClock.adjust(step);
+      yield* SlowClock.adjust(step);
       yield* relay.drain;
     }
     assert.equal(publications.length, status === null ? 1 : 2);
@@ -1260,7 +1261,7 @@ it.effect.each([429, 503] as const)(
       yield* relay.publishThread(THREAD_ID);
       yield* Ref.set(currentShell, null);
       yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* Effect.promise(() => held);
 
       yield* secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
@@ -1285,7 +1286,7 @@ it.effect.each([429, 503] as const)(
       yield* relay.drain;
       yield* relay.start();
       for (const step of ["1 second", "60 seconds", "5 seconds"] as const) {
-        yield* TestClock.adjust(step);
+        yield* SlowClock.adjust(step);
         yield* relay.drain;
       }
       assert.equal(publications.length, 2);
@@ -1340,7 +1341,7 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
         relayReachable = false;
         yield* Ref.set(before.currentShell, terminalShell);
         yield* before.relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* before.relay.drain;
         assert.equal(before.publications[0]?.state?.phase, "running");
         assert.equal(before.publications.at(-1)?.state?.phase, phase);
@@ -1349,14 +1350,14 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
 
     // Ensure the restarted relay initializes with startedAt > completedAt so startup
     // cannot rely on terminalWorkSinceStart and must reconcile from persisted state.
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     relayReachable = true;
     const after = yield* makeTestRelay({ respond, sharedSecrets });
     yield* Ref.set(after.currentShell, terminalShell);
     yield* after.relay.start();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* after.relay.drain;
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* after.relay.drain;
     assert.deepEqual(
       after.publications.map((publication) => publication.state?.phase ?? null),
@@ -1366,7 +1367,7 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
     const again = yield* makeTestRelay({ respond, sharedSecrets });
     yield* Ref.set(again.currentShell, terminalShell);
     yield* again.relay.start();
-    yield* TestClock.adjust("6 seconds");
+    yield* SlowClock.adjust("6 seconds");
     yield* again.relay.drain;
     assert.equal(again.publications.length, 0);
   });
@@ -1385,7 +1386,7 @@ it.effect("catches up after startup without polling after success", () =>
       catchUpThreads: [shell()],
     });
     yield* relay.start();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* relay.drain;
     assert.equal(catchUp.activitySnapshotReads, 1);
     assert.equal(publications.length, 1);
@@ -1398,19 +1399,19 @@ it.effect("catches up after startup without polling after success", () =>
 
     yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
     yield* relay.requestCatchUp();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* relay.drain;
     assert.equal(catchUp.activitySnapshotReads, 1);
 
     yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
     yield* relay.requestCatchUp();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* relay.drain;
     assert.equal(catchUp.activitySnapshotReads, 2);
 
     const readsBeforeIdle = secretReads.length;
     // Stay under the heartbeat interval: a running thread is re-published every few minutes.
-    yield* TestClock.adjust("3 minutes");
+    yield* SlowClock.adjust("3 minutes");
     assert.equal(catchUp.activitySnapshotReads, 2);
     assert.equal(secretReads.length, readsBeforeIdle);
 
@@ -1419,7 +1420,7 @@ it.effect("catches up after startup without polling after success", () =>
       new TextEncoder().encode("credential-2"),
     );
     yield* relay.requestCatchUp();
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* relay.drain;
     assert.equal(catchUp.activitySnapshotReads, 3);
     assert.equal(publications.length, 2);

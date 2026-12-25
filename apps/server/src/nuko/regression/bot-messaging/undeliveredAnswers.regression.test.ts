@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -275,7 +276,7 @@ describe("a Bot whose answer cannot be delivered", () => {
           () => Effect.succeed(false),
         );
         const key = yield* before.send(reply);
-        yield* TestClock.adjust(wait);
+        yield* SlowClock.adjust(wait);
         yield* before.attempt(key);
         assert.lengthOf(before.pending(), 1);
         const restarted = yield* makeLinkedReplyOutbox(
@@ -287,7 +288,7 @@ describe("a Bot whose answer cannot be delivered", () => {
               return true;
             }),
         );
-        yield* TestClock.adjust("15 minutes");
+        yield* SlowClock.adjust("15 minutes");
         yield* restarted.retryDue();
         yield* restarted.retryDue();
         yield* restarted.attempt(yield* restarted.send(reply));
@@ -306,9 +307,9 @@ describe("a Bot whose answer cannot be delivered", () => {
       );
       const key = yield* outbox.send(reply);
       const first = yield* Effect.forkChild(outbox.attempt(key));
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       yield* outbox.retryDue();
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* Fiber.join(first);
       assert.deepEqual(sent, ["tried"]);
     }).pipe(Effect.provide(NodeServices.layer)),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- realpathSync.native resolves Windows 8.3 short names, which the Effect realPath does not.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -705,7 +706,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("WSL stat check
         stalledStatus = true;
         const stalled = yield* driver.statusDetailsLocal(cwd).pipe(Effect.exit, Effect.forkScoped);
         yield* Deferred.await(reading);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.isTrue(Exit.isFailure(yield* Fiber.join(stalled)));
         stalledStatus = false;
         assert.deepStrictEqual(yield* poll, { refreshes: 4, relaxed: false, files: [] });
@@ -1161,7 +1162,7 @@ it.effect("resolves repository paths when Git takes more than five seconds to st
         .pipe(Effect.forkChild);
 
       yield* Deferred.await(started);
-      yield* TestClock.adjust("6 seconds");
+      yield* SlowClock.adjust("6 seconds");
       assert.deepStrictEqual(
         (yield* Fiber.join(preview)).sources
           .find((source) => source.kind === "working-tree")
@@ -2026,7 +2027,7 @@ describe("pullCurrentBranch", () => {
             : Effect.asVoid(driver.refreshCheckedOutBranch({ cwd, targetCommit: remoteHead }));
         const moving = yield* move.pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(checkoutStarted);
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("60 seconds");
         yield* Deferred.succeed(releaseCheckout, undefined);
 
         yield* Fiber.join(moving);
@@ -2635,7 +2636,7 @@ it.effect("retries a worktree base fetch once after a transient network stall", 
       .pipe(Effect.forkChild({ startImmediately: true }));
     // The rerun may be reaching a slow but live remote: no low-speed abort, the whole timeout.
     assert.notMatch(yield* Deferred.await(retried), /http\.lowSpeed/i);
-    yield* TestClock.adjust("299 seconds");
+    yield* SlowClock.adjust("299 seconds");
     assert.isUndefined(fetching.pollUnsafe());
     yield* Deferred.succeed(finished, undefined);
     yield* Fiber.join(fetching);
@@ -2829,7 +2830,7 @@ it.effect("lets a worktree checkout that is still working run past five minutes"
       .createWorktree({ cwd, refName: "main", newRefName: "t3/slow-checkout", path: worktreePath })
       .pipe(Effect.forkChild);
     yield* Deferred.await(checkoutStarted);
-    yield* TestClock.adjust("6 minutes");
+    yield* SlowClock.adjust("6 minutes");
     yield* Deferred.succeed(checkoutFinished, undefined);
 
     const result = yield* Fiber.join(creation);
@@ -2869,12 +2870,12 @@ it.effect.each(["healthy"] as const)("bounds a %s remote fetch at five minutes",
       .fetchRemote({ cwd: yield* makeTmpDir(), remoteName: "origin" })
       .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
     yield* Deferred.await(started);
-    yield* TestClock.adjust("31 seconds");
+    yield* SlowClock.adjust("31 seconds");
     if (fetch === "healthy") yield* Deferred.succeed(finished, undefined);
     else {
-      yield* TestClock.adjust("268 seconds");
+      yield* SlowClock.adjust("268 seconds");
       assert.isUndefined(fetching.pollUnsafe());
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
     }
 
     const result = yield* Fiber.join(fetching);
@@ -3148,7 +3149,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           .switchRef({ cwd, refName: "origin/feature" })
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(checkoutStarted);
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("60 seconds");
         yield* driver.createRef({ cwd, refName: "other" });
         yield* Deferred.succeed(releaseCheckout, undefined);
 
@@ -6656,7 +6657,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
 
         yield* driver.statusDetailsLocal(cwd);
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* driver.statusDetailsLocal(cwd);
         assert.strictEqual(refreshes, 1);
 
@@ -6667,11 +6668,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         // A slow clean filter can re-hash a touched file on every read until a refresh saves it,
         // even past the status timeout.
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         stalledStatus = true;
         const fiber = yield* driver.statusDetailsLocal(cwd).pipe(Effect.exit, Effect.forkScoped);
         yield* Deferred.await(reading);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.isTrue(Exit.isFailure(yield* Fiber.join(fiber)));
         stalledStatus = false;
         assert.strictEqual(refreshes, 2);
@@ -6698,7 +6699,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             yield* git(cwd, ["add", "tracked.txt"]);
             yield* git(cwd, ["commit", "-m", "add tracked file"]);
             yield* driver.statusDetailsLocal(cwd);
-            yield* TestClock.adjust("1 second");
+            yield* SlowClock.adjust("1 second");
             yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
             yield* driver.statusDetailsLocal(cwd);
 
@@ -6735,7 +6736,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["commit", "-m", "add binary file"]);
 
           yield* driver.statusDetailsLocal(cwd);
-          yield* TestClock.adjust("1 second");
+          yield* SlowClock.adjust("1 second");
           yield* fileSystem.utimes(file, 1_600_000_100, 1_600_000_100);
           const status = yield* driver.statusDetailsLocal(cwd);
 
@@ -6814,9 +6815,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         const fiber = yield* driver.statusDetailsLocal(cwd).pipe(Effect.forkScoped);
         yield* Deferred.await(refreshing);
-        yield* TestClock.adjust("20 seconds");
+        yield* SlowClock.adjust("20 seconds");
         yield* Deferred.await(reading);
-        yield* TestClock.adjust("20 seconds");
+        yield* SlowClock.adjust("20 seconds");
         const status = yield* Fiber.join(fiber);
 
         assert.deepStrictEqual(
@@ -7132,7 +7133,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Effect.raceFirst(Deferred.await(totalsDiffSettled), Fiber.await(status));
           // Git's default command timeout, which is what releases the status on main.
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           const reported = yield* Fiber.join(status);
 
           const statusHeldForMs = (yield* Deferred.isDone(largeFileDiffAbandonedAt))
@@ -7360,7 +7361,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* observed.inputStampAfterLookup, fresh.inputStamp);
         assert.notEqual(fresh.refsGeneration, observed.refsGeneration);
 
-        yield* TestClock.adjust("16 seconds");
+        yield* SlowClock.adjust("16 seconds");
         yield* driver.statusDetailsRemote(cwd);
         const unchanged = yield* driver.readStatusPoll(linked, "feature", false);
         assert.equal(unchanged?.refsGeneration, fresh.refsGeneration);
@@ -7786,10 +7787,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         // A repack that cannot get under the limit must not run again on every poll.
         yield* pileUpPacks;
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* driver.statusDetailsRemote(cwd);
         assert.isAtLeast(yield* packCount, 51);
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* driver.statusDetailsRemote(cwd);
         assert.equal(yield* Queue.take(repackExits), 0);
         assert.isAtMost(yield* packCount, 2);
@@ -8093,7 +8094,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
             for (let poll = 0; poll < 3; poll++) {
               yield* driver.statusDetailsRemote(cwd);
-              yield* TestClock.adjust("20 minutes");
+              yield* SlowClock.adjust("20 minutes");
             }
 
             assert.equal(
@@ -9218,7 +9219,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             )
             .pipe(Effect.forkChild);
           yield* Deferred.await(updateStarted);
-          yield* TestClock.adjust("6 minutes");
+          yield* SlowClock.adjust("6 minutes");
           yield* Deferred.succeed(releaseUpdate, undefined);
           yield* Fiber.join(creation);
 
@@ -12167,10 +12168,10 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       assert.strictEqual(listings, 1, "the failed listing is not repeated within the backoff");
       assert.strictEqual(mergeBases, 1, "the retry delay also skips merge-base resolution");
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* read;
       assert.strictEqual(listings, 2, "it is retried once the backoff passes");
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* read;
       assert.strictEqual(listings, 2, "and the next backoff is longer");
 

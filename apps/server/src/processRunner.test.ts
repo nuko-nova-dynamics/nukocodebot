@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Tests kill the server or its helper and watch commands through a FIFO.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -272,11 +273,11 @@ describe("runProcess", () => {
       const run = runWith(spawner);
       const input = { command: "ps", args: [], pollSemaphore: yield* Semaphore.make(1) };
       const poll = yield* run(input).pipe(Effect.forkChild);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       const check = yield* run({ ...input, timeout: "1 second" }).pipe(
         Effect.forkChild({ startImmediately: true }),
       );
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       expect(check.pollUnsafe()).toBeUndefined();
       expect(spawns).toBe(1);
       yield* Deferred.succeed(finish, undefined);
@@ -307,7 +308,7 @@ describe("runProcess", () => {
         pollSemaphore: yield* Semaphore.make(1),
       } satisfies ProcessRunner.ProcessRunInput;
       const fiber = yield* run(poll).pipe(Effect.flip, Effect.forkDetach);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
 
       const exit = fiber.pollUnsafe();
       expect(exit, "run returned within its timeout").toBeDefined();
@@ -315,14 +316,14 @@ describe("runProcess", () => {
       const retry = yield* run({ ...poll, timeoutBehavior: "timedOutResult" }).pipe(
         Effect.forkChild,
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect((yield* Fiber.join(retry)).timedOut).toBe(true);
       expect(spawns).toBe(1);
       expect((yield* run({ ...poll, pollSemaphore: yield* Semaphore.make(1) })).timedOut).toBe(
         false,
       );
       yield* Deferred.succeed(exited, undefined);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       expect((yield* run(poll)).timedOut).toBe(false);
       expect(spawns).toBe(3);
     }),

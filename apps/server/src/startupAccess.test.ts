@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- occupies ports with a real node:http server and a raw socket; node:os is type-only
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -359,7 +360,7 @@ describe("headlessServeOutput", () => {
       const published = yield* Deferred.make<boolean>();
       const { fiber, resolved, issuedCredentials } = yield* serveOutput(Deferred.await(published));
       // Longer than any wait the output could give up after: only setup ending releases it.
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       expect(fiber.pollUnsafe()).toBeUndefined();
       expect(resolved()).toBe(0);
 

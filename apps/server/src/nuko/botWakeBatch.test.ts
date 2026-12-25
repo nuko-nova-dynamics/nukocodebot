@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -33,7 +34,7 @@ const botFollowingABC = Effect.gen(function* () {
         },
       }),
     after: (minutes: number) =>
-      TestClock.adjust(minutes * 60_000).pipe(Effect.andThen(bots.flushWakeBatches())),
+      SlowClock.adjust(minutes * 60_000).pipe(Effect.andThen(bots.flushWakeBatches())),
   };
 });
 

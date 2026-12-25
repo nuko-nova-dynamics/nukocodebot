@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- fake systemd binaries live in a temp dir.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -171,7 +172,7 @@ const withFakeSystemd = <A, E>(
     if (!slow) return yield* running;
     const fiber = yield* Effect.forkChild(running);
     yield* Deferred.await(firstCall);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     return yield* Fiber.join(fiber);
   }).pipe(
     Effect.scoped,
@@ -188,7 +189,7 @@ const stopUnexplained = Effect.fnUntraced(function* (
   unit: string,
 ) {
   const stopping = yield* Effect.forkChild(scope.stop(unit, { sigkill: true }));
-  yield* TestClock.adjust("2 seconds");
+  yield* SlowClock.adjust("2 seconds");
   yield* Fiber.join(stopping);
 });
 
@@ -448,10 +449,10 @@ describe("AgentScope service", () => {
           yield* scope.hold(unit, 100);
           const labeled = yield* Effect.forkChild(scope.oomKilled(threadId));
           const stopping = yield* Effect.forkChild(scope.stop(unit, { sigkill: true }));
-          yield* TestClock.adjust("100 millis");
+          yield* SlowClock.adjust("100 millis");
           // The record follows the exit of the scope's last process.
           if (byOomd) oomdKills.add(unit);
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* Fiber.join(stopping);
           return yield* Fiber.join(labeled);
         });
@@ -476,12 +477,12 @@ describe("AgentScope service", () => {
         });
         // The turn fails on the closed pipe before the exit reaches stop().
         const labeled = yield* Effect.forkChild(scope.oomKilled("a"));
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         yield* Effect.forkChild(scope.stop(unit, { sigkill: true, stopDelay: "2 seconds" }));
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         expect(yield* Fiber.join(labeled)).toBe(true);
         expect(stopsOf(calls)).toEqual([]);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
       }),
     ),
@@ -505,11 +506,11 @@ describe("AgentScope service", () => {
         yield* scope.clear("a");
         failingVerbs.delete("show");
         failingVerbs.add("stop");
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         expect(stopsOf(calls)).toHaveLength(1);
         failingVerbs.delete("stop");
-        yield* TestClock.adjust("5 seconds");
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("5 seconds");
+        yield* SlowClock.adjust("1 minute");
         expect(stopsOf(calls)).toHaveLength(2);
       }),
     ),

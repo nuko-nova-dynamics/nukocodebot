@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -609,7 +610,7 @@ describe("IdleCompactionService", () => {
         });
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
-        yield* TestClock.adjust(9 * MINUTE_MS);
+        yield* SlowClock.adjust(9 * MINUTE_MS);
         yield* Deferred.await(dispatchedSignal);
       }).pipe(Effect.provide(runtimeLayer));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
@@ -1070,7 +1071,7 @@ describe("Bot maintenance dispatch", () => {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const projections = yield* ProjectionStore.ProjectionStoreV2;
         yield* sink.write({ events: seedEventsFromRecords(data, "post-flush") });
-        yield* TestClock.adjust(test.delayMs);
+        yield* SlowClock.adjust(test.delayMs);
         yield* orchestrator.dispatch(compact.command);
         const after = yield* projections.getThreadProjection(threadId);
         expect(after.runs.some((run) => run.userMessageId === compact.command.messageId)).toBe(
@@ -1165,7 +1166,7 @@ describe("IdleCompactionService on a Bot", () => {
         yield* Effect.yieldNow;
         yield* sink.write({ events: [completed(alexRun)] });
         yield* Effect.yieldNow;
-        yield* TestClock.adjust(30 * MINUTE_MS);
+        yield* SlowClock.adjust(30 * MINUTE_MS);
         // A wake turn ends with the cache refreshed for another hour.
         yield* sink.write({
           events: finishedRun(wakeRun, wakeMessage, {
@@ -1174,7 +1175,7 @@ describe("IdleCompactionService on a Bot", () => {
           }),
         });
         yield* Effect.yieldNow;
-        yield* TestClock.adjust(29 * MINUTE_MS);
+        yield* SlowClock.adjust(29 * MINUTE_MS);
         // The Bot runs a silent pre-compaction flush at the kept deadline, then compacts immediately.
         const flushMessageId = MessageId.make("pre-compact-flush:idle-thread:wake-run");
         const flushRun = {
@@ -1200,7 +1201,7 @@ describe("IdleCompactionService on a Bot", () => {
           }),
         });
         yield* Effect.yieldNow;
-        yield* TestClock.adjust(1);
+        yield* SlowClock.adjust(1);
         yield* Effect.yieldNow;
       }).pipe(Effect.provide(runtimeLayer));
       expect(dispatched).toEqual([

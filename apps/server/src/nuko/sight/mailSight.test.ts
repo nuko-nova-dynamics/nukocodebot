@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
@@ -94,7 +95,7 @@ const outageWorld = () => {
         pass: (minutes: number) =>
           Effect.gen(function* () {
             for (let gone = 0; gone < minutes; gone += 5) {
-              yield* TestClock.adjust("5 minutes");
+              yield* SlowClock.adjust("5 minutes");
               const now = yield* Clock.currentTimeMillis;
               for (const one of behest.mailboxes) if (one.syncs) one.lastSyncAt = now - MINUTE;
               yield* lookNow;
@@ -129,7 +130,7 @@ const outageWorld = () => {
     meanwhile: Effect.Effect<unknown> = Effect.void,
   ) {
     const { routines, scheduled } = yield* services;
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* scheduled.runNow({ id });
     yield* meanwhile;
     const worker = world.launched.at(-1)!.threadId!;
@@ -315,7 +316,7 @@ it.effect("never calls a mailbox blind because a status read failed or was slow"
       yield* server.pass(30);
       test.behest.answer = "hangs";
       const slow = yield* server.look.pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* Effect.yieldNow;
       assert.isDefined(slow.pollUnsafe(), "a slow read gives up");
       assert.strictEqual(

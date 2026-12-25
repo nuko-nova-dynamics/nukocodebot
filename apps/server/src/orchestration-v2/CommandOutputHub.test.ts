@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -197,7 +198,7 @@ layer("CommandOutputHub", (it) => {
         let client = applyFrame(EMPTY_TERMINAL_OUTPUT, first);
         assert.equal(client.text, "\u001b[0;32mbuilding\u001b[0m\n55%");
 
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "1m" });
         yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "\r100%\u001b[0m\ndone\n" });
         const append = yield* takeFrame(frames);
@@ -210,7 +211,7 @@ layer("CommandOutputHub", (it) => {
           ).text,
         );
 
-        yield* TestClock.adjust("1 second");
+        yield* SlowClock.adjust("1 second");
         yield* writeCommandItem(threadId, {
           status: "completed",
           exitCode: 0,
@@ -251,7 +252,7 @@ layer("CommandOutputHub", (it) => {
       yield* writeCommandItem(threadId, { status: "running", output: "step 1\n" });
       const frames = yield* subscribeFrames(threadId);
       assert.equal((yield* takeFrame(frames)).text, "step 1\n");
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* writeCommandItem(threadId, { status: "running", output: "step 1\nstep 2\n" });
       const update = yield* takeFrame(frames);
       assert.deepEqual(update, {
@@ -271,7 +272,7 @@ layer("CommandOutputHub", (it) => {
       yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "waiting for server\n" });
       const frames = yield* subscribeFrames(threadId);
       yield* takeFrame(frames);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       // Some providers omit stopped-command output; the live tail is released before the settled item persists.
       yield* hub.finish({ threadId, itemId: ITEM_ID });
       yield* writeCommandItem(threadId, { status: "interrupted" });
@@ -297,7 +298,7 @@ layer("CommandOutputHub", (it) => {
       // Queue a throttled append so we verify replace clears pendingAppend before flushing.
       yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "stale\n" });
       yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\nmore\n", replace: true });
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       assert.deepEqual(yield* takeFrame(existing), {
         kind: "replace",
         text: "retained\nmore\n",

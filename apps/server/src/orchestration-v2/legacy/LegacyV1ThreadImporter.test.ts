@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -128,7 +129,7 @@ it.effect("resumes interrupted transcript batches after pruning removes their me
     yield* sql`DROP TRIGGER interrupt_import`;
 
     yield* maintenance.pruneEventStore();
-    yield* TestClock.adjust("1 day");
+    yield* SlowClock.adjust("1 day");
     yield* maintenance.pruneEventStore();
     assert.deepStrictEqual(
       yield* sql`

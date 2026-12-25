@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
@@ -277,7 +278,7 @@ it.effect("a call that never returns costs one batch of a 400-message day, not t
         });
       const first = yield* Effect.forkChild(read(generate));
       yield* Deferred.await(stuck);
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       const stopped = yield* Fiber.join(first);
       assert.isFalse(stopped.caughtUp);
       assert.isAbove(stopped.read, 75);
@@ -297,7 +298,7 @@ it.effect("catches up on five days with a slow model over a few runs, each of th
     Effect.gen(function* () {
       yield* seedMany(1_500, 5);
       const generate: CorrectionsReaderDeps["generate"] = ({ prompt }) =>
-        TestClock.adjust("40 seconds").pipe(Effect.as(answers(prompt, manyReproach)));
+        SlowClock.adjust("40 seconds").pipe(Effect.as(answers(prompt, manyReproach)));
       let total = 0;
       let runs = 0;
       for (let caughtUp = false; !caughtUp; runs += 1) {
@@ -379,7 +380,7 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
       const hangs = yield* Effect.forkChild(read(generate, models, failedAt));
       for (const minutes of [3, 3, 3, 1]) {
         yield* Queue.take(started);
-        yield* TestClock.adjust(`${minutes} minutes`);
+        yield* SlowClock.adjust(`${minutes} minutes`);
       }
       assert.deepEqual(yield* Fiber.join(hangs), {
         read: 0,
@@ -396,7 +397,7 @@ it.effect("ends a run on time when models hang, and starts the next with one tha
       assert.strictEqual(yield* failing, DateTime.formatIso(DateTime.makeUnsafe(NOW)));
       const next = yield* Effect.forkChild(read(generate, models, failedAt));
       yield* Queue.take(started);
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       assert.strictEqual((yield* Fiber.join(next)).read, 30);
       assert.isNull(yield* failing);
     }),
@@ -422,12 +423,12 @@ it.effect("reaches the one model that recovers after every model failed at once"
       const hangs = yield* Effect.forkChild(read(generate, models, failedAt));
       for (const minutes of [3, 3, 3, 1]) {
         yield* Queue.take(started);
-        yield* TestClock.adjust(`${minutes} minutes`);
+        yield* SlowClock.adjust(`${minutes} minutes`);
       }
       assert.strictEqual((yield* Fiber.join(hangs)).read, 0);
       const next = yield* Effect.forkChild(read(generate, models, failedAt));
       yield* Queue.take(started);
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       assert.strictEqual((yield* Fiber.join(next)).read, 30);
     }),
   ),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { RunId } from "@t3tools/contracts/baseSchemas";
@@ -164,7 +165,7 @@ const world = () => {
       callerRun: null,
     });
     yield* (yield* BotService).addWatch(botThreadId, { ...watched, reason: "launched" });
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
   });
   const watches = Effect.flatMap(BotService, (bots) => bots.watches(botThreadId));
   const heard = () =>
@@ -190,24 +191,24 @@ it.effect(
         Effect.gen(function* () {
           yield* w.launched;
           w.peer.runs = ["completed"];
-          yield* TestClock.adjust("20 minutes");
+          yield* SlowClock.adjust("20 minutes");
           expect(w.heard()).toEqual([ENDED, REMINDED]);
           w.peer.runs = ["completed", "completed"];
-          yield* TestClock.adjust("20 minutes");
+          yield* SlowClock.adjust("20 minutes");
           expect(w.heard()).toEqual([ENDED, REMINDED, ENDED, REMINDED]);
           const sql = yield* SqlClient.SqlClient;
           yield* sql`UPDATE nuko_open_work SET state = 'reported'`;
           w.peer.runs = ["completed", "completed", "running"];
           w.peer.asks = true;
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           expect(w.heard().slice(4)).toEqual([ASKED]);
           w.peer.asks = false;
           w.peer.runs = ["completed", "completed", "completed"];
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           expect(w.heard().slice(4)).toEqual([ASKED, ENDED]);
 
           w.peer.settled = true;
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           expect(yield* w.watches).toEqual([]);
         }),
       );
@@ -227,13 +228,13 @@ it.effect("puts open work back to running while its linked worker works again", 
         `.pipe(Effect.map((rows) => rows[0]));
         yield* w.launched;
         w.peer.runs = ["failed"];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         expect(yield* item).toEqual({ state: "ended", outcome: "failed" });
         w.peer.runs = ["failed", "running"];
-        yield* TestClock.adjust("90 seconds");
+        yield* SlowClock.adjust("90 seconds");
         expect(yield* item).toEqual({ state: "running", outcome: null });
         w.peer.runs = ["failed", "completed"];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         expect(yield* item).toEqual({ state: "ended", outcome: "completed" });
       }),
     );
@@ -248,9 +249,9 @@ it.effect("tells a later turn that failed before it started", () => {
       Effect.gen(function* () {
         yield* w.launched;
         w.peer.runs = ["completed"];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         w.peer.runs = ["completed", "failed to start"];
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         expect(w.heard()).toEqual([ENDED, "Linked worker's turn failed."]);
       }),
     );
@@ -266,7 +267,7 @@ it.effect("ends a follow-up's open work when a crash kept its watch from moving 
         const sql = yield* SqlClient.SqlClient;
         yield* w.launched;
         w.peer.runs = ["completed"];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         expect(w.heard()).toEqual([ENDED]);
         expect(yield* w.watches).toMatchObject([{ endedRunId: "run-1" }]);
         w.peer.runs = ["completed", "completed", "completed"];
@@ -279,7 +280,7 @@ it.effect("ends a follow-up's open work when a crash kept its watch from moving 
           kind: "followUp",
           callerRun: null,
         });
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         expect(w.heard()).toEqual([ENDED, ENDED]);
         expect(yield* sql`SELECT state, run_id FROM nuko_open_work`).toEqual([
           { state: "ended", run_id: "run-3" },
@@ -298,7 +299,7 @@ it.effect("ends the work of a linked worker someone stopped, with no stalled ala
         const sql = yield* SqlClient.SqlClient;
         yield* w.launched;
         w.peer.runs = ["interrupted"];
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         expect(w.heard()).toEqual(["Linked worker's turn interrupted.", REMINDED]);
         expect(yield* sql`SELECT state, outcome FROM nuko_open_work`).toEqual([
           { state: "ended", outcome: "interrupted" },
@@ -322,11 +323,11 @@ it.effect.each([
         Effect.gen(function* () {
           yield* w.launched;
           w.peer.wire = gone;
-          yield* TestClock.adjust("10 minutes");
+          yield* SlowClock.adjust("10 minutes");
           w.peer.wire = "up";
           if (news === "ends") w.peer.runs = ["completed"];
           else w.peer.asks = true;
-          yield* TestClock.adjust("6 minutes");
+          yield* SlowClock.adjust("6 minutes");
           expect(w.heard()).toEqual([news === "ends" ? ENDED : ASKED]);
         }),
       );
@@ -342,18 +343,18 @@ it.effect("tells an outage of three days once, then the result", () => {
       Effect.gen(function* () {
         yield* w.launched;
         w.peer.wire = "asleep";
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
       }),
     );
     yield* TestClock.setTime(START + 3 * DAY);
     yield* w.server(
       Effect.gen(function* () {
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         expect(w.heard()).toHaveLength(1);
         expect(w.heard()[0]).toContain("its machine does not answer");
         w.peer.wire = "up";
         w.peer.runs = ["completed"];
-        yield* TestClock.adjust("6 minutes");
+        yield* SlowClock.adjust("6 minutes");
         expect(w.heard().slice(1)).toEqual([ENDED]);
       }),
     );
@@ -368,7 +369,7 @@ it.effect("tells once that a linked worker's thread is deleted", () => {
       Effect.gen(function* () {
         yield* w.launched;
         w.peer.wire = "deleted";
-        yield* TestClock.adjust("30 minutes");
+        yield* SlowClock.adjust("30 minutes");
         expect(w.heard()).toEqual([
           "Linked thread on Laptop can no longer be read. No such thread.",
           REMINDED,
@@ -387,9 +388,9 @@ it.effect("reads a worker that ended about once a minute", () => {
       Effect.gen(function* () {
         yield* w.launched;
         w.peer.runs = ["completed"];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         const before = w.peer.reads.length;
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         expect(w.peer.reads.length - before).toBe(10);
       }),
     );
@@ -407,15 +408,15 @@ it.effect(
         Effect.gen(function* () {
           yield* w.launched;
           w.peer.runs = ["completed"];
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           const before = w.peer.reads.length;
-          yield* TestClock.adjust("30 minutes");
+          yield* SlowClock.adjust("30 minutes");
           expect(w.peer.reads).toHaveLength(before);
 
           w.peer.runs = ["completed", "completed"];
           yield* awakeBoxWasRead(target.environmentId);
           expect(w.peer.reads.slice(before)).toEqual([{ countsAsUse: false }]);
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           expect(w.heard()).toEqual([ENDED, REMINDED, ENDED]);
           const sql = yield* boxStore;
           yield* sql`
@@ -426,7 +427,7 @@ it.effect(
         `;
           managedBoxes.delete(target.environmentId);
           w.peer.wire = "forgotten";
-          yield* TestClock.adjust("2 hours");
+          yield* SlowClock.adjust("2 hours");
           expect(w.heard()).toEqual([ENDED, REMINDED, ENDED, REMINDED]);
           expect(yield* w.watches).toEqual([]);
         }),
@@ -448,7 +449,7 @@ it.effect(
           yield* bots.removeWatch(botThreadId, watched);
           yield* bots.addWatch(botThreadId, { ...watched, reason: "launched" }, "asked");
           w.peer.runs = ["completed"];
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           expect(w.heard()).toEqual([ENDED]);
           expect(yield* w.watches).toEqual([]);
         }),

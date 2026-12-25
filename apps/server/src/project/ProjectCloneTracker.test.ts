@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
@@ -139,7 +140,7 @@ describe("ProjectCloneTracker", () => {
       expect(final).toMatchObject({ phase: "done", percent: 100 });
       expect(harness.cloned).toEqual([projectId]);
 
-      yield* TestClock.adjust("31 seconds");
+      yield* SlowClock.adjust("31 seconds");
       expect(yield* tracker.get(projectId)).toBeNull();
     }).pipe(Effect.provide(harness.layer));
   });

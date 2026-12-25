@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as Function from "effect/Function";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -190,7 +191,7 @@ function encodeTranscriptNdjson(transcript: ProviderReplayTranscript): string {
 const followWallClock = Effect.gen(function* () {
   while (true) {
     yield* TestClock.withLive(Effect.sleep(CLOCK_TICK));
-    yield* TestClock.adjust(CLOCK_TICK);
+    yield* SlowClock.adjust(CLOCK_TICK);
   }
 });
 

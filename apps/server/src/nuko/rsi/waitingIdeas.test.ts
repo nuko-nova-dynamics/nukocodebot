@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
@@ -134,7 +135,7 @@ it.effect.each(NO_VERDICT)(
         yield* idea("imp");
         const round = Effect.gen(function* () {
           const fiber = yield* rsi.reconcile().pipe(Effect.forkChild);
-          yield* TestClock.adjust(Duration.minutes(11));
+          yield* SlowClock.adjust(Duration.minutes(11));
           yield* Fiber.join(fiber);
         });
         yield* round;
@@ -143,7 +144,7 @@ it.effect.each(NO_VERDICT)(
         assert.include(day.find(({ stage }) => stage === "verdicts")!.output, why);
         yield* round;
         assert.strictEqual(calls, 1);
-        yield* TestClock.adjust(Duration.hours(1));
+        yield* SlowClock.adjust(Duration.hours(1));
         yield* round;
         assert.strictEqual(calls, 2);
         assert.deepEqual(yield* stages, { imp: "evaluated" });
@@ -169,7 +170,7 @@ it.effect("asks the next model at the next try, and a real no still rejects", ()
       const spend = yield* readRsiExperimentTelemetry24h(sql, BOT);
       assert.isAbove(spend.todayTokens, 100);
       assert.strictEqual(spend.todayUnpricedTurns, 0);
-      yield* TestClock.adjust(Duration.hours(1));
+      yield* SlowClock.adjust(Duration.hours(1));
       yield* rsi.reconcile();
       assert.deepEqual(yield* verdict, { model: "flash", verdict: "rejected" });
       assert.deepEqual(yield* stages, { imp: "rejected" });
@@ -251,7 +252,7 @@ it.effect("puts back only ideas nobody judged, one of each title", () =>
         "f-settled": "rejected",
       };
       assert.deepEqual(yield* stages, expected);
-      yield* TestClock.adjust(Duration.hours(2));
+      yield* SlowClock.adjust(Duration.hours(2));
       yield* rsi.reconcile();
       assert.deepEqual(yield* stages, expected);
     }),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -300,7 +301,7 @@ it.effect("closes an open guest stream when T3 Connect stops serving the link's 
         Effect.forkChild,
       );
       yield* Ref.set(hostname, null);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       // No `ended`: the browser reconnects, and the host check refuses it while Connect is gone.
       const received = Array.from(yield* Fiber.join(collecting));
       assert.deepEqual(
@@ -445,9 +446,9 @@ it.effect(
         });
 
       yield* writeChunk(1, "Hello ", true);
-      yield* TestClock.adjust("60 millis");
+      yield* SlowClock.adjust("60 millis");
       yield* writeChunk(2, "Hello world!", false);
-      yield* TestClock.adjust("60 millis");
+      yield* SlowClock.adjust("60 millis");
       yield* orchestrator.dispatch({
         type: "thread.guest-share.close",
         commandId: CommandId.make("close:delta"),
@@ -479,7 +480,7 @@ it.effect("refuses new links and every guest request while the beta is off", () 
     const settings = yield* ServerSettings.ServerSettingsService;
     yield* settings.updateSettings({ guestSharingEnabled: false });
     // An open stream closes at the next access check.
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Fiber.join(collecting);
     assert.equal((yield* Effect.flip(guestShares.create({ threadId }))).reason, "disabled");
     assert.equal((yield* Effect.flip(guestShares.check(session))).reason, "inactive");
@@ -496,7 +497,7 @@ it.effect("ends an open guest stream when the link expires", () =>
     const collecting = yield* Stream.runCollect(yield* guestShares.stream(session)).pipe(
       Effect.forkChild,
     );
-    yield* TestClock.adjust("25 hours");
+    yield* SlowClock.adjust("25 hours");
     const received = Array.from(yield* Fiber.join(collecting));
     assert.equal(received.at(-1)?.type, "ended");
   }).pipe(Effect.provide(layerTest)),
@@ -793,17 +794,17 @@ it.effect.each(["thread.guest-share.close", "thread.archive"] as const)(
       );
       yield* Deferred.await(opened);
       // Let the periodic revocation fiber finish its initial open-share check and enter its 30s wait.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* orchestrator.dispatch({
         type,
         commandId: CommandId.make(`${type}-during-command`),
         threadId,
       });
       yield* commandOutputs.append({ threadId, itemId: command, chunk: "SECRET_AFTER_CLOSE\n" });
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const endedBeforeRecheck = collecting.pollUnsafe() !== undefined;
       // Advance past the fallback poll so an unpatched server finishes cleanly and fails on the leak assertion.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const frames = Array.from(yield* Fiber.join(collecting));
       assert.isFalse(frames.some((frame) => frame.text.includes("SECRET_AFTER_CLOSE")));
       assert.isTrue(endedBeforeRecheck);
@@ -824,7 +825,7 @@ it.effect("ends a running command's output when the link expires, before the nex
       output: "before-expiry\n",
     });
     // Opening 10s after the share puts the 30s rechecks at 10s past each half minute, off the expiry.
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     const opened = yield* Deferred.make<void>();
     const collecting = yield* (yield* guestShares.commandOutput(session, command)).pipe(
       Stream.tap(() => Deferred.succeed(opened, undefined)),
@@ -832,9 +833,9 @@ it.effect("ends a running command's output when the link expires, before the nex
       Effect.forkChild,
     );
     yield* Deferred.await(opened);
-    yield* TestClock.adjust(GUEST_SHARE_TTL_MS - 10_000 - 1);
+    yield* SlowClock.adjust(GUEST_SHARE_TTL_MS - 10_000 - 1);
     assert.isUndefined(collecting.pollUnsafe());
-    yield* TestClock.adjust(2);
+    yield* SlowClock.adjust(2);
     assert.isDefined(collecting.pollUnsafe());
   }).pipe(Effect.provide(layerTest)),
 );

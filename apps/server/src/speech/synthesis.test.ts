@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -599,7 +600,7 @@ it.effect.each(["xai", "openrouter"] as const)(
         );
         const stalled = yield* Effect.forkChild(Effect.flip(synthesize(provider, request)));
         yield* Effect.promise(() => reading.promise);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         expect(yield* Fiber.join(stalled)).toMatchObject({ reason: "unavailable" });
         for (const operation of ["catalog", "synthesis"] as const) {
           let pulls = 0;
@@ -616,7 +617,7 @@ it.effect.each(["xai", "openrouter"] as const)(
             ),
           );
           if (operation === "catalog") {
-            if (provider === "openrouter") yield* TestClock.adjust("10 minutes");
+            if (provider === "openrouter") yield* SlowClock.adjust("10 minutes");
             const failedCatalog = yield* service.synthesisModels(provider);
             expect(failedCatalog.error).toBeDefined();
             expect(failedCatalog.apiKeyProvider).toBe(provider);

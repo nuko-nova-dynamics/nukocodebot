@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   EventId,
   MessageId,
@@ -312,7 +313,7 @@ const sweepAgain = Effect.fn("sweepPullRequestSyncHarness")(function* (
   fixture: Harness,
   reactor: PullRequestSyncReactor.PullRequestSyncReactor["Service"],
 ) {
-  yield* TestClock.adjust("1 minute");
+  yield* SlowClock.adjust("1 minute");
   yield* Queue.take(fixture.snapshotReads);
   yield* reactor.drain;
 });
@@ -523,7 +524,7 @@ describe("PullRequestSyncReactor", () => {
         assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
 
         // An unchanged old PR uses main's five-minute quiet polling cadence.
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         yield* Queue.take(fixture.snapshotReads);
         yield* reactor.drain;
         assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);

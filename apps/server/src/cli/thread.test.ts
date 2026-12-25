@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Junction fixtures work without symlink privileges on Windows.
 import * as NodeFSP from "node:fs/promises";
 
@@ -842,7 +843,7 @@ it.effect(
       });
 
       const fiber = yield* Effect.forkChild(waitForRun(tools, threadId, runId, true));
-      yield* TestClock.adjust("500 millis");
+      yield* SlowClock.adjust("500 millis");
 
       assert.deepStrictEqual(yield* Fiber.join(fiber), {
         type: "ended",

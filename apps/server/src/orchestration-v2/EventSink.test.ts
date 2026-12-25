@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeWorkerThreads from "node:worker_threads";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -518,7 +519,7 @@ describe("EventSinkV2 batching and isolation", () => {
           .pipe(Effect.forkScoped({ startImmediately: true }));
 
         yield* Deferred.await(writesApplied);
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.isFalse(yield* Deferred.isDone(firstPublished));
         assert.isUndefined(yield* Effect.sync(() => batch.pollUnsafe()));
 
@@ -616,7 +617,7 @@ describe("EventSinkV2 batching and isolation", () => {
             (event) =>
               writeProgress(event).pipe(Effect.exit, Effect.forkScoped({ startImmediately: true })),
           );
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           // A writer waiting behind the group must see its valid members, even on rollback.
           const next = yield* sql
             .withTransaction(projections.isNodeStored(nodes[1]!.payload))
@@ -710,7 +711,7 @@ describe("EventSinkV2 batching and isolation", () => {
         })),
       );
       yield* Deferred.await(pulled);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
 
       const writeEvent = (event: OrchestrationV2DomainEvent) =>
         sink.write({ events: [event] }).pipe(Effect.forkScoped({ startImmediately: true }));
@@ -731,7 +732,7 @@ describe("EventSinkV2 batching and isolation", () => {
         ),
       );
 
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(provider);
       yield* Fiber.join(sameThread);
@@ -879,7 +880,7 @@ describe("EventSinkV2 batching and isolation", () => {
             assert.strictEqual(Cause.squash(exit.cause), jobError);
           }
         }
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
 
         const replay = yield* store.read({ afterSequence: highWater }).pipe(Stream.runCollect);
         assert.deepEqual(

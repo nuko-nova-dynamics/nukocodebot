@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -1608,14 +1609,14 @@ it.effect(
 
       // Past the shared command-resolution cache TTL (30s) but within the
       // discovery cache window: the memoized set is reused without any scan.
-      yield* TestClock.adjust("31 seconds");
+      yield* SlowClock.adjust("31 seconds");
       const second = yield* launcher.resolveAvailableEditors();
       assert.deepEqual([...second], [...first]);
       assert.equal(statCalls, statCallsAfterFirstScan);
 
       // Past the discovery cache window the next call still answers from the
       // memoized set and rescans in the background.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       const third = yield* launcher.resolveAvailableEditors();
       assert.deepEqual([...third], [...first]);
       yield* Deferred.await(rescanned);

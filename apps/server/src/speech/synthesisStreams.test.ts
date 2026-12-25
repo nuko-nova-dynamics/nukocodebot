@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";
 import { expect, vi } from "vite-plus/test";
@@ -393,7 +394,7 @@ it.effect.each([
       const token = yield* streams.start("xai", request);
       if (read)
         expect(yield* audio((yield* streams.read(token))?.pipe(Stream.take(1)))).toEqual([1]);
-      yield* TestClock.adjust(grace);
+      yield* SlowClock.adjust(grace);
       yield* Deferred.await(stopped);
       expect(yield* streams.read(token)).toBeUndefined();
     }).pipe(

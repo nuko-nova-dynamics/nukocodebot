@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -65,11 +66,11 @@ describe("makeManagedTunnelRecovery", () => {
       const requests = yield* Queue.sliding<typeof first>(1);
       yield* Queue.offer(requests, first);
       yield* Stream.fromQueue(requests).pipe(Stream.runForEach(recover), Effect.forkChild);
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       yield* Queue.offer(requests, active);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       expect(active.tunnelId).toBe(contactsRelay ? "second" : "third");
-      yield* TestClock.adjust("8 minutes");
+      yield* SlowClock.adjust("8 minutes");
       expect(active.tunnelId).toBe("third");
     }),
   );
@@ -100,7 +101,7 @@ describe("watchManagedTunnelOrigin", () => {
       }).pipe(Effect.forkChild);
       while (minute < input.minutes) {
         minute += 1;
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
       }
       yield* Fiber.interrupt(fiber);
       return { checks, registeredAtMinute };

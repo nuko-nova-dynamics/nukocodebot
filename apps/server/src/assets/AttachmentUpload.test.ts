@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 
@@ -241,7 +242,7 @@ describe("AttachmentUpload", () => {
       );
       const upload = yield* storeAttachmentUpload(claims, body).pipe(Effect.forkScoped);
       yield* Deferred.await(nextChunkRequested);
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
 
       expect(yield* Fiber.join(upload)).toMatchObject({ ok: false, status: 408 });
       expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);

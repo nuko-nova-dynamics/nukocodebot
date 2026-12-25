@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
@@ -58,7 +59,7 @@ it.effect(
         ]);
         assert.strictEqual(world.launched.length, 0);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         state.answer = () =>
           Effect.succeed(
             JSON.stringify({
@@ -78,16 +79,16 @@ it.effect(
         assert.include(text, "An outside event started this run.");
         // The run counts once the next poll sees its worker started.
         assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 0);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 1);
 
         // An unapproved webhook routine runs at most hourly, so nothing is read before then.
         yield* settleLastRun(world);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* watchers.pollDue();
         assert.strictEqual(commands.length, 2);
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 15 }));
         yield* watchers.pollDue();
         assert.deepStrictEqual(commands[2]!.args.slice(2, 4), ["--after", "12"]);
@@ -132,7 +133,7 @@ it.effect(
         });
         assert.strictEqual(commands.length, 0);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         state.answer = (command) => {
           const since = command.args.find((arg) => arg.startsWith("since="))!.slice(6);
           return Effect.succeed(JSON.stringify(items.filter((item) => item.updated_at >= since)));
@@ -144,9 +145,9 @@ it.effect(
         assert.include(first, "More events matched");
 
         // A run still open, however long it has worked, would skip the delivery, so nothing is read.
-        yield* TestClock.adjust("2 hours");
+        yield* SlowClock.adjust("2 hours");
         yield* watchers.pollDue();
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(commands.length, 1);
 
@@ -159,9 +160,9 @@ it.effect(
         assert.notInclude(next, "github:acme/app#25@");
 
         yield* settleLastRun(world);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 2);
         assert.strictEqual(commands.length, 2, "the cap stops reading for the day");
@@ -196,9 +197,9 @@ it.effect("reads nothing while an update waits to restart, then starts the run i
         );
 
       state.restartPending = true;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.strictEqual(commands.length, 1);
       assert.strictEqual(world.launched.length, 0);
@@ -210,14 +211,14 @@ it.effect("reads nothing while an update waits to restart, then starts the run i
         Effect.sync(() => {
           state.restartPending = true;
         }).pipe(Effect.andThen(events(command)));
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.strictEqual(commands.length, 2);
       assert.strictEqual(world.launched.length, 0);
 
       state.answer = events;
       state.restartPending = false;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.deepStrictEqual(commands[2]!.args.slice(2, 4), ["--after", "10"]);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_11");
@@ -252,7 +253,7 @@ it.effect("keeps its place and says why when the source's CLI fails", () => {
         (yield* watcherOf(routine.task.id)).lastError,
         "behest failed: not signed in",
       );
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 7 }));
       yield* watchers.pollDue();
       assert.deepStrictEqual(commands[2]!.args.slice(2, 4), ["--after", "7"]);
@@ -332,7 +333,7 @@ it.effect("keeps reading healthy repositories when one fails, and keeps their pl
         botThreadId: botId,
         source: { type: "github", repos: ["acme/app", "acme/gone"] },
       });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       state.answer = (command) =>
         command.args.includes("repos/acme/gone/issues")
           ? Effect.fail(new WatcherService.WatchRunError({ message: "gh failed: HTTP 404" }))
@@ -356,7 +357,7 @@ it.effect("keeps reading healthy repositories when one fails, and keeps their pl
         "acme/gone: gh failed: HTTP 404",
       );
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
 
       yield* watchers.pollDue();
 
@@ -400,15 +401,15 @@ it.effect("reads the same events again when the routine skips their run", () => 
         );
       // The routine's launch refuses while its Bot is archived.
       world.bot.archivedAt = "1970-01-01T00:00:00.000Z";
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.strictEqual(world.launched.length, 0);
       assert.include((yield* watcherOf(routine.task.id)).lastError, "did not start");
 
       world.bot.archivedAt = null;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_4");
     }),
@@ -507,7 +508,7 @@ it.effect(
         );
         assert.strictEqual(requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         answer = {
           events: [
             behestEvent(31, "mail.arrived", "Invoice"),
@@ -527,10 +528,10 @@ it.effect(
         assert.lengthOf(cliCommands, 0);
 
         // The next read starts past what the run took.
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         yield* settleLastRun(world);
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         answer = { events: [], cursor: 32 };
         yield* watchers.pollDue();
         assert.lengthOf(requests, 3);
@@ -567,7 +568,7 @@ it.effect("names a refused token in the watcher's error without printing it", ()
       });
       assert.strictEqual(requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
       status = 401;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* (yield* WatcherService.WatcherService).pollDue();
       const lastError = (yield* watcherOf(routine.task.id)).lastError!;
       assert.include(lastError, "Behest answered 401.");
@@ -626,13 +627,13 @@ it.effect(
         botThreadId: botId,
         source: { type: "http", url: "https://status.example.com/feed?token=secret-signed-val" },
       });
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.strictEqual(lastEtag, '"v1"');
       assert.lengthOf(world.launched, 0);
 
       httpResponse = { status: 304, etag: '"v1"', lastModified: null, body: "", truncated: false };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.lengthOf(world.launched, 0);
 
@@ -644,7 +645,7 @@ it.effect(
         body: "release v1.0",
         truncated: false,
       };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.lengthOf(world.launched, 0);
 
@@ -656,7 +657,7 @@ it.effect(
         body: "release v2.0 shipped",
         truncated: false,
       };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.lengthOf(world.launched, 1);
       assert.include(world.launched[0]!.initialMessage!.text, "release v2.0 shipped");
@@ -722,7 +723,7 @@ it.effect(
       });
 
       // Unchanged poll -> no launch.
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* watchers.pollDue();
       assert.lengthOf(world.launched, 0);
 
@@ -734,7 +735,7 @@ it.effect(
         mtimeMs: 2_000,
         sha256: "bbbb2222bbbb2222",
       };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.lengthOf(world.launched, 1);
       assert.include(world.launched[0]!.initialMessage!.text, '"type":"modified"');
@@ -809,14 +810,14 @@ it.effect(
           source: { type: "github", repos: ["acme/app"] },
           filters: [{ path: "body.type", op: "equals", value: "issue" }],
         });
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         yield* watchers.save({
           taskId: rPrs.task.id,
           botThreadId: botId,
           source: { type: "github", repos: ["acme/app"] },
           filters: [{ path: "body.type", op: "equals", value: "pull_request" }],
         });
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         yield* watchers.save({
           taskId: rAll.task.id,
           botThreadId: botId,
@@ -849,7 +850,7 @@ it.effect(
         state.answer = () =>
           Effect.succeed(`HTTP/2.0 200 OK\r\nEtag: W/"shared-1"\r\n\r\n${JSON.stringify(payload)}`);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* pollAndLaunchCount(world, 3);
         assert.strictEqual(commands.length, 1);
         assert.include(commands[0]!.args, "--include");
@@ -926,7 +927,7 @@ it.effect(
           botThreadId: botId,
           source: { type: "github", repos: ["acme/app"] },
         });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.save({
           taskId: rNew.task.id,
           botThreadId: botId,
@@ -938,7 +939,7 @@ it.effect(
             ? Effect.succeed(JSON.stringify(newerPage))
             : Effect.succeed(JSON.stringify(fullPage));
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* pollAndLaunchCount(world, 2);
         assert.strictEqual(commands.length, 2);
         assert.isTrue(
@@ -969,7 +970,7 @@ it.effect(
         });
 
         state.answer = () => Effect.succeed('HTTP/2.0 200 OK\r\nEtag: W/"gh-v1"\r\n\r\n[]');
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(commands.length, 1);
         assert.notInclude(commands[0]!.args, "-H");
@@ -977,7 +978,7 @@ it.effect(
 
         state.answer = () =>
           Effect.succeed('HTTP/2.0 304 Not Modified\r\nEtag: "gh-v1-strong"\r\n\r\n');
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(commands.length, 2);
         assert.include(commands[1]!.args, 'If-None-Match: W/"gh-v1"');
@@ -999,7 +1000,7 @@ it.effect(
               },
             ])}`,
           );
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* pollAndLaunch(world);
         assert.strictEqual(commands.length, 3);
         assert.include(commands[2]!.args, 'If-None-Match: "gh-v1-strong"');
@@ -1080,7 +1081,7 @@ it.effect(
         body: "",
         truncated: false,
       };
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.strictEqual(getCalls, 3);
       assert.strictEqual(seenEtags.at(-1), '"v2"');
@@ -1166,19 +1167,19 @@ it.effect(
           return Effect.succeed("[]");
         };
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(flakyCalls, 1);
         assert.strictEqual(okCalls, 1);
         assert.include((yield* watcherOf(r1.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
         assert.include((yield* watcherOf(r2.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(flakyCalls, 2);
         assert.strictEqual(okCalls, 2);
 
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* watchers.pollDue();
         assert.strictEqual(flakyCalls, 2);
         assert.strictEqual(okCalls, 3);
@@ -1186,7 +1187,7 @@ it.effect(
         assert.include((yield* watcherOf(r2.task.id)).lastError, "acme/flaky: gh failed: HTTP 502");
 
         flakyDown = false;
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* pollAndLaunchCount(world, 2);
         assert.strictEqual(flakyCalls, 3);
         assert.strictEqual(okCalls, 4);
@@ -1294,7 +1295,7 @@ it.effect(
       );
       assert.strictEqual(getCalls, 2);
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* provideFreshWatcher(pollAndLaunchCount(world, 1));
       assert.strictEqual(getCalls, 3);
       assert.isNull(seenEtags.at(-1));

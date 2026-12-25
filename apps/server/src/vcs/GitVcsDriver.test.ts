@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeNet from "node:net";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -321,7 +322,7 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
       assert.isDefined(packName);
       const sharedPackBytes = yield* fs.readFile(path.join(cwd, ".git/objects/pack", packName!));
       if (stop === "interrupt") yield* Fiber.interrupt(fiber);
-      else if (stop === "timeout") yield* TestClock.adjust("30 seconds");
+      else if (stop === "timeout") yield* SlowClock.adjust("30 seconds");
       released = true;
       socket.end();
       const result = yield* Fiber.await(fiber);
@@ -522,11 +523,11 @@ it.effect.each(
       yield* Effect.promise(() => connected.promise);
       if (stop === "interrupt") yield* Fiber.interrupt(fiber);
       else {
-        yield* TestClock.adjust("30 seconds");
+        yield* SlowClock.adjust("30 seconds");
         if (during === "working tree") {
           // The index refresh timed out first; status and the numstat start after it.
           yield* Effect.promise(() => connectedAgain.promise);
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
         }
       }
       yield* Fiber.await(fiber);
@@ -2587,7 +2588,7 @@ const makeMeteredDriver = Effect.fn("test.makeMeteredDriver")(function* (exitCod
   const process = yield* VcsProcess.make.pipe(
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: () =>
-        TestClock.adjust("250 millis").pipe(
+        SlowClock.adjust("250 millis").pipe(
           Effect.as({
             code: ChildProcessSpawner.ExitCode(exitCode),
             stdout: "git output",

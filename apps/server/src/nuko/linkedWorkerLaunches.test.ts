@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { deliverLaunchClaims, launchNoticeClaimed } from "./autoSettle/launchClaims.ts";
@@ -103,7 +104,7 @@ it.effect(
       yield* fs.writeFileString(path.join(directory, `${files[0]}.tmp`), "unfinished write");
 
       const restarted = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* restarted.refresh(home);
       yield* restarted.refresh(home);
       expect(requests).toHaveLength(2);
@@ -142,10 +143,10 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
     const restarted = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
     yield* restarted.refresh(home);
     expect(attempts).toBe(1);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* restarted.refresh(home);
     expect(attempts).toBe(2);
-    yield* TestClock.adjust("24 hours");
+    yield* SlowClock.adjust("24 hours");
     yield* restarted.refresh(home);
     yield* restarted.refresh(home);
     expect(wakes.map((wake) => wake.notification.summary)).toEqual([
@@ -183,7 +184,7 @@ it.effect.each(["confirmed", "never confirmed"] as const)(
         .call(caller, launch, remote, { ...params, clientRequestId: "nuko-box:box-1" })
         .pipe(Effect.flip);
       expect(refused.message).toBe("Lost reply");
-      yield* TestClock.adjust(outcome === "confirmed" ? "5 seconds" : "24 hours");
+      yield* SlowClock.adjust(outcome === "confirmed" ? "5 seconds" : "24 hours");
       yield* launches.refresh(home);
       yield* launches.refresh(home);
       expect(wakes).toEqual([]);
@@ -276,7 +277,7 @@ it.effect("a worker's linked launch survives a lost reply and wakes its launcher
     expect(yield* hasLaunchClaim(sql, owner.id)).toBe(true);
     Object.assign(owner, { activeRunId: RunId.make("later-run") });
     const restarted = yield* linkedWorkerLaunches({ call }, bots, links);
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     yield* restarted.refresh(home);
     expect(attempts).toEqual([attempts[0], attempts[0]]);
     const replay = yield* restarted.call(scope, launch, remote, request);
@@ -356,7 +357,7 @@ const launchedAway = () => {
     const sql = yield* SqlClient.SqlClient;
     const threads = yield* ThreadManagementService;
     for (let passed = 0; passed < minutes; passed += 2) {
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* deliverLaunchClaims(
         sql,
         {

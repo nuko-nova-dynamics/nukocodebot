@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -405,7 +406,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
       // The provider never reports the turn settled, so Stop returns at the bound.
       const unconfirmed = yield* Effect.forkChild(interrupt);
       yield* Queue.take(pulls);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       yield* Fiber.join(unconfirmed);
       yield* control.steer({
         threadId,

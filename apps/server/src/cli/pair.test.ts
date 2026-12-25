@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises Node HTTP and filesystem boundaries.
 import * as NodeHttp from "node:http";
 import * as NodeFS from "node:fs";
@@ -651,7 +652,7 @@ describe("auth session revoke", () => {
         ).pipe(Effect.exit, Effect.forkChild);
         if (server === "hangs") {
           yield* Effect.promise(() => requestStarted.promise);
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
         }
         const exit = yield* Fiber.join(running);
         const listed = JSON.parse(

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -26,7 +27,7 @@ const startWorker = (world: World) =>
       },
       { kind: "user" },
     );
-    yield* TestClock.adjust("61 minutes");
+    yield* SlowClock.adjust("61 minutes");
     assert.lengthOf(world.launched, 1);
     return world.launched[0]!.threadId!;
   });
@@ -98,7 +99,7 @@ it.effect.each([
         if (how === "waits for its background command, but was archived")
           world.threads.get(worker)!.archivedAt = "2026-01-01T00:00:00.000Z";
       }
-      yield* TestClock.adjust("60 minutes");
+      yield* SlowClock.adjust("60 minutes");
       assert.lengthOf(world.launched, workers);
     }),
     Effect.void,

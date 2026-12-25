@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -294,7 +295,7 @@ it.effect("reports expired and revoked sessions on 401 without revealing unverif
       credentialFailureReason: "session_revoked",
     });
 
-    yield* TestClock.adjust("31 days");
+    yield* SlowClock.adjust("31 days");
     const expiredReply = yield* ticket(`Bearer ${expired.token}`);
     expect(expiredReply.status).toBe(401);
     expect(expiredReply.body).toMatchObject({

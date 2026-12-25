@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -310,9 +311,9 @@ it.effect.each([false, true])(
       const highWater = yield* eventStore.latestSequence();
       const projection = yield* projections.getThreadProjection(threadId);
 
-      yield* TestClock.adjust("23 hours");
+      yield* SlowClock.adjust("23 hours");
       assert.equal((yield* prune()).deletedEventCount, 0);
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.equal((yield* prune()).deletedEventCount, 4);
 
       assert.deepEqual(yield* remainingEventIds(threadId), [
@@ -375,7 +376,7 @@ it.effect.each([
       // The stream's newest row borrows prompt A, so it is kept below the boundary.
       yield* sink.write({ events: subagentEvents(threadId, now, 0, "repeat") });
       yield* prune();
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       assert.isAbove((yield* prune()).deletedEventCount, 0);
 
       assert.include(
@@ -557,13 +558,13 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         ),
     );
 
-    yield* TestClock.adjust("47 hours");
+    yield* SlowClock.adjust("47 hours");
     yield* pruneSteps;
     assert.deepEqual(yield* remaining, [all, all, all, all, all, all]);
-    yield* TestClock.adjust("1 hour");
+    yield* SlowClock.adjust("1 hour");
     assert.equal((yield* pruneSteps).deletedStepCount, 2);
     assert.deepEqual(yield* remaining, [kept, all, all, all, all, all]);
-    yield* TestClock.adjust("28 days");
+    yield* SlowClock.adjust("28 days");
     yield* pruneSteps;
     // A file restore reads a side chat's steps, a running thread is not idle, and a live fork of a
     // deleted fork still shows the first thread's steps.
@@ -651,9 +652,9 @@ it.effect("output from before a compaction shrinks two days later, once", () =>
     const sideBefore = yield* sideRead;
     const handoff = (item: OrchestrationV2TurnItem) => historicalMessage(limitCommandOutput(item));
 
-    yield* TestClock.adjust("47 hours");
+    yield* SlowClock.adjust("47 hours");
     assert.equal((yield* pruneSteps).expiredOutputCount, 0);
-    yield* TestClock.adjust("1 hour");
+    yield* SlowClock.adjust("1 hour");
     assert.equal((yield* pruneSteps).expiredOutputCount, 2);
     const [command, tool, ...rest] = yield* read;
     assert.deepEqual(rest, before.slice(2));
@@ -1090,7 +1091,7 @@ it.layer(compactionReplayLayer)("ProjectionMaintenanceV2 and ProjectionReplay", 
       `;
 
       const marked = yield* maintenance.pruneEventStore();
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       const summary = yield* maintenance.pruneEventStore();
       assert.isAtLeast(summary.deletedEventCount, 504);
       assert.equal(marked.deletedReceiptCount + summary.deletedReceiptCount, 1);

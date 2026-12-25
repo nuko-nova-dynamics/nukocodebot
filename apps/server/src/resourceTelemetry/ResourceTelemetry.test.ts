@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import type {
   ResourceMonitorEvent,
   ResourceMonitorProcessSample,
@@ -274,7 +275,7 @@ describe("ResourceTelemetry", () => {
             }),
         );
 
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const now = DateTime.toEpochMillis(yield* DateTime.now);
         const snap1 = nativeSnapshot({
           sequence: 1,
@@ -335,7 +336,7 @@ describe("ResourceTelemetry", () => {
       const streamingEnabled = yield* Deferred.make<void>();
       const requestedWindows: Array<unknown> = [];
       const historyRequest = yield* Deferred.make<string>();
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const [snap1, snap2, snap3, snap4] = [600_000, 4_000, 2_000, 1_000].map((age, index) =>
         nativeSnapshot({

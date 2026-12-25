@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -771,7 +772,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       const invalidated = yield* Effect.forkScoped(policy.invalidated);
 
       yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
-      yield* TestClock.adjust("251 millis");
+      yield* SlowClock.adjust("251 millis");
 
       yield* Queue.take(probes);
       expect(invalidated.pollUnsafe()).toEqual(Exit.void);
@@ -834,7 +835,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       if (!windowsHost) {
         yield* fs.chmod(codexHome, 0o700);
       }
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
 
       // A rewatch rechecks sign-in status, which starts another Codex app-server.
       expect(homeWatches).toBe(1);
@@ -919,13 +920,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
       expect(yield* Queue.take(homeChecks)).toBe(false);
 
       yield* fs.makeDirectory(codexHome);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(yield* Queue.take(homeChecks)).toBe(true);
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
-      yield* TestClock.adjust("250 millis");
+      yield* SlowClock.adjust("250 millis");
 
       yield* Deferred.succeed(watchRegistered, undefined);
-      yield* TestClock.adjust("250 millis");
+      yield* SlowClock.adjust("250 millis");
       expect(yield* Queue.take(probes)).toBe(true);
     }),
   );

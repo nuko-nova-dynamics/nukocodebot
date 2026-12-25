@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -143,12 +144,12 @@ it.effect("waits while another server on the machine replaces the installation i
     const waiting = yield* Effect.forEach([INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID], launch);
     const unaffected = yield* Effect.forEach([OTHER_BUN_ID, UNRELATED_ID], launch);
     yield* Fiber.joinAll(unaffected);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     assert.sameMembers(log, [OTHER_BUN_ID, UNRELATED_ID]);
 
     yield* Deferred.succeed(finishInstall, undefined);
     yield* Fiber.join(update);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     yield* Fiber.joinAll(waiting);
     assert.strictEqual(log[2], "install finished");
     assert.sameMembers(log.slice(3), [INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID]);
@@ -176,7 +177,7 @@ it.effect("releases the gate on drain timeout and never times out a started inst
     const queued = yield* gate
       .execute(INSTANCE_ID, Effect.succeed("later"))
       .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     assert.strictEqual(yield* Fiber.join(timedOut), "timed-out");
     assert.strictEqual(yield* Fiber.join(queued), "later");
 
@@ -188,7 +189,7 @@ it.effect("releases the gate on drain timeout and never times out a started inst
         onTimeout: Effect.succeed("timed-out"),
       })
       .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     assert.strictEqual(yield* Fiber.join(install), "installed");
   }).pipe(Effect.provide(ProviderInstallationGate.layer)),
 );

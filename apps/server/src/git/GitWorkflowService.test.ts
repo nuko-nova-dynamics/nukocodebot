@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -157,7 +158,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
             .statusDetailsLocal(cwd, { includeNumstat: false })
             .pipe(Effect.forkChild);
           yield* Deferred.await(refreshHeld);
-          yield* TestClock.adjust("3 seconds");
+          yield* SlowClock.adjust("3 seconds");
           assert.isFalse((yield* Fiber.join(poll)).hasWorkingTreeChanges);
 
           assert.equal(yield* workflow.autoPullDefaultBranch(cwd, "main"), "working-tree-changes");

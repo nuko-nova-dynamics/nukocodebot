@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -229,7 +230,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
           .pipe(Effect.flip, Effect.forkScoped);
         yield* Deferred.await(downloadFailed);
         // A 5xx is retried after 2, 4, then 8 seconds before the update gives up.
-        yield* TestClock.adjust("14 seconds");
+        yield* SlowClock.adjust("14 seconds");
         const error = yield* Fiber.join(failing);
         expect(error.reason).toBe(
           `Could not prepare t3@1.1.0 while downloading the t3 release ${asset} (HTTP ${status} from cdn.example).`,
@@ -286,7 +287,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
           (yield* harness.selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason,
         ).toBe("Example Corp manages Nuko updates.");
       }
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       expect([...service.urls, ...desktop.urls]).toEqual([]);
       expect([...service.order, ...desktop.order]).toEqual([]);
     }),
@@ -410,7 +411,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
             ),
           ),
         });
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         yield* Deferred.await(downloading);
         expect(order).toEqual([]);
         const install = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {

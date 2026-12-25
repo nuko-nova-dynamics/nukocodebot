@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -219,12 +220,12 @@ it.effect(
 
         // Failed or undelivered briefs do not advance the Previous brief watermark; quiet day sends 1 line.
         const sent = /Now: (\S+)\./.exec(text)![1]!;
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         yield* runBrief(world, "", "failed");
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         world.setDeliverWakes(false);
         yield* runBrief(world, "Needs you: nothing new.");
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         world.setDeliverWakes(true);
         assert.include(
           yield* runBrief(world, "All quiet.\nNOTHING TO REPORT"),
@@ -294,14 +295,14 @@ it.effect.each([
       assert.isTrue(yield* settle);
       restarted();
       if (step === "posting, also at startup") {
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* routines.reconcile();
       }
       assert.strictEqual(world.posted.size, 0);
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       world.setDeliverWakes(true);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const once = [{ threadId: botId, text: "Needs you: pick a domain." }];
       assert.deepStrictEqual([...world.posted.values()], once);
       yield* settle;
@@ -370,7 +371,7 @@ it.effect("shows merged PR status beside open PRs, and reports a Gap line when g
       assert.notInclude(text, "Add search");
 
       ghFails = true;
-      yield* TestClock.adjust("1 day");
+      yield* SlowClock.adjust("1 day");
       const failedPrompt = yield* runBrief(world, "");
       assert.include(
         failedPrompt,
@@ -811,7 +812,7 @@ it.effect(
 
         // When no standing goals are overdue, the overdue-goal section is omitted and routine-mentioned goals are excluded.
         world.bot.botConfig = { ...chief, goals: [] };
-        yield* TestClock.adjust("1 day");
+        yield* SlowClock.adjust("1 day");
         const cleanPrompt = yield* runBrief(world, "NOTHING TO REPORT");
         assert.notInclude(cleanPrompt, "Overdue standing goals:");
         assert.include(

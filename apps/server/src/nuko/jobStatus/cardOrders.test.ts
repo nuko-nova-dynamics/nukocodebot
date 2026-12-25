@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -53,7 +54,7 @@ const ordered = Effect.fnUntraced(function* <E>(
   yield* w.start((service) =>
     Effect.gen(function* () {
       yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
-      yield* TestClock.adjust(MINUTE);
+      yield* SlowClock.adjust(MINUTE);
       yield* use(sql, w, service);
     }),
   );

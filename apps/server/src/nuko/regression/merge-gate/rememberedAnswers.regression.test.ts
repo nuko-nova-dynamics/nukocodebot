@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import { assert, beforeEach, describe, it } from "@effect/vitest";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -398,9 +399,9 @@ describe("the answers a Bot gave in an earlier merge check", () => {
       const of = { botThreadId: harbor, pullRequest: "https://example.test/pull/1", jobKey: "a" };
       const answer = { messageId: "message-1", means: "nothing" } as const;
       yield* saveMergeAnswers(sql, of, [answer]);
-      yield* TestClock.adjust("29 days");
+      yield* SlowClock.adjust("29 days");
       assert.deepStrictEqual(yield* readMergeAnswers(sql, of), [answer]);
-      yield* TestClock.adjust("2 days");
+      yield* SlowClock.adjust("2 days");
       assert.deepStrictEqual(yield* readMergeAnswers(sql, of), []);
     }).pipe(provideSql),
   );

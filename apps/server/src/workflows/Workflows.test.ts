@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
@@ -1171,11 +1172,11 @@ const harness = Effect.fnUntraced(function* (
   ) =>
     // A restart takes time. Every boot's in-memory runner gets machine id 0, so a boot at the
     // same instant as the last one would mint message ids that one already stored.
-    TestClock.adjust("1 second").pipe(
+    SlowClock.adjust("1 second").pipe(
       Effect.andThen(
         Effect.raceFirst(
           Effect.scoped(Effect.provide(use, engineOf(registered))),
-          Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
+          Effect.forever(Effect.andThen(clock.await, SlowClock.adjust("1 second"))),
         ),
       ),
     );
@@ -1262,7 +1263,7 @@ it.effect(
             Effect.provide(database),
           );
           assert.isAbove(yield* journal, 0);
-          yield* TestClock.adjust("2 hours");
+          yield* SlowClock.adjust("2 hours");
           yield* workflows.sweep;
           assert.equal(yield* journal, 0);
           const again = yield* workflows.start("flaky", { id: "a" }, { idempotencyKey: "a" });
@@ -1444,10 +1445,10 @@ it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
           // Released once the open wait has looked for mail and found none.
           yield* Deferred.await(checked);
           yield* clock.close;
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           yield* Deferred.succeed(opened, undefined);
           yield* Deferred.await(claiming);
-          if (how === "expires") yield* TestClock.adjust("1 millis");
+          if (how === "expires") yield* SlowClock.adjust("1 millis");
           if (how === "is delivered concurrently") assert.equal(yield* send, "delivered");
           yield* Deferred.succeed(claim, undefined);
           assert.equal(
@@ -1969,7 +1970,7 @@ it.effect(
         }),
       );
       // Days with the server down do not end the tries.
-      yield* TestClock.adjust("2 days");
+      yield* SlowClock.adjust("2 days");
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
@@ -2059,7 +2060,7 @@ it.effect("a stalled cancellation cleanup retry does not stop another run's time
         const other = yield* workflows.start("timed", {}, { idempotencyKey: "timed" });
         yield* workflows.waitFor(other.runId, status("waiting"));
         yield* clock.close;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         const afterDeadline = yield* workflows.get(other.runId);
         yield* Deferred.succeed(release, undefined);
         yield* clock.open;
@@ -2274,7 +2275,7 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
       Effect.forkChild,
     );
     yield* Deferred.await(waiting);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     const end = Option.getOrUndefined(yield* Fiber.join(settling));
     expect(end && "result" in end ? end.result.ending : undefined).toBe("stopped");
   }),
@@ -2388,7 +2389,7 @@ it.effect("stops a cancelled workflow's agent when its linked environment return
         yield* workflows.cancel(runId);
         assert.equal((yield* workflows.get(runId)).run.status, "cancelled");
         yield* workflows.sweep;
-        yield* TestClock.adjust("20 minutes");
+        yield* SlowClock.adjust("20 minutes");
         online = true;
         yield* workflows.sweep;
         assert.equal(workerStatus, "stopped");
@@ -2550,7 +2551,7 @@ it.effect(
           assert.deepStrictEqual(yield* nightly(workflows), []);
           // A start that fails is tried again, not passed over for the next time it is due.
           ticks.refused = true;
-          yield* TestClock.adjust("61 minutes");
+          yield* SlowClock.adjust("61 minutes");
           yield* workflows.sweep;
           assert.deepStrictEqual(yield* nightly(workflows), []);
           ticks.refused = false;
@@ -2562,7 +2563,7 @@ it.effect(
           assert.match(String(done.result), /^1970-01-01T01:/);
         }),
       );
-      yield* TestClock.adjust("3 hours");
+      yield* SlowClock.adjust("3 hours");
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
@@ -2577,7 +2578,7 @@ it.effect(
         Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep),
         others,
       );
-      yield* TestClock.adjust("3 hours");
+      yield* SlowClock.adjust("3 hours");
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
@@ -2616,12 +2617,12 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
         const workflows = yield* Workflows.Workflows;
         // The first look only notes the time: what was there already starts nothing.
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         // One the workflow turns down comes first, and does not hold back the one after it.
         forge.open.push({ ...issueAt("bad", "1970-01-01T00:00:30.000Z"), title: 5 } as never);
         forge.open.push(issueAt("2", "1970-01-01T00:01:00.000Z"));
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         const [run, ...others] = yield* triaged(workflows);
         assert.deepStrictEqual(others, []);
@@ -2637,7 +2638,7 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
         );
         // A later look still lists it, and leaves the run it has alone.
         const before = starts.length;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         assert.deepStrictEqual(starts.slice(before), []);
         assert.deepStrictEqual(forge.asked.at(-1), {
@@ -2804,7 +2805,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         // A newer one is read first; it must not move the mark past the one behind the old ones.
         forge.openPullRequests.push(
           pullRequestAt(4000, "1970-01-01T00:01:50.000Z", "1970-01-01T00:01:50.000Z"),
@@ -2830,7 +2831,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
           );
         }
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         const runs = yield* workflows.list();
         const results = yield* Effect.forEach(runs, (run) =>
@@ -2872,7 +2873,7 @@ it.effect("a pull request in a temporarily unreadable repository still starts a 
           older,
           pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
         );
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         const runs = yield* workflows.list();
         assert.lengthOf(runs, 1);
@@ -2923,7 +2924,7 @@ it.effect("an issue in a temporarily unreadable tracker scope still starts a run
         yield* workflows.sweep;
         forge.unreadableIssueScopes.add(older.scope);
         forge.open.push(older, issueAt("2000", "1970-01-01T00:01:45.000Z"));
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         const runs = yield* workflows.list();
         assert.lengthOf(runs, 1);
@@ -2968,7 +2969,7 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
         // Not a question for anyone: nothing waits on a person.
         assert.deepStrictEqual(yield* workflows.questions, []);
         forge.pullRequest.checks[0]!.status = "success";
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         yield* workflows.sweep;
         const done = yield* workflows.waitFor(runId, status("completed"));
         assert.equal(done.result, "passing");
@@ -3095,13 +3096,13 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
           const workflows = yield* Workflows.Workflows;
           yield* workflows.sweep;
           forge.open.push(issueAt("1", "1970-01-01T00:01:00Z"));
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           yield* workflows.sweep;
           const [run] = yield* workflows.list();
           yield* workflows.waitFor(run!.runId, status("skipped"));
           // An empty poll leaves the cursor behind the run, and the sweep prunes it.
           forge.open.length = 0;
-          yield* TestClock.adjust("2 hours");
+          yield* SlowClock.adjust("2 hours");
           yield* workflows.sweep;
           assert.lengthOf(yield* workflows.list(), 0);
         }),
@@ -3206,7 +3207,7 @@ it.effect("a hook starts sixty runs a minute; a retry of one it started still an
         const refused = yield* deliver("d60").pipe(Effect.flip);
         assert.equal(refused._tag, "WorkflowHookBusyError");
         assert.deepStrictEqual(Option.getOrThrow(yield* deliver("d0")), first);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         assert.isTrue(Option.isSome(yield* deliver("d60")));
         yield* clock.open;
       }),
@@ -3579,7 +3580,7 @@ it.effect(
           );
           const after = yield* DateTime.now;
           // The questions open a good while after their answers were received.
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           const answers: Array<Record<string, unknown>> = [];
           for (const { runId } of [named, nameless]) {
             yield* agents.end(runId, "write/0", { output: { branch: "fix/1" } });

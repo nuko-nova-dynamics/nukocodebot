@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
@@ -169,7 +170,7 @@ it.effect("reports auth, empty, and timeout reply failures cleanly", () =>
       Effect.flip,
       Effect.forkChild,
     );
-    yield* TestClock.adjust("45 seconds");
+    yield* SlowClock.adjust("45 seconds");
     assert.equal(
       (yield* Fiber.join(pending)).message,
       "The model took too long to generate the reply.",

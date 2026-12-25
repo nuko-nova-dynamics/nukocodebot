@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -452,7 +453,7 @@ it.layer(NodeServices.layer)("t3 install", (it) => {
         Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(waiting);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       assert.isTrue(yield* Fiber.join(unanswered));
       assert.isTrue(yield* fs.exists(declined));
       assert.isFalse(yield* fs.exists(link));

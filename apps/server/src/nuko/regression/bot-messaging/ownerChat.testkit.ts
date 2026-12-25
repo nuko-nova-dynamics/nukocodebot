@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 // oxlint-disable t3code/no-mock-soup-in-tests -- The real Bot tools also need git, secrets, launch and schedule services that no story reaches.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -568,7 +569,7 @@ export const savedBeforeTheUpdate = (bot: ThreadId): Steps =>
 export const assertNoOwnerAuthority = Effect.fn("OwnerChat.assertNoOwnerAuthority")(function* (
   bot: ThreadId,
 ) {
-  yield* TestClock.adjust("1 second");
+  yield* SlowClock.adjust("1 second");
   const turn = yield* nukoCallerTurn(yield* ThreadManagementService.ThreadManagementService, bot);
   assert.isNotNull(turn.runId);
   assert.deepInclude(turn, {

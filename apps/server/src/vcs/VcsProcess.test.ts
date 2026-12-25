@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -214,7 +215,7 @@ describe("VcsProcess.run", () => {
           args: ["add", "--all"],
         })
         .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(Exit.isSuccess(yield* Fiber.join(capture))).toBe(true);
       expect(attempts).toBe(2);
 
@@ -436,7 +437,7 @@ describe("VcsProcess.run", () => {
           args: ["rev-parse", "HEAD"],
         })
         .pipe(Effect.timeoutOption("1 second"), Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
 
       const gitResult = yield* Fiber.join(checkpoint);
       yield* Deferred.succeed(gate, undefined);

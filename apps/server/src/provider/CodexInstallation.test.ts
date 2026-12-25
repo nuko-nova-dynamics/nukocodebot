@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -211,7 +212,7 @@ it.effect("recognizes an installed Codex after a temporary local probe failure c
     expect((yield* h.installation.state).installedVersion).toBeNull();
 
     yield* fs.remove(unavailable);
-    yield* TestClock.adjust("10 minutes");
+    yield* SlowClock.adjust("10 minutes");
     const recovered = yield* h.installation.resolve().pipe(Effect.option);
     expect(Option.getOrNull(recovered)).toMatchObject({
       source: "local",

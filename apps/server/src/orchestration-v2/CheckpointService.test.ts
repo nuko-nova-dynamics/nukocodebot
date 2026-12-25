@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -175,17 +176,17 @@ it.effect("a failed background preparation can retry only after a checkpoint suc
         });
 
       assert.strictEqual((yield* capture(1)).status, "error");
-      yield* TestClock.adjust("1 hour");
+      yield* SlowClock.adjust("1 hour");
       assert.strictEqual(yield* Ref.get(attempts), 1);
       assert.strictEqual((yield* capture(2)).status, "error");
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       assert.strictEqual(yield* Ref.get(attempts), 1);
 
       canStage = true;
       assert.strictEqual((yield* capture(3)).status, "ready");
       canStage = false;
       assert.strictEqual((yield* capture(4)).status, "error");
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       assert.strictEqual(yield* Ref.get(attempts), 2);
     }).pipe(Effect.provide(layerTest));
   }),
@@ -239,7 +240,7 @@ it.effect(
         const waitingBaseline = yield* checkpoints
           .captureBaseline({ scope, ordinalWithinScope: 1 })
           .pipe(Effect.result, Effect.forkChild);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         assert.strictEqual((yield* Fiber.join(postTurn)).status, "ready");
         assert.strictEqual((yield* Fiber.join(waitingBaseline))._tag, "Success");
 
@@ -247,7 +248,7 @@ it.effect(
           const slowBaseline = yield* checkpoints
             .captureBaseline({ scope, ordinalWithinScope })
             .pipe(Effect.result, Effect.forkChild);
-          yield* TestClock.adjust("5 seconds");
+          yield* SlowClock.adjust("5 seconds");
           const result = yield* Fiber.join(slowBaseline);
           assert.strictEqual(result._tag, "Failure");
           if (result._tag === "Failure") {
@@ -257,7 +258,7 @@ it.effect(
         const backedOffBaseline = yield* checkpoints
           .captureBaseline({ scope, ordinalWithinScope: 4 })
           .pipe(Effect.result, Effect.forkChild);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         assert.strictEqual((yield* Fiber.join(backedOffBaseline))._tag, "Success");
         assert.strictEqual(yield* Ref.get(snapshots), 3);
         assert.strictEqual((yield* Ref.get(refs)).size, 1);
@@ -294,7 +295,7 @@ it.effect.each([
       const baseline = yield* checkpoints
         .captureBaseline({ scope, ordinalWithinScope: 4, sourceOrdinalWithinScope: row.source })
         .pipe(Effect.forkChild);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* Fiber.join(baseline);
       assert.deepEqual(yield* Ref.get(calls), row.calls);
     }).pipe(Effect.provide(layerTest));
@@ -414,7 +415,7 @@ it.effect(
           .pipe(Effect.forkChild);
         yield* Deferred.await(slowStarted);
         yield* Deferred.await(othersSeen);
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         yield* Fiber.join(firstTurn);
         yield* Ref.set(slow, false);
 

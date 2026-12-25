@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- A throwaway git checkout stands in for the project.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -315,7 +316,7 @@ it.effect("an ended parent is woken, and the task starts once its turn runs", ()
   Effect.gen(function* () {
     const { run, wakes, delegations } = deliveryHarness(["completed", "completed", "running"]);
     const fiber = yield* run.pipe(Effect.forkChild);
-    yield* TestClock.adjust("3 seconds");
+    yield* SlowClock.adjust("3 seconds");
     yield* Fiber.join(fiber);
     assert.equal(wakes.length, 1);
     assert.include(wakes[0] ?? "", "starting there now");
@@ -327,7 +328,7 @@ it.effect("a parent that never runs again, or a refused start, gets the manual w
   Effect.gen(function* () {
     const idle = deliveryHarness(["completed"]);
     const fiber = yield* idle.run.pipe(Effect.forkChild);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     yield* Fiber.join(fiber);
     expect(idle.delegations).toEqual([]);
     // The manual start names the same provider, model and project the automatic one would use.
@@ -352,7 +353,7 @@ it.effect("a box task whose start reply is lost runs once, recorded on its paren
       1,
     );
     const fiber = yield* run.pipe(Effect.forkChild);
-    yield* TestClock.adjust("10 seconds");
+    yield* SlowClock.adjust("10 seconds");
     assert.isTrue(yield* Fiber.join(fiber));
     expect(delegations.map((input) => input.clientRequestId)).toEqual([
       "nuko-box:box-r1",
@@ -367,7 +368,7 @@ it.effect("a box task the box never confirms is not handed back to its parent to
   Effect.gen(function* () {
     const { run, wakes } = deliveryHarness(["running"], false, 99);
     const fiber = yield* run.pipe(Effect.flip, Effect.forkChild);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     assert.include((yield* Fiber.join(fiber)).message, "did not confirm the start");
     expect(wakes).toEqual([]);
   }),

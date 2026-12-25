@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
@@ -247,7 +248,7 @@ describe("CloudMintKeys", () => {
           yield* manifest(a, keyA.kid, 1, [keyA, keyB]),
           yield* manifest(b, keyB.kid, 2, [keyB, futureKey]),
         ];
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
         expect(yield* accepts(b.privateKey, keyB.kid)).toBe(true);
         expect(host.relay.fetches).toBe(2);
         // A and the pinned key's id-less tokens are retired along with its authority. A named key
@@ -307,7 +308,7 @@ describe("CloudMintKeys", () => {
         ...host.relay.manifests,
         yield* manifest(next, kid, 2, [next.listed]),
       ];
-      yield* TestClock.adjust("25 hours");
+      yield* SlowClock.adjust("25 hours");
       expect(yield* awaitSignal(host.store, "manifestWritten", accepts(next.privateKey, kid))).toBe(
         true,
       );
@@ -342,7 +343,7 @@ describe("CloudMintKeys", () => {
         ...host.relay.manifests,
         yield* manifest(next, kid, 3, [next.listed, keyC]),
       ];
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       expect(yield* accepts(c.privateKey, keyC.kid)).toBe(true);
     }).pipe(Effect.provide(Layer.merge(host.layer(), crypto)));
   });
@@ -361,7 +362,7 @@ describe("CloudMintKeys", () => {
       expect(host.relay.readinessReports).toEqual([]);
 
       host.relay.manifests = [yield* manifest(a, keyA.kid, 1, [keyA, next.listed])];
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* awaitSignal(host.relay, "readinessReported", accepts(next.privateKey, kid));
       expect(host.relay.readinessReports).toEqual([{ generation: 1, keys: [keyA.kid, kid] }]);
       expect(host.relay.readinessSentTo).toEqual([[ISSUER, "Bearer env-credential"]]);
@@ -369,19 +370,19 @@ describe("CloudMintKeys", () => {
       // "Not yet" keeps both keys, and the relay says when to ask again. An unknown key id waits
       // for the report to finish, since both hold the refresh lock.
       expect(yield* proof(a.privateKey, "unknown")).toBe("Unavailable");
-      yield* TestClock.adjust("59 minutes");
+      yield* SlowClock.adjust("59 minutes");
       expect(yield* accepts(a.privateKey, keyA.kid)).toBe(true);
       expect(yield* proof(a.privateKey, "unknown")).toBe("Unavailable");
       expect(host.relay.readinessReports).toHaveLength(1);
 
       host.relay.readiness.manifests = [yield* manifest(next, kid, 2, [next.listed])];
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* awaitSignal(host.store, "manifestWritten", accepts(a.privateKey, keyA.kid));
       expect(host.relay.readinessReports).toHaveLength(2);
       expect(yield* accepts(a.privateKey, keyA.kid)).toBe(false);
       expect(yield* accepts(next.privateKey, kid)).toBe(true);
 
-      yield* TestClock.adjust("2 hours");
+      yield* SlowClock.adjust("2 hours");
       expect(yield* accepts(next.privateKey, kid)).toBe(true);
       expect(yield* proof(a.privateKey, "unknown")).toBe("Unavailable");
       expect(host.relay.readinessReports).toHaveLength(2);
@@ -471,13 +472,13 @@ describe("CloudMintKeys", () => {
       expect(host.relay.fetches).toBe(1);
 
       // A signed manifest whose key does not match its kid is not followed, so the set stays usable.
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       host.relay.manifests = [yield* manifest(a, keyA.kid, 1, [{ ...keyB, kid: keyA.kid }])];
       expect(yield* accepts(b.privateKey, keyB.kid)).toBe(false);
       expect(yield* accepts(a.privateKey, keyA.kid)).toBe(true);
       expect(host.relay.fetches).toBe(2);
 
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       host.relay.status = 503;
       host.relay.manifests = [yield* manifest(a, keyA.kid, 1, [keyA, keyB])];
       expect(yield* accepts(b.privateKey, keyB.kid)).toBe(false);
@@ -486,20 +487,20 @@ describe("CloudMintKeys", () => {
       // Failed fetches and failed writes both back off for seconds, not the full interval.
       host.relay.status = 200;
       host.store.failManifestWrites = true;
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       expect(yield* accepts(b.privateKey, keyB.kid)).toBe(false);
       expect(host.relay.fetches).toBe(4);
       host.store.failManifestWrites = false;
-      yield* TestClock.adjust("4 seconds");
+      yield* SlowClock.adjust("4 seconds");
       expect(yield* accepts(b.privateKey, keyB.kid)).toBe(true);
       expect(host.relay.fetches).toBe(5);
 
       // A relay without the endpoint has nothing to follow: the full interval, not a retry.
       host.relay.status = 404;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       expect(yield* accepts(rogue.privateKey, keyRogue.kid)).toBe(false);
       expect(host.relay.fetches).toBe(6);
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       expect(yield* accepts(rogue.privateKey, keyRogue.kid)).toBe(false);
       expect(host.relay.fetches).toBe(6);
     }).pipe(Effect.provide(Layer.merge(host.layer(), crypto)));
@@ -523,7 +524,7 @@ describe("CloudMintKeys", () => {
 
       // A day later B's token starts a background check that finds generation 2 trusting C. While
       // that fetch is in flight, the same key A is linked again.
-      yield* TestClock.adjust("25 hours");
+      yield* SlowClock.adjust("25 hours");
       host.relay.manifests = [
         ...host.relay.manifests,
         yield* manifest(b, keyB.kid, 2, [keyB, keyC]),

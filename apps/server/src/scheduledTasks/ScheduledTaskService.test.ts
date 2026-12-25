@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
@@ -268,7 +269,7 @@ it.effect(
             }),
           );
           // The poll delays before its first pass; advance the frozen clock once.
-          yield* TestClock.adjust("6 seconds");
+          yield* SlowClock.adjust("6 seconds");
           yield* Deferred.await(lastDispatched);
           const inflight = yield* sql<{
             last_run_status: string;
@@ -361,7 +362,7 @@ const restartAfterInterruptedRun = (
             }),
           }),
         );
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
       }),
     );
 
@@ -441,7 +442,7 @@ it.effect("a server stop before a one-time run is dispatched still sends it afte
             }),
           }),
         );
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         yield* Deferred.await(dispatching);
       }),
     );
@@ -461,7 +462,7 @@ it.effect("a server stop before a one-time run is dispatched still sends it afte
             }),
           }),
         );
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
       }),
     );
     assert.deepEqual(yield* Ref.get(launches), ["Run task"]);
@@ -522,7 +523,7 @@ it.effect("a server stop after a continue task's first launch was accepted keeps
         for (const threadId of [first, second]) {
           yield* seedThread(threadId, ProjectId.make("project:test")).pipe(Effect.provide(context));
         }
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         yield* Deferred.await(accepted);
       }),
     );
@@ -531,7 +532,7 @@ it.effect("a server stop after a continue task's first launch was accepted keeps
     yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(layer);
-        yield* TestClock.adjust("1 minute");
+        yield* SlowClock.adjust("1 minute");
       }),
     );
     const [row] = yield* sql<{
@@ -620,7 +621,7 @@ const restartAfterInterruptedFixedTimeRun = (options: {
             }),
           }),
         );
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
       }),
     );
 
@@ -1082,7 +1083,7 @@ it.effect("a one-time task is removed once its turn completes", () =>
       );
       const recorded = yield* Effect.forkChild(dispatched);
       const gone = yield* Effect.forkChild(removed);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       // The dispatch alone keeps it: the turn can still fail.
       assert.isNull(Option.getOrThrow(yield* Fiber.join(recorded))?.nextRunAt);
       const { runs } = yield* threadManagement.getThreadRecords(threadId, ["runs"]);
@@ -1773,7 +1774,7 @@ it.effect("a task paused while the scheduler checks for a queued run does not st
         runtimeMode: "full-access",
         interactionMode: "default",
       });
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       const work = yield* Ref.get(dueWork);
       assert.isNotNull(work);
       yield* work!;

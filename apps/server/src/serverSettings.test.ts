@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -2707,7 +2708,7 @@ it.effect("publishes edits made before the restored settings watch is registered
         Effect.delay(1),
         Effect.forkScoped({ startImmediately: true }),
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* Deferred.await(registering);
       yield* service.withSettingsSnapshot(() => Effect.void);
       yield* fs.writeFileString(target, `{ "responseStreamingMode": "paragraph" }`);
@@ -2715,7 +2716,7 @@ it.effect("publishes edits made before the restored settings watch is registered
         Effect.delay(1),
         Effect.forkScoped({ startImmediately: true }),
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
 
       const published = yield* changes.pipe(Stream.runHead);
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");

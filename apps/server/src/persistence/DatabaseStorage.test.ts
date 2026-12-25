@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ByteSize from "effect/ByteSize";
@@ -196,7 +197,7 @@ it.effect(
       yield* Effect.raceFirst(Deferred.await(replied), Fiber.join(run));
       assert.isFalse(yield* fs.exists(failure));
       assert.isFalse(yield* Deferred.isDone(restarted), "the reply must go out before the restart");
-      yield* TestClock.adjust(500);
+      yield* SlowClock.adjust(500);
       yield* Fiber.join(run);
       assert.isTrue(yield* Deferred.isDone(restarted));
       const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;

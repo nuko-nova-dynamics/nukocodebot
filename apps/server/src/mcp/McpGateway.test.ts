@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the upstream MCP server is a plain node:http server the gateway reaches over a real socket
 import * as NodeHttp from "node:http";
 
@@ -840,7 +841,7 @@ it.effect("limits cold starts to Claude's stdio probe and fallback despite HTTP 
       if (!exits) {
         const request = yield* post("server/discover").pipe(Effect.forkChild);
         yield* Effect.promise(() => probing.promise);
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         yield* Fiber.join(request);
       }
       for (let i = 0; i < 4; i++) {
@@ -1073,7 +1074,7 @@ it.effect("ends the stdio startup deadline when the handshake completes", () =>
     yield* route.handle("POST", undefined, body("initialize"));
     const call = yield* route.handle("POST", "session", body("tools/call")).pipe(Effect.forkChild);
     yield* Effect.promise(() => calling.promise);
-    yield* TestClock.adjust("35 seconds");
+    yield* SlowClock.adjust("35 seconds");
     done.resolve();
     const response = HttpServerResponse.toWeb(yield* Fiber.join(call));
     assert.include(yield* Effect.promise(() => response.text()), "finished");

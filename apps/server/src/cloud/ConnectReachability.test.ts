@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -162,7 +163,7 @@ describe("ConnectReachability stale connector recovery", () => {
       const reachability = yield* ConnectReachability.ConnectReachability;
       expect(yield* reachability.check).toMatchObject({ cause: "no_connector" });
       status = 200;
-      yield* TestClock.adjust(Duration.seconds(15));
+      yield* SlowClock.adjust(Duration.seconds(15));
       const recovered = yield* reachability.tunnelChanges.pipe(
         Stream.filter((tunnel) => tunnel?.unreachable === false),
         Stream.runHead,
@@ -188,16 +189,16 @@ describe("ConnectReachability stale connector recovery", () => {
 
         // The first sighting schedules its own confirming check two minutes later.
         expect(yield* reachability.check).toMatchObject({ cause: "no_connector" });
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         expect(yield* Queue.size(restarts)).toBe(0);
-        yield* TestClock.adjust(Duration.minutes(1));
+        yield* SlowClock.adjust(Duration.minutes(1));
         expect(yield* Queue.take(restarts)).toBe(connected.pid);
 
         // A restart that did not help doubles the wait.
         yield* reachability.check;
-        yield* TestClock.adjust(Duration.minutes(2));
+        yield* SlowClock.adjust(Duration.minutes(2));
         expect(yield* Queue.size(restarts)).toBe(0);
-        yield* TestClock.adjust(Duration.minutes(2));
+        yield* SlowClock.adjust(Duration.minutes(2));
         expect(yield* Queue.take(restarts)).toBe(connected.pid);
 
         // Reaching the endpoint resets the wait, and a 530 for a broken DNS record is left alone.
@@ -206,12 +207,12 @@ describe("ConnectReachability stale connector recovery", () => {
         status = 530;
         body = { cloudflareError: 1016 };
         expect(yield* reachability.check).toMatchObject({ cause: "dns_failed" });
-        yield* TestClock.adjust(Duration.minutes(2));
+        yield* SlowClock.adjust(Duration.minutes(2));
         expect(yield* Queue.size(restarts)).toBe(0);
 
         body = { cloudflareError: 1033 };
         yield* reachability.check;
-        yield* TestClock.adjust(Duration.minutes(2));
+        yield* SlowClock.adjust(Duration.minutes(2));
         expect(yield* Queue.take(restarts)).toBe(connected.pid);
       }).pipe(Effect.provide(layer));
     }),
@@ -280,7 +281,7 @@ describe("ConnectReachability DNS failures", () => {
     const waitOut = (seconds: number) =>
       Effect.forEach(
         Array.from({ length: seconds }),
-        () => Queue.take(asked).pipe(Effect.andThen(TestClock.adjust(Duration.seconds(1)))),
+        () => Queue.take(asked).pipe(Effect.andThen(SlowClock.adjust(Duration.seconds(1)))),
         { discard: true },
       );
     return { asked, answer, waitOut };
@@ -385,7 +386,7 @@ describe("ConnectReachability DNS failures", () => {
       // Asked at 0, 4.9 and 9.8 seconds; the third answer would arrive at 13.7.
       yield* Queue.take(asked);
       const started = yield* Clock.currentTimeMillis;
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* SlowClock.adjust(Duration.seconds(10));
       expect((yield* Queue.take(lookedUpAt)) - started).toBe(10_000);
       expect(yield* Fiber.join(check)).toMatchObject({ status: "reachable" });
     }),

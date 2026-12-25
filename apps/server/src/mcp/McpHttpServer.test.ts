@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts"; // nuko:
 import * as PeerForwarding from "../peer/PeerForwarding.ts"; // nuko:
 import { OpenWork } from "../nuko/openWork/OpenWorkService.ts"; // nuko:
@@ -1964,7 +1965,7 @@ it.effect("waits on a thread's unanswered forge lookup once, not once per MCP re
         })
         .pipe(Effect.forkChild);
       yield* Deferred.await(lookupStarted);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const initialized = yield* Fiber.join(initialize);
       expect(initialized.status).toBe(200);
       const listTools = httpClient
@@ -1997,8 +1998,8 @@ it.effect("waits on a thread's unanswered forge lookup once, not once per MCP re
 
       // Once the cached answer expires, a new lookup gets its own wait.
       yield* Deferred.succeed(firstAnswer, true);
-      yield* TestClock.adjust("1 millis");
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("1 millis");
+      yield* SlowClock.adjust("61 seconds");
       expect(yield* listTools).not.toContain("pull_request_read");
       expect(lookups).toBe(2);
     }),

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeURL from "node:url";
@@ -289,7 +290,7 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
       }).pipe(Effect.flip, Effect.forkScoped);
       yield* Deferred.await(refused);
       assert.lengthOf(usage, 0);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       yield* Fiber.join(review);
       assert.deepEqual(usage, [
         { inputTokens: 9_414, outputTokens: 11, reasoningTokens: 0, costUsd: 0 },
@@ -356,8 +357,8 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
         })
         .pipe(Effect.flip, Effect.forkScoped);
       yield* Deferred.await(prompted);
-      yield* TestClock.adjust("3 minutes");
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("3 minutes");
+      yield* SlowClock.adjust("5 seconds");
       const failure = yield* Fiber.join(generation);
       assert.equal(failure.detail, "OpenCode did not finish generating in time.");
     }),

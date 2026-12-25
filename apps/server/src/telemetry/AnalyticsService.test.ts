@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -276,7 +277,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
               const status = yield* analytics.setTier({ tier: "off" });
               assert.equal(status.effectiveTier, "off");
               assert.isFalse(yield* analytics.record("provider.turn.completed", TURN));
-              yield* TestClock.adjust("1 hour");
+              yield* SlowClock.adjust("1 hour");
               yield* analytics.flush;
               yield* analytics.setTier({ tier: "minimal", raise: true });
               yield* analytics.record("feature.used", { feature: "terminal.open" });
@@ -311,7 +312,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
             for (const tier of during) yield* analytics.setTier({ tier, raise: true });
             yield* Deferred.succeed(answer, undefined);
             yield* Fiber.join(flushing);
-            yield* TestClock.adjust("1 hour");
+            yield* SlowClock.adjust("1 hour");
             yield* analytics.flush;
             // Sending still works for what is recorded after the choice.
             yield* analytics.record("feature.used", { feature: "terminal.open" });
@@ -509,7 +510,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const record = (analytics: AnalyticsService.AnalyticsService["Service"]) =>
         Effect.gen(function* () {
           yield* analytics.record("feature.used", { feature: "terminal.open" });
-          for (let second = 0; second < 120; second += 1) yield* TestClock.adjust("1 second");
+          for (let second = 0; second < 120; second += 1) yield* SlowClock.adjust("1 second");
         });
       const retried = yield* sentBy(record, { statuses: [503, 204] });
       assert.lengthOf(retried, 2);
@@ -546,7 +547,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       ).pipe(Effect.provide(context));
 
       const shutdown = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* Fiber.join(shutdown);
     }),
   );

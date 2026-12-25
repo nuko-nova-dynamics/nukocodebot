@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 /** Shared fixtures for OpenWorkService.test.ts and its moved regression tests. */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert } from "@effect/vitest";
@@ -334,7 +335,7 @@ export const startDelegates = (
     }
     const ids = openWorkOf(w.shells.get(bot)).map((item) => item.id);
     assert.lengthOf(ids, 2);
-    yield* TestClock.adjust(5 * MINUTE);
+    yield* SlowClock.adjust(5 * MINUTE);
     for (const [thread, run] of [
       [delegateA, delegateRunA],
       [delegateB, delegateRunB],

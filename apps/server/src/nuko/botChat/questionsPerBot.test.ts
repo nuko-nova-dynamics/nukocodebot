@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
@@ -67,7 +68,7 @@ const serve = Effect.fnUntraced(function* (ports: {
   ) {
     const questionId = yield* card(bot, question, extra);
     yield* delivery.answer({ threadId: bot, questionId, answer, client: "web" });
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     return questionId;
   });
   const { from: _from, ...unsigned } = draft;
@@ -146,10 +147,10 @@ it.effect("a Bot gets its answers in the order they were given, also past a slee
     const server = yield* serve({ sources: laptop(() => asleep) });
     yield* server.answeredForLaptop(shop, "Turn it on?");
     yield* server.answered(shop, "Deploy the fix?");
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     assert.deepStrictEqual(server.gotBy(shop), []);
     asleep = false;
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     assert.deepStrictEqual(server.gotBy(shop), ["Turn it on?", "Deploy the fix?"]);
   }).pipe(Effect.scoped, Effect.provide(chatLayer())),
 );
@@ -162,7 +163,7 @@ it.effect("an email still being sent goes out once, however often the server loo
     yield* server.answered(shop, "Deploy the fix?");
     yield* server.answered(web, "Move the domain?");
     yield* server.delivery.reconcile.pipe(Effect.forkScoped);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     assert.deepStrictEqual(mails, [email]);
     assert.strictEqual((yield* server.chat.delivery.find(email))?.mailState, "sent");
     assert.deepStrictEqual(server.gotBy(shop), ["Send this to Dana?", "Deploy the fix?"]);

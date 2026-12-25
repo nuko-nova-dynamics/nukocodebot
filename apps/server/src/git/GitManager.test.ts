@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   EventId,
   MessageId,
@@ -1146,18 +1147,18 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(freshLookups()).toBe(0);
 
       // Remembered git state expires after 5 minutes; that rereads git without a recheck.
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       gitCommands.length = 0;
       expect((yield* lookup)?.state).toBe("merged");
       expect(freshLookups()).toBe(1);
 
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       gitCommands.length = 0;
       expect((yield* lookup)?.state).toBe("merged");
       expect(freshLookups()).toBe(2);
 
       // A new PR from the reused branch shows on the next host query.
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       expect((yield* lookup)?.number).toBe(2);
     }),
   );
@@ -1307,7 +1308,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           invalidate: () => Effect.sync(() => void (held = undefined)),
         },
       });
-      const readHead = TestClock.adjust("1 second").pipe(
+      const readHead = SlowClock.adjust("1 second").pipe(
         Effect.andThen(
           manager.pullRequestDetail({
             cwd: repoDir,

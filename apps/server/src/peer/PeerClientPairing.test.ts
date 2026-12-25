@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
@@ -149,7 +150,7 @@ it.effect(
         // One the client never redeems is gone within minutes.
         const unused = yield* a.pairing.request({ environmentId: box.environmentId }, phone);
         if (unused.type !== "credential") return yield* Effect.die(unused);
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         const late = yield* b.auth
           .exchangeBootstrapCredentialForAccessToken(unused.credential, undefined, metadata)
           .pipe(Effect.flip);

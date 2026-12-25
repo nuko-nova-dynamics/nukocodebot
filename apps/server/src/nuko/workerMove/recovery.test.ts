@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { EnvironmentId, GitRefName, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
@@ -135,7 +136,7 @@ it.effect("cleans up a stale move after both its source link and owning Bot are 
     const sweep = sweepWorkerMoves(sql, (entry) => recoverWorkerMove(home, entry));
     yield* sweep;
     assert.deepEqual(calls, []);
-    yield* TestClock.adjust(PREPARING_STALE_MS);
+    yield* SlowClock.adjust(PREPARING_STALE_MS);
     yield* sweep;
     assert.deepEqual(yield* sql`SELECT phase FROM nuko_worker_moves`, []);
     yield* sweepWorkerMoveCleanup(sql, (entry) => abortWorkerMoveCleanup(home, entry));
@@ -169,7 +170,7 @@ it.effect(
       assert.equal(aborts, 1);
       yield* cleanup;
       assert.equal(aborts, 1);
-      yield* TestClock.adjust("15 seconds");
+      yield* SlowClock.adjust("15 seconds");
       yield* cleanup;
       assert.equal(aborts, 2);
       assert.deepEqual(yield* sql`SELECT * FROM nuko_worker_move_cleanup`, []);
@@ -327,7 +328,7 @@ it.effect("fences expired source leases and late finish calls after takeback", (
     const owner = { environmentId: home, threadId: bot, local: true };
     const deadline = (yield* Clock.currentTimeMillis) + SOURCE_LEASE_MS;
     yield* sql`INSERT INTO nuko_worker_move_peers VALUES (${worker}, ${moveId}, ${home}, ${bot}, 'reserved', ${String(deadline)})`;
-    yield* TestClock.adjust(SOURCE_LEASE_MS);
+    yield* SlowClock.adjust(SOURCE_LEASE_MS);
     assert.deepEqual(
       yield* runPeerMove({ action: "finish", threadId: worker, moveId, destination }, owner),
       { kind: "released" },

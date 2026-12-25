@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -926,7 +927,7 @@ it.layer(
         } else if (interruption === "abort") {
           yield* writePaste(TERMINAL_BRACKETED_PASTE_END, "abort");
         } else if (interruption === "timeout") {
-          yield* TestClock.adjust("15 seconds");
+          yield* SlowClock.adjust("15 seconds");
         } else {
           yield* manager.close(target);
           yield* manager.open(openInput());
@@ -967,7 +968,7 @@ it.layer(
           .pipe(Effect.forkScoped({ startImmediately: true }));
         expect(process.writes).toEqual(["first"]);
         if (finish === "timeout") {
-          yield* TestClock.adjust("15 seconds");
+          yield* SlowClock.adjust("15 seconds");
         } else {
           yield* manager.write(
             { ...target, data: finish === "end" ? "last" : "", plainWrite: finish },
@@ -1036,9 +1037,9 @@ it.layer(
         ).pipe(Effect.forkScoped({ startImmediately: true }));
         yield* answerProbe(true);
         process.emitData("Starting shell\n");
-        yield* TestClock.adjust("250 millis");
+        yield* SlowClock.adjust("250 millis");
         yield* answerProbe(true);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* answerProbe(true);
         yield* manager.write({ ...target, data: "y\r" });
         expect(process.writes).toEqual(["y\r"]);
@@ -1052,18 +1053,18 @@ it.layer(
         }
         if (outcome === "deadline") {
           // A shell with no line editor never reads raw: the write fails rather than being cut.
-          yield* TestClock.adjust("60 seconds");
+          yield* SlowClock.adjust("60 seconds");
           const error = yield* Fiber.join(pending).pipe(Effect.flip);
           expect(error._tag).toBe("TerminalWriteError");
           expect(process.writes).toEqual(["y\r"]);
           // The probe cut off at the deadline was the last one.
           yield* Queue.take(probes);
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           expect(yield* Queue.size(probes)).toBe(0);
           return;
         }
         process.emitData("$ ");
-        yield* TestClock.adjust("250 millis");
+        yield* SlowClock.adjust("250 millis");
         yield* answerProbe(false);
         yield* Fiber.join(pending);
         expect(process.writes).toEqual(["y\r", first, second]);
@@ -1370,7 +1371,7 @@ it.layer(
       );
       yield* manager.open(openInput());
 
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       expect(yield* activity).toEqual(["node"]);
       expect(queries).toBeGreaterThanOrEqual(115);
       expect(queries).toBeLessThanOrEqual(125);
@@ -1378,12 +1379,12 @@ it.layer(
       table = [...table, { pid: 201, ppid: 200, name: "esbuild" }];
       ptyAdapter.processes[0]!.emitData("rebuilt\r\n");
       queries = 0;
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       expect(queries).toBe(1);
 
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       table = [shell];
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       expect(yield* activity).toEqual(["node", null]);
       yield* manager.close({ threadId: "thread-1" });
     }).pipe(Effect.provide(TestClock.layer())),
@@ -1536,7 +1537,7 @@ it.layer(
       const resizing = yield* manager
         .resize({ threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID, cols: 80, rows: 30 })
         .pipe(Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust(Duration.millis(budgetMs));
+      yield* SlowClock.adjust(Duration.millis(budgetMs));
 
       expect(closing.pollUnsafe()).toBeDefined();
       expect(resizing.pollUnsafe()).toBeDefined();
@@ -1633,7 +1634,7 @@ it.layer(
         shell.emitData(`\x1b[?2004l\r\n\r\n${sentinel}0\r\n`);
         shell.emitData(firstWrite);
         const done = yield* result.completion.pipe(Effect.forkChild({ startImmediately: true }));
-        yield* TestClock.adjust("500 millis");
+        yield* SlowClock.adjust("500 millis");
         yield* endRedraw;
 
         expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
@@ -2554,7 +2555,7 @@ it.layer(
       yield* Deferred.await(sigterm);
 
       const shutdown = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* Fiber.join(shutdown);
 
       const platform = yield* HostProcess.Platform;

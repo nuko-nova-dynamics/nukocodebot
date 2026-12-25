@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -419,7 +420,7 @@ it.effect("a provider update does not hold a branch name past its timeout", () =
     });
 
     const blocked = yield* generate.pipe(Effect.flip, Effect.forkChild);
-    yield* TestClock.adjust("20 seconds");
+    yield* SlowClock.adjust("20 seconds");
     expect((yield* Fiber.join(blocked)).detail).toBe("Timed out after 20 seconds.");
     expect(calls).toEqual([]);
 

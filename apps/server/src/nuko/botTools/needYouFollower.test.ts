@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NukoBotToolsNeedYou } from "@t3tools/contracts/nuko/botTools";
@@ -44,7 +45,7 @@ it.effect("writes each Bot apart, once more after a change mid-write, and retrie
     yield* Queue.offerAll(changes, [slow, slow, slow, quick]);
     // The quick Bot's lookup fails and is read again after a pause, while the slow one waits.
     yield* Deferred.await(failed);
-    yield* TestClock.adjust("2 seconds");
+    yield* SlowClock.adjust("2 seconds");
     assert.strictEqual(yield* Queue.take(written), quick);
     assert.strictEqual(calls.get(quick), 2);
     yield* Deferred.succeed(release, undefined);

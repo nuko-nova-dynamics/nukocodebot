@@ -1,3 +1,4 @@
+import * as SlowClock from "../slowClock.ts";
 import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -549,7 +550,7 @@ const run = Effect.fn("Story.run")(function* (
         return yield* settle;
       }
       case "Advance": {
-        yield* TestClock.adjust(step.by);
+        yield* SlowClock.adjust(step.by);
         return yield* settle;
       }
       case "Reconcile": {

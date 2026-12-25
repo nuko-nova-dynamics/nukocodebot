@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -100,12 +101,12 @@ it.effect.each([
             threadId: botId,
             payload: turn,
           } as never);
-          yield* TestClock.adjust("3 minutes");
+          yield* SlowClock.adjust("3 minutes");
         } else if (how === "failed, then its backup model completed it") {
           yield* endBotTurn(world, "failed");
-          yield* TestClock.adjust("30 seconds");
+          yield* SlowClock.adjust("30 seconds");
           world.startReportRun(botId, { kind: "system" }).manualContinuationOfRunId = turn.id;
-          yield* TestClock.adjust("5 minutes");
+          yield* SlowClock.adjust("5 minutes");
           yield* endBotTurn(world, "completed");
         } else if (how.startsWith("hit a usage limit")) {
           const resume = () => {
@@ -120,7 +121,7 @@ it.effect.each([
             yield* endBotTurn(world, "failed");
           else {
             yield* endBotTurn(world, "cancelled");
-            yield* TestClock.adjust("3 minutes");
+            yield* SlowClock.adjust("3 minutes");
             Object.assign(world.bot, { limitRecovery: null });
             resume();
             yield* endBotTurn(world, "failed");
@@ -134,7 +135,7 @@ it.effect.each([
               { kind: "shell", label: "Watch the release", awaited: true },
             ];
           yield* endBotTurn(world, lostItsWork ? "completed" : "cancelled");
-          yield* TestClock.adjust("3 minutes");
+          yield* SlowClock.adjust("3 minutes");
           release();
           if (how === "was stopped before it went on after a restart") {
             goOnAfterRestart(world, turn).startedAt = null;
@@ -151,7 +152,7 @@ it.effect.each([
         );
 
         const launchedBefore = world.launched.length;
-        yield* TestClock.adjust("5 hours");
+        yield* SlowClock.adjust("5 hours");
         if (world.launched.length > launchedBefore) yield* endRoutineRun(world, FINDING);
         assert.strictEqual(told(world), times);
       }),
@@ -188,7 +189,7 @@ it.effect("a Bot turn that fails before its message is marked as sent is not mis
         yield* scheduled.runNow({ id: task.id });
         yield* endRoutineRun(world, FINDING);
         assert.strictEqual(told(world), times);
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
       }
     }),
     Effect.void,
@@ -218,12 +219,12 @@ it.effect("each failed turn gives the backup model its own two minutes", () => {
         yield* endRoutineRun(world, FINDING);
         startTurnOnWake(world);
         yield* endBotTurn(world, "failed");
-        yield* TestClock.adjust("119 seconds");
+        yield* SlowClock.adjust("119 seconds");
       }
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       assert.isFalse(yield* remembers(first.task.id));
       assert.isTrue(yield* remembers(second.task.id));
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       assert.isFalse(yield* remembers(second.task.id));
     }),
     Effect.void,
@@ -246,11 +247,11 @@ it.effect("a failed turn on an older finding makes only that one count as untold
       startTurnOnWake(world);
       yield* endBotTurn(world, "failed");
       yield* waitsForOwner(sql, botId);
-      yield* TestClock.adjust("90 seconds");
+      yield* SlowClock.adjust("90 seconds");
       yield* scheduled.runNow({ id: task.id });
       yield* endRoutineRun(world, "The release is broken.");
       assert.include(world.sent.at(-1)!.text, "no open card shows it");
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       const [routine] = yield* sql<{
         last_heartbeat_hash: string | null;
         last_attention_sig: string | null;
@@ -291,20 +292,20 @@ it.effect(
           return endBotTurn(world, end);
         };
         yield* waitsForOwner(sql, botId);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         assert.deepStrictEqual(yield* heartbeat, [true, false]);
         yield* botTurn("failed");
         yield* waitsForOwner(sql, ana);
-        yield* TestClock.adjust("90 seconds");
+        yield* SlowClock.adjust("90 seconds");
         assert.deepStrictEqual(yield* heartbeat, [false, true]);
         yield* botTurn("completed");
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         assert.deepStrictEqual(yield* heartbeat, [true, false]);
         yield* botTurn("failed");
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         assert.deepStrictEqual(yield* heartbeat, [true, false]);
         yield* botTurn("completed");
-        yield* TestClock.adjust("3 minutes");
+        yield* SlowClock.adjust("3 minutes");
         assert.deepStrictEqual(yield* heartbeat, [false, false]);
       }),
       Effect.void,
@@ -334,7 +335,7 @@ it.effect("a finding the Bot could not deal with is not hidden by an unchanged p
       `;
       startTurnOnWake(world);
       yield* endBotTurn(world, "failed");
-      yield* TestClock.adjust("3 minutes");
+      yield* SlowClock.adjust("3 minutes");
       const [binding] = yield* sql<{ last_snapshot_hash: string | null }>`
         SELECT last_snapshot_hash FROM nuko_rsi_routine_precheck_bindings`;
       assert.isNull(binding!.last_snapshot_hash);

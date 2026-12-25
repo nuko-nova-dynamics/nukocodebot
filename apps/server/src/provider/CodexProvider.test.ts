@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { CodexSettings } from "@t3tools/contracts/settings";
@@ -194,7 +195,7 @@ it.effect(
         Effect.forkChild,
       );
       const loadSound = yield* Deferred.await(startupWork.loadSound);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
       yield* loadSound;
       const skills = yield* Fiber.join(scan);
       assert.deepStrictEqual(
@@ -237,9 +238,9 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     assert.deepStrictEqual(yield* read("/beta", "/home-b"), ["skill-in-/beta"]);
     assert.strictEqual(helpers.length, 3);
 
-    yield* TestClock.adjust("29 seconds");
+    yield* SlowClock.adjust("29 seconds");
     assert.strictEqual(helpers[2]!.closed, false);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     assert.strictEqual(helpers[2]!.closed, true);
     assert.deepStrictEqual(yield* read("/alpha", "/home-b"), ["skill-in-/alpha"]);
     assert.strictEqual(helpers.length, 4);

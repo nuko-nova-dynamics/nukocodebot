@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- FIFO gates must be released with a synchronous
 // open on the main thread, because the Effect FileSystem queues behind the pinned libuv pool.
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -2207,7 +2208,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             yield* Effect.scoped(
               Effect.gen(function* () {
                 yield* awaitGateReader(path.join(repo, ".git", "config"));
-                yield* TestClock.adjust("2 seconds");
+                yield* SlowClock.adjust("2 seconds");
                 expect(yield* Fiber.join(scan), `scan ${attempt}`).toEqual([repo]);
               }),
             );

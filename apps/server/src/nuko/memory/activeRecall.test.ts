@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -238,7 +239,7 @@ describe("Two-Lane Active Recall, PrefEval Triggers, Semantic Dedup & SIRA", () 
               synthesizer: () => Effect.never,
             }),
           );
-          yield* TestClock.adjust("500 millis");
+          yield* SlowClock.adjust("500 millis");
           const timedOut = yield* Fiber.join(fiber);
           expect(timedOut.escalated).toBe(true);
           expect(timedOut.timedOut).toBe(true);
@@ -358,7 +359,7 @@ describe("Two-Lane Active Recall, PrefEval Triggers, Semantic Dedup & SIRA", () 
           expect(withPreloaded.block ?? "").not.toContain("Orion");
           expect(queriesWithoutPreloaded - queriesWithPreloaded).toBe(2);
 
-          yield* TestClock.adjust("15 seconds");
+          yield* SlowClock.adjust("15 seconds");
           const afterExpiry = yield* runActiveRecallLane2({
             botThreadId: botId,
             query: "Why did we switch hosting providers last month?",

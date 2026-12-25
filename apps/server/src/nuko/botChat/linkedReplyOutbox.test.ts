@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
@@ -30,10 +31,10 @@ const answers = (outbox: Outbox, answer: NukoLinkedBotReply) =>
   Effect.flatMap(outbox.send(answer), (key) => Effect.forkChild(outbox.attempt(key)));
 const serverPasses = Effect.fnUntraced(function* (outbox: Outbox, count: number) {
   for (let pass = 0; pass < count; pass++) {
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     yield* Effect.forkChild(outbox.retryDue());
   }
-  yield* TestClock.adjust(0);
+  yield* SlowClock.adjust(0);
 });
 
 describe("makeLinkedReplyOutbox", () => {

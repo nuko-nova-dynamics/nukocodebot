@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -358,7 +359,7 @@ it.effect("polls from now, then pages forward and says when a cursor fell behind
       ids: ["before", "a", "b", "c"],
       truncated: true,
     });
-    yield* TestClock.adjust("10 minutes");
+    yield* SlowClock.adjust("10 minutes");
     yield* hub.publish(settled("fresh", { at: "1970-01-01T00:10:00.000Z" }));
     expect(yield* poll({ cursor: bootstrap.cursor, maxAgeMs: 60_000 })).toMatchObject({
       ids: ["fresh"],
@@ -460,7 +461,7 @@ it.effect("streams live milestones after active, replays from a cursor and sends
     });
 
     // The heartbeat is due 5 seconds after the last message, however late the loop reads the clock.
-    yield* TestClock.adjust("5 seconds");
+    yield* SlowClock.adjust("5 seconds");
     expect(yield* Queue.take(live)).toMatchObject({
       method: "notifications/events/heartbeat",
       params: { cursor: event.params.cursor },
@@ -577,7 +578,7 @@ it.effect("delivers one signed event at a time and advances the cursor once each
 
     // "b" waits for "a": the next POST is its retry, which keeps its webhook-id with a fresh
     // timestamp and signature.
-    yield* TestClock.adjust("30 seconds");
+    yield* SlowClock.adjust("30 seconds");
     const retry = yield* Queue.take(deliveries);
     expect(retry.body.data.id).toBe("a");
     expect(retry.headers["webhook-id"]).toBe(first.headers["webhook-id"]);

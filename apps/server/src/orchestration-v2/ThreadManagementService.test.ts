@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it, vi } from "@effect/vitest";
 import {
@@ -547,7 +548,7 @@ it.effect(
           timeoutMs: 60_000,
         })
         .pipe(Effect.forkChild);
-      yield* TestClock.adjust("50 millis");
+      yield* SlowClock.adjust("50 millis");
       expect(waiter.pollUnsafe()).toBeUndefined();
 
       // Completing the delegated child (without finishing the unrelated queued run) resolves the wait.
@@ -656,7 +657,7 @@ const promotedMessage = Effect.gen(function* () {
         ...options,
       })
       .pipe(Effect.forkChild);
-    yield* TestClock.adjust(0);
+    yield* SlowClock.adjust(0);
     return waiter;
   });
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -733,7 +734,7 @@ it.effect("waitForThread untilStarted settles on an ended host with an unread me
     const { wait, active, endHost } = yield* promotedMessage;
     yield* endHost;
     const waiter = yield* wait({ untilStarted: true });
-    yield* TestClock.adjust(15_000);
+    yield* SlowClock.adjust(15_000);
     expect(yield* Fiber.join(waiter)).toMatchObject({ timedOut: false, run: { id: active.id } });
   }).pipe(Effect.provide(makeLayer())),
 );
@@ -855,10 +856,10 @@ it.effect(
         timeoutMs: 15_000,
       });
       const waiter = yield* wait.pipe(Effect.forkChild);
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
 
       yield* recovery.reconcile("startup");
-      yield* TestClock.adjust(15_000);
+      yield* SlowClock.adjust(15_000);
 
       // The restart continuation, still to run, restarts the command and gives the final reply.
       const waited = yield* Fiber.join(waiter);
@@ -1312,7 +1313,7 @@ it.effect("waitForThread holds a worker's promise to report back until its answe
       creationSource: "mcp",
     });
     const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const now = yield* DateTime.now;
     const report = (key: string, text: string) => ({
       id: EventId.make(`${threadId}:report:${key}`),
@@ -1357,12 +1358,12 @@ it.effect("waitForThread holds a worker's promise to report back until its answe
       timeoutMs: 1_000,
     };
     const promised = yield* threads.waitForThread(wait).pipe(Effect.forkChild);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     expect((yield* Fiber.join(promised)).timedOut).toBe(true);
 
     yield* eventSink.write({ events: [report("answer", "Tests passed.")] });
     const answered = yield* threads.waitForThread(wait).pipe(Effect.forkChild);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const result = yield* Fiber.join(answered);
     expect(result.timedOut).toBe(false);
     expect(result.run?.id).toBe(run.id);

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { makeBotWakeBatch } from "../nuko/botWakeBatch.ts";
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -552,7 +553,7 @@ it.effect("a monitor's 60 substantive replies in an hour start zero intermediate
   return Effect.gen(function* () {
     const bots = yield* BotService.BotService;
     for (let n = 1; n <= 60; n += 1) {
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* bots.handleMilestone(yield* record(n, "monitor", "Checked, CI still running."));
       yield* bots.flushWorkerReplies();
     }
@@ -584,7 +585,7 @@ it.effect(
           { threadId: worker.id },
         );
       note(0);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       // Only a reply that asks something is sent before the worker's end.
       yield* bots.handleMilestone(yield* record(1, "owner", "Which base should I use?"));
       assert.lengthOf(orchestration.sent, 0);
@@ -592,7 +593,7 @@ it.effect(
       leader.activeRunId = null;
       yield* bots.flushWorkerReplies(leader.id);
       assert.lengthOf(orchestration.sent, 0);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       yield* bots.handleMilestone(yield* record(2, "owner", "Should I rebase first?"));
       assert.lengthOf(orchestration.sent, 1);
       assert.include(orchestration.sent[0]!.text, "It replied to a message Alex typed");
@@ -625,9 +626,9 @@ it.effect.each([
         "t3_thread_read",
         { threadId: worker.id },
       );
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* bots.handleMilestone(yield* record(1, leader.id, "Which base should I use?"));
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* bots.handleMilestone(yield* record(2, leader.id, "Still running the review."));
       assert.lengthOf(orchestration.sent, 0);
       leader.activeRunId = null;
@@ -771,7 +772,7 @@ it.effect("the reactor delivers the end when the delegated task's turn item comp
       Effect.gen(function* () {
         yield* (yield* BotWake.BotWakeReactor).start();
         // Let the startup check see the occupied worker before delivering the live event.
-        yield* TestClock.adjust(0);
+        yield* SlowClock.adjust(0);
         assert.lengthOf(orchestration.sent, 0);
         orchestration.onSend.notify = Deferred.succeed(delivered, undefined).pipe(Effect.asVoid);
         worker.pendingBackgroundTasks = [];
@@ -844,7 +845,7 @@ it.effect("a workflow that ended while the server was down wakes its Bot once", 
     };
     const restart = Effect.gen(function* () {
       yield* (yield* BotWake.BotWakeReactor).start();
-      yield* TestClock.adjust(0);
+      yield* SlowClock.adjust(0);
     }).pipe(
       Effect.provide(
         BotWake.layer.pipe(
@@ -1028,18 +1029,18 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* BotWake.BotWakeReactor).start();
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           orchestration.onSend.failures = 1;
           const ended = yield* record(1, "owner");
           yield* bots.handleMilestone(ended);
           assert.lengthOf(orchestration.sent, 0, "the live wake failed");
           // The failed wake stays queued, and the 5 s loop sends it again.
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           assert.deepStrictEqual(
             orchestration.sent.map(({ commandId }) => commandId),
             [`bot-wake:run:${ended.runId}:${leader.id}`],
           );
-          yield* TestClock.adjust("2 minutes");
+          yield* SlowClock.adjust("2 minutes");
           assert.lengthOf(orchestration.sent, 1, "delivered once");
         }).pipe(Effect.provide(reactorLayer)),
       );
@@ -1127,7 +1128,7 @@ it.effect("holds the worker end until delegated delivery settles", () => {
     const bots = yield* BotService.BotService;
     const sql = yield* SqlClient.SqlClient;
     worker.pendingBackgroundTasks = [];
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     worker.activeRunId = RunId.make("run:worker-1");
     const taskAt = yield* DateTime.now;
     const owner = yield* record(1, "monitor");
@@ -1222,7 +1223,7 @@ it.effect(
       yield* bots.handleMilestone(
         yield* record(1, leader.id, "PR #111 is open, waiting on review."),
       );
-      yield* TestClock.adjust("11 minutes");
+      yield* SlowClock.adjust("11 minutes");
       yield* bots.flushWorkerReplies();
       assert.lengthOf(orchestration.sent, 0);
 
@@ -1247,12 +1248,12 @@ it.effect("ten wakes inside the batch window start one Bot turn", () => {
     const bots = yield* BotService.BotService;
     for (const [n, worker] of workers.entries()) {
       yield* bots.handleMilestone(yield* completeFixtureMilestone(`batch-${n}`, worker.id));
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
     }
     yield* bots.flushWakeBatches();
     assert.lengthOf(orchestration.sent, 0);
 
-    yield* TestClock.adjust("6 seconds");
+    yield* SlowClock.adjust("6 seconds");
     yield* bots.flushWakeBatches();
     assert.lengthOf(orchestration.sent, 1);
     assert.include(orchestration.sent[0]!.text, "10 updates arrived together");
@@ -1260,7 +1261,7 @@ it.effect("ten wakes inside the batch window start one Bot turn", () => {
 
     // A repeat of a sent wake is not queued again.
     yield* bots.handleMilestone(yield* completeFixtureMilestone("batch-0", workers[0]!.id));
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     yield* bots.flushWakeBatches();
     assert.lengthOf(orchestration.sent, 1);
   }).pipe(provideBots(orchestration, 15_000));
@@ -1313,7 +1314,7 @@ it.effect("a batch watch wakes once when all its workers finish, and at once on 
 
     // A failed worker lets the held ends out with its own. Past ten minutes, an earlier end of
     // the same worker no longer counts as this batch's.
-    yield* TestClock.adjust("11 minutes");
+    yield* SlowClock.adjust("11 minutes");
     yield* bots.watchBatch(
       leader.id,
       workers.slice(0, 2).map((worker) => ({ environmentId: home, threadId: worker.id })),
@@ -1343,10 +1344,10 @@ it.effect("a batch watch lets its held ends out after nine minutes", () => {
       { environmentId: home, threadId: slow.id },
     ]);
     yield* bots.handleMilestone(yield* completeFixtureMilestone("cap-done", done.id));
-    yield* TestClock.adjust("8 minutes");
+    yield* SlowClock.adjust("8 minutes");
     yield* bots.flushWakeBatches();
     assert.lengthOf(orchestration.sent, 0);
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     yield* bots.flushWakeBatches();
     assert.deepStrictEqual(
       orchestration.sent.map(({ commandId }) => commandId),
@@ -1369,18 +1370,18 @@ it.effect("a refused batch goes out one wake at a time and holds back nothing", 
       yield* completeFixtureMilestone("refused-b", ThreadId.make("thread:refused-b")),
     );
     orchestration.onSend.failures = 1;
-    yield* TestClock.adjust("20 seconds");
+    yield* SlowClock.adjust("20 seconds");
     yield* bots.flushWakeBatches();
     assert.deepStrictEqual(
       orchestration.sent.map(({ commandId }) => commandId),
       [`bot-wake:run:run:refused-a:${leader.id}`, `bot-wake:run:run:refused-b:${leader.id}`],
     );
     // A source repeating a sent wake a week later sends nothing.
-    yield* TestClock.adjust("8 days");
+    yield* SlowClock.adjust("8 days");
     yield* bots.handleMilestone(
       yield* completeFixtureMilestone("refused-a", ThreadId.make("thread:refused-a")),
     );
-    yield* TestClock.adjust("20 seconds");
+    yield* SlowClock.adjust("20 seconds");
     yield* bots.flushWakeBatches();
     assert.lengthOf(orchestration.sent, 2);
   }).pipe(provideBots(orchestration, 15_000));
@@ -1447,7 +1448,7 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* (yield* BotWake.BotWakeReactor).start();
-          yield* TestClock.adjust(0);
+          yield* SlowClock.adjust(0);
           const now = yield* DateTime.now;
           const pluginRef = {
             driver: claudeDriver,

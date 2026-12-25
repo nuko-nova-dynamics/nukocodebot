@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
@@ -275,7 +276,7 @@ const reads = (calls: ReadonlyArray<string>) => calls.filter((call) => call === 
 
 /** The hour a kept box's Bot has passes with its work still there: the next look asks Alex. */
 const botHourPasses = (lifetime: Pick<BoxLifetime, "watchTick">) =>
-  TestClock.adjust(BOT_DECIDES_MS).pipe(Effect.andThen(lifetime.watchTick()));
+  SlowClock.adjust(BOT_DECIDES_MS).pipe(Effect.andThen(lifetime.watchTick()));
 
 it.effect("reads a box thread every minute while its turn runs and never while idle", () =>
   Effect.gen(function* () {
@@ -307,7 +308,7 @@ it.effect("deletes a settled top-level box: archive, unlink, rm by id, row delet
     const { lifetime, state, calls, archives, sql } = yield* setup();
     state.running = false;
     state.settled = true;
-    yield* TestClock.adjust(2 * HOUR);
+    yield* SlowClock.adjust(2 * HOUR);
     yield* lifetime.watchTick(); // the turn ended
     yield* lifetime.watchTick(); // the tail read, then the rules
     expect(calls).toContain("unlink box-env");
@@ -470,7 +471,7 @@ it.effect("a delete stops when a call on its way to the box does not finish", ()
     const deleting = yield* Effect.forkChild(
       lifetime.deleteBox((yield* readBox(sql, "row-1"))!, "settled"),
     );
-    yield* TestClock.adjust(61_000);
+    yield* SlowClock.adjust(61_000);
     assert.equal(yield* Fiber.join(deleting), "retry");
     expect(calls).not.toContain("rm m_box1");
     // The box takes work again once the delete stopped.
@@ -499,7 +500,7 @@ it.effect("the parent-gone fallback is skipped while a delete runs, and runs aft
     let ran = 0;
     yield* lifetime.exclusive(Effect.sync(() => void (ran += 1)));
     assert.equal(ran, 0);
-    yield* TestClock.adjust(61_000);
+    yield* SlowClock.adjust(61_000);
     yield* Fiber.join(deleting);
     yield* lifetime.exclusive(Effect.sync(() => void (ran += 1)));
     assert.equal(ran, 1);
@@ -518,7 +519,7 @@ it.effect("a child's pull request that GitHub says reopened keeps its box", () =
     yield* lifetime.watchTick();
     // Reopened: the box's list still says closed, GitHub says open.
     state.ghStates[url] = "OPEN";
-    yield* TestClock.adjust(3 * HOUR);
+    yield* SlowClock.adjust(3 * HOUR);
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     assert.equal((yield* pullRequestsOf(sql, "row-1"))[0]?.state, "open");
@@ -559,7 +560,7 @@ it.effect("a child's pull request that reopens during the archive keeps its box"
     state.onArchive = () => {
       state.ghStates[url] = "OPEN";
     };
-    yield* TestClock.adjust(3 * HOUR);
+    yield* SlowClock.adjust(3 * HOUR);
     yield* lifetime.watchTick();
     assert.equal(calls.filter((call) => call.startsWith("ssh")).length, 1, "it got to the archive");
     expect(calls).not.toContain("rm m_box1");
@@ -575,7 +576,7 @@ it.effect("a failing gh keeps an idle box asleep for ten minutes", () =>
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
     state.ghFails = true;
-    yield* TestClock.adjust(3 * HOUR);
+    yield* SlowClock.adjust(3 * HOUR);
     const readsBefore = reads(calls);
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
@@ -646,7 +647,7 @@ it.effect("raises the card again later when it could not be stored at first", ()
     assert.equal(cards.length, 1);
     // As if the Bot chat had refused that first card.
     yield* updateLifetime(sql, "row-1", { held_question_id: null });
-    yield* TestClock.adjust("10 minutes");
+    yield* SlowClock.adjust("10 minutes");
     yield* lifetime.watchTick();
     assert.equal(cards.length, 2);
     assert.equal(wakes.length, 1, "the caller hears once");
@@ -694,10 +695,10 @@ it.effect("deletes a child box two hours after its run ended with no open pull r
     yield* TestClock.setTime(Date.parse("2026-12-09T18:05:00.000Z"));
     yield* lifetime.watchTick();
     yield* lifetime.watchTick();
-    yield* TestClock.adjust(HOUR);
+    yield* SlowClock.adjust(HOUR);
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
-    yield* TestClock.adjust(HOUR);
+    yield* SlowClock.adjust(HOUR);
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
     assert.equal((yield* readLifetime(sql, "row-1")).delete_reason, "child-finished");
@@ -725,7 +726,7 @@ it.effect("deletes a nested box two hours after its task ended, through the guar
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
     assert.equal(reads(calls), 0, "an idle nested box is not read before the rules say so");
-    yield* TestClock.adjust(HOUR);
+    yield* SlowClock.adjust(HOUR);
     yield* lifetime.watchTick(); // the delete's re-read records the thread as it is now
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
@@ -770,7 +771,7 @@ it.effect("a nested box's clock starts only from its parent box's ledger, never 
     const life = yield* readLifetime(sql, "row-1");
     assert.equal(life.watching, 0);
     assert.isNull(life.turn_ended_at);
-    yield* TestClock.adjust(3 * HOUR);
+    yield* SlowClock.adjust(3 * HOUR);
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
     assert.equal(reads(calls), 0, "no read through the parent box");
@@ -782,7 +783,7 @@ it.effect("a nested box's clock starts only from its parent box's ledger, never 
     assert.equal(stopped.watching, 0);
     assert.isNull(stopped.turn_ended_at);
     const after = reads(calls);
-    yield* TestClock.adjust(10 * 60_000);
+    yield* SlowClock.adjust(10 * 60_000);
     yield* lifetime.watchTick();
     assert.equal(reads(calls), after);
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
@@ -799,11 +800,11 @@ it.effect("a nested box whose parent box cannot answer is asked again after an h
     yield* lifetime.watchTick();
     assert.equal(reads(calls), 1);
     for (let minute = 0; minute < 30; minute++) {
-      yield* TestClock.adjust(60_000);
+      yield* SlowClock.adjust(60_000);
       yield* lifetime.watchTick();
     }
     assert.equal(reads(calls), 1, "no read, so no wake of the parent box, every minute");
-    yield* TestClock.adjust(HOUR);
+    yield* SlowClock.adjust(HOUR);
     yield* lifetime.watchTick();
     assert.equal(reads(calls), 2);
     assert.equal((yield* readBox(sql, "row-1"))?.state, "ready");
@@ -912,11 +913,11 @@ it.effect(
       state.sideChats = [
         { threadId: "side-chat", updatedAt: "1970-01-01T02:00:00.000Z", busy: true },
       ];
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       yield* lifetime.prTick();
       expect(calls).not.toContain("rm m_orphan");
       state.sideChats = [];
-      yield* TestClock.adjust("30 minutes");
+      yield* SlowClock.adjust("30 minutes");
       yield* lifetime.prTick();
       expect(calls).toContain("rm m_orphan");
       expect(cards.filter((card) => card.key === "nuko-box-orphan/m_orphan")).toHaveLength(1);
@@ -941,7 +942,7 @@ it.effect("a checkpointed delete whose link is gone checks the box again before 
     expect(calls).not.toContain("rm m_box1");
     assert.include((yield* readLifetime(sql, "row-1")).last_error ?? "", "still running");
     state.sideChats = [];
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* lifetime.watchTick();
     expect(calls).toContain("rm m_box1");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1090,7 +1091,7 @@ it.effect("new work on a box past its checkpoint opens it again and holds it, to
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     expect(calls.filter((call) => call === "open m_box1")).toHaveLength(1);
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* lifetime.watchTick();
     expect(calls).not.toContain("rm m_box1");
     expect(wakes.filter((wake) => wake.key === "nuko-box:row-1:held")).toHaveLength(1);
@@ -1210,7 +1211,7 @@ it.effect("a second thread that starts a turn on the box during the delete keeps
     expect(calls).not.toContain("rm m_box1");
     // The second thread ended and settled: the next look deletes the box.
     Object.assign(state.otherThreads[0]!, { busy: false, open: false });
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1472,7 +1473,7 @@ it.effect("a resumed removal waits until the box is closed to clients again", ()
     expect(calls).not.toContain("rm m_box1");
     state.closeFails = false;
     // A box kept is probed again after 30 minutes.
-    yield* TestClock.adjust("30 minutes");
+    yield* SlowClock.adjust("30 minutes");
     yield* flaky.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
@@ -1490,7 +1491,7 @@ it.effect("a kept box whose Bot saves or discards the work goes with no card for
     assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
     // Its Bot discards the stray edit; the next look ten minutes on finds nothing to lose.
     state.git = CLEAN_GIT;
-    yield* TestClock.adjust("10 minutes");
+    yield* SlowClock.adjust("10 minutes");
     yield* lifetime.watchTick();
     assert.equal((yield* readBox(sql, "row-1"))?.state, "deleted");
     assert.equal(cards.length, 0);
@@ -1537,7 +1538,7 @@ it.effect.each([
       yield* restarted.init;
       yield* sql`UPDATE nuko_boxes SET expires_at = '1970-01-01T00:00:00.000Z' WHERE id = 'row-1'`;
       for (let pass = 0; pass < 3; pass++) {
-        yield* TestClock.adjust(BOT_DECIDES_MS);
+        yield* SlowClock.adjust(BOT_DECIDES_MS);
         yield* restarted.watchTick();
         yield* restarted.prTick();
         yield* restarted.checkNow("box-env", "box-thread");
@@ -1573,7 +1574,7 @@ it.effect("an orphan box's card Alex dismissed never comes back, a restart inclu
     const restarted = makeBoxLifetime(deps(sql));
     yield* restarted.init;
     for (let pass = 0; pass < 3; pass++) {
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* restarted.prTick();
     }
     assert.equal(orphanCards().length, 1, "one card for the box's life");
@@ -1611,7 +1612,7 @@ it.effect("an expired box kept for its work reaches Alex after its Bot's hour, o
     yield* lifetime.prTick(); // the expiry delete finds the work and holds the box
     assert.equal(wakes.filter((wake) => wake.key === "nuko-box:row-1:held").length, 1);
     for (let pass = 0; pass < 8; pass++) {
-      yield* TestClock.adjust("10 minutes");
+      yield* SlowClock.adjust("10 minutes");
       yield* lifetime.prTick();
     }
     assert.equal(cards.length, 1);
@@ -1727,11 +1728,11 @@ it.effect("a kept box whose finishing delete finds new work stays open until Ale
     // Someone works on the box again before the next try.
     state.git = DIRTY_GIT;
     fail = false;
-    yield* TestClock.adjust("40 minutes");
+    yield* SlowClock.adjust("40 minutes");
     yield* lifetime.watchTick(); // the finishing try finds the work and holds the box
     const closes = calls.filter((call) => call === "close m_box1").length;
     for (let pass = 0; pass < 4; pass++) {
-      yield* TestClock.adjust("40 minutes");
+      yield* SlowClock.adjust("40 minutes");
       yield* lifetime.watchTick();
     }
     assert.equal(calls.filter((call) => call === "close m_box1").length, closes);

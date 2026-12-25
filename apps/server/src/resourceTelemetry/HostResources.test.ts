@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { hostPressureWarningKinds } from "@t3tools/contracts/resourceTelemetry";
@@ -173,7 +174,7 @@ const linuxHost = (
 const read = Effect.gen(function* () {
   const host = yield* HostResources.HostResources;
   const fiber = yield* Effect.forkChild(host.read);
-  yield* TestClock.adjust("200 millis");
+  yield* SlowClock.adjust("200 millis");
   return yield* Fiber.join(fiber);
 });
 
@@ -299,16 +300,16 @@ describe("HostResources.layer", () => {
     return Effect.gen(function* () {
       const hostResources = yield* HostResources.HostResources;
       const first = yield* Effect.forkChild(hostResources.read);
-      yield* TestClock.adjust("200 millis");
-      yield* TestClock.adjust("3 seconds");
+      yield* SlowClock.adjust("200 millis");
+      yield* SlowClock.adjust("3 seconds");
       const snapshot = yield* Fiber.join(first);
       expect(snapshot.cpuCount).toBe(8);
       // Primary T3 paths (2) + optional discovery (1) stay strictly below libuv's 4-worker default.
       expect(probes.statfsCalls()).toBe(3);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
-      yield* TestClock.adjust("6 seconds");
+      yield* SlowClock.adjust("6 seconds");
       const second = yield* Effect.forkChild(hostResources.read);
-      yield* TestClock.adjust("200 millis");
+      yield* SlowClock.adjust("200 millis");
       yield* Fiber.join(second);
       expect(probes.statfsCalls()).toBe(3);
       expect(probes.realpathCalls() + probes.statfsCalls()).toBeLessThanOrEqual(3);
@@ -341,14 +342,14 @@ describe("HostResources.layer", () => {
       yield* Effect.gen(function* () {
         const hostResources = yield* HostResources.HostResources;
         const sampleFiber = yield* Effect.forkChild(hostResources.read);
-        yield* TestClock.adjust("200 millis");
+        yield* SlowClock.adjust("200 millis");
         yield* Deferred.await(rootStarted);
         // Even while discovery is actively probing `/`, primary slots stay reserved for `readPressure`.
         const overlappingPressure = yield* hostResources.readPressure;
         expect(overlappingPressure).toMatchObject({ disk: "severe", diskFreeBytes: 2 * GiB });
         probes.resolveStatfs("/");
         yield* Deferred.await(stalledStarted);
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         const snapshot = yield* Fiber.join(sampleFiber);
         expect(snapshot.diskFreeBytes).toBe(2 * GiB);
         expect(snapshot.disks).toEqual([
@@ -393,15 +394,15 @@ describe("HostResources.layer", () => {
       yield* Effect.gen(function* () {
         const hostResources = yield* HostResources.HostResources;
         const fiber = yield* Effect.forkChild(hostResources.read);
-        yield* TestClock.adjust("200 millis");
+        yield* SlowClock.adjust("200 millis");
         yield* Deferred.await(started1);
-        yield* TestClock.adjust("700 millis");
+        yield* SlowClock.adjust("700 millis");
         probes.resolveStatfs("/mnt/slow-1");
         yield* Deferred.await(started2);
-        yield* TestClock.adjust("700 millis");
+        yield* SlowClock.adjust("700 millis");
         probes.resolveStatfs("/mnt/slow-2");
         yield* Deferred.await(started3);
-        yield* TestClock.adjust("100 millis");
+        yield* SlowClock.adjust("100 millis");
         const snapshot = yield* Fiber.join(fiber);
         probes.resolveStatfs("/mnt/slow-3");
         expect(snapshot.cpuCount).toBe(8);
@@ -747,7 +748,7 @@ describe("HostResources pressure on Linux", () => {
   // A level CPU PSI would raise is checked against CPU time, read twice 200 ms apart at first.
   const readPressure = Effect.gen(function* () {
     const fiber = yield* Effect.forkChild((yield* HostResources.HostResources).readPressure);
-    yield* TestClock.adjust("200 millis");
+    yield* SlowClock.adjust("200 millis");
     return yield* Fiber.join(fiber);
   });
 
@@ -758,7 +759,7 @@ describe("HostResources pressure on Linux", () => {
         Stream.runCollect,
         Effect.forkScoped,
       );
-      yield* TestClock.adjust("6 seconds");
+      yield* SlowClock.adjust("6 seconds");
       const [first, second] = yield* Fiber.join(samples);
       expect(first).toMatchObject({ cpu: "severe", memory: "none", disk: "none" });
       // One reading cannot tell CPU use; the next one, 15 s of CPU in 5 s, can.
@@ -773,7 +774,7 @@ describe("HostResources pressure on Linux", () => {
     Effect.gen(function* () {
       const starts: Array<number | undefined> = [];
       for (let sample = 0; sample < 4; sample++) {
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         starts.push((yield* readPressure).severeSince?.cpu);
       }
       expect(starts).toEqual([5_200, 5_200, undefined, 20_800]);
@@ -1120,7 +1121,7 @@ describe("HostResources pressure on Linux", () => {
           Stream.runCollect,
           Effect.forkScoped,
         );
-        yield* TestClock.adjust("5 seconds");
+        yield* SlowClock.adjust("5 seconds");
         const [first, second] = yield* Fiber.join(samples);
         expect(first?.memory).toBe("severe");
         expect(second?.memory).toBe("none");
@@ -1245,7 +1246,7 @@ describe("HostResources pressure on macOS", () => {
         Stream.runCollect,
         Effect.forkScoped,
       );
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       const pressures = yield* Fiber.join(samples);
       expect(pressures.map((p) => p.memory)).toEqual(["severe", "severe"]);
       expect(pressures.map(hostPressureWarningKinds)).toEqual([[], ["memory"]]);
@@ -1272,7 +1273,7 @@ describe("HostResources pressure on macOS", () => {
         Effect.forkScoped,
       );
       // The sidecar stops answering: the warning must not outlive the pressure.
-      yield* TestClock.adjust("30 seconds");
+      yield* SlowClock.adjust("30 seconds");
       expect((yield* Fiber.join(later)).map((pressure) => pressure.memory)).toEqual([
         "severe",
         "none",

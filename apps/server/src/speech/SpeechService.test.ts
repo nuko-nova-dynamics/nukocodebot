@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -233,7 +234,7 @@ it.effect.each(["timeout", "abandoned request timeout", "manual unload"])(
       try {
         if (reason === "abandoned request timeout") yield* Fiber.interrupt(request);
         if (reason === "manual unload") yield* speech.unloadModel();
-        else yield* TestClock.adjust("2 minutes");
+        else yield* SlowClock.adjust("2 minutes");
         expect(signal.aborted).toBe(true);
         if (reason === "timeout") {
           const exit = yield* Fiber.await(request);
@@ -324,7 +325,7 @@ it.effect("keeps a detached download exclusive until the transfer finishes", () 
     yield* Deferred.await(helperStarted);
     yield* Fiber.interrupt(request);
     yield* Deferred.succeed(finish, undefined);
-    yield* TestClock.adjust("16 seconds");
+    yield* SlowClock.adjust("16 seconds");
     expect(helperInterrupted).toBe(false);
     const removed = yield* Effect.result(speech.removeModel(PRIMARY_MODEL_ID));
     expect(Result.isFailure(removed) && removed.failure).toMatchObject({ _tag: "SpeechBusyError" });
@@ -338,7 +339,7 @@ it.effect("keeps a detached download exclusive until the transfer finishes", () 
     const join = yield* speech
       .downloadModel(PRIMARY_MODEL_ID)
       .pipe(Effect.forkChild({ startImmediately: true }));
-    yield* TestClock.adjust("2 minutes");
+    yield* SlowClock.adjust("2 minutes");
     expect(helperInterrupted).toBe(true);
     yield* Fiber.join(join);
     expect(download.mock.calls.map(([model]) => model.id)).toEqual([
@@ -451,7 +452,7 @@ it.effect("keeps the installed speech model usable when optional Silero acquisit
       }),
     );
     expect(download).toHaveBeenCalledTimes(2);
-    yield* TestClock.adjust("10 minutes");
+    yield* SlowClock.adjust("10 minutes");
     expect(yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS)).toBe("hello");
     expect(download).toHaveBeenCalledTimes(3);
   }).pipe(Effect.provide(layer));
@@ -604,9 +605,9 @@ it.effect("unloads after the chosen idle period and reloads on the next recordin
     const speech = yield* SpeechService.SpeechService;
     yield* speech.updateModelUnloadTimeout("min_2");
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
-    yield* TestClock.adjust(2 * 60_000 - 1);
+    yield* SlowClock.adjust(2 * 60_000 - 1);
     expect(native.dispose).not.toHaveBeenCalled();
-    yield* TestClock.adjust(1);
+    yield* SlowClock.adjust(1);
     expect(native.dispose).toHaveBeenCalledOnce();
     expect(yield* speech.status).toMatchObject({ modelLoadState: "unloaded" });
     yield* speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);

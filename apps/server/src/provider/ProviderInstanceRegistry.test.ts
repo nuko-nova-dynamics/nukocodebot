@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
@@ -671,7 +672,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(first.usageLimits?.unavailable).toBeUndefined();
       expect(yield* readProbeCount).toBe(1);
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* fs.writeFileString(
         accountConfigPath,
         JSON.stringify({ oauthAccount: { organizationUuid: "org-b" } }),
@@ -712,7 +713,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const recoveredProbeCount = yield* readProbeCount;
       expect(recoveredProbeCount).toBeGreaterThan(failedProbeCount);
 
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* claude!.invalidateCaches ?? Effect.void;
       yield* setProbeState({
         fail: true,

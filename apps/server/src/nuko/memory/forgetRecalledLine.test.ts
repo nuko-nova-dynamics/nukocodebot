@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { afterEach, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadBotConfig } from "@t3tools/contracts/bots";
@@ -342,7 +343,7 @@ it.effect("does not let a quote of an expired line reach a current scoped copy",
   withServices((services) =>
     Effect.gen(function* () {
       // Saves with an end date are named by the time; this one must not reuse another test's.
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const memory = makeMemory();
       yield* memory.remember(botId, rule, undefined, "2026-12-08");
       yield* memory.remember(botId, scoped);

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as Path from "effect/Path";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import { ServerConfig } from "../../config.ts";
@@ -223,7 +224,7 @@ describe("CodexAdapter assistant message streaming", () => {
         { turnId: "turn-1", itemId: "message-2", text: "turn final", completed: true },
       ]);
       yield* Effect.yieldNow;
-      yield* TestClock.adjust("50 millis");
+      yield* SlowClock.adjust("50 millis");
       yield* Effect.yieldNow;
       assert.equal((yield* Ref.get(updates)).length, 2);
     }),
@@ -942,7 +943,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           Effect.forkChild({ startImmediately: true }),
         );
       yield* Deferred.await(sent);
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
 
       const settled = yield* Fiber.join(ensured);
       assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
@@ -991,7 +992,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             Effect.forkChild({ startImmediately: true }),
           );
         yield* Deferred.await(sent);
-        yield* TestClock.adjust("5 minutes");
+        yield* SlowClock.adjust("5 minutes");
         const settled = yield* Fiber.join(outcome);
         assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -2173,19 +2174,19 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const interrupt = yield* turn
         .interrupt({ providerTurnId })
         .pipe(Effect.flip, Effect.forkScoped);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.isEmpty(harness.terminals());
       assert.isFalse(interruptSent, "Stop must not reach Codex before native turn/started");
       assert.equal((yield* Fiber.join(interrupt))._tag, "ProviderAdapterInterruptTimeoutError");
       assert.isTrue(controller.requests().some((r) => r.method === "thread/goal/set"));
-      yield* TestClock.adjust(59_999);
+      yield* SlowClock.adjust(59_999);
       assert.isFalse(interruptSent);
-      yield* TestClock.adjust(1);
+      yield* SlowClock.adjust(1);
       assert.isTrue(interruptSent);
-      yield* TestClock.adjust("10 seconds");
+      yield* SlowClock.adjust("10 seconds");
       assert.isTrue(interruptReleased);
       assert.isEmpty(harness.terminals());
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
       assert.isFalse(yield* hasPendingBackgroundWork);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -4448,15 +4449,15 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
             )
             .pipe(Effect.raceFirst(turn.awaitTerminal()));
           assert.isEmpty(harness.terminals());
-          yield* TestClock.adjust(
+          yield* SlowClock.adjust(
             mode === "capacity-then-late" ? 2_000 : Math.min(2_000 * 2 ** (attempt - 1), 30_000),
           );
         }
-        if (mode === "no-progress") yield* TestClock.adjust("4 seconds");
+        if (mode === "no-progress") yield* SlowClock.adjust("4 seconds");
         if (outcome === "interrupted") {
           yield* Deferred.await(preparing);
           const stop = yield* turn.interrupt().pipe(Effect.result, Effect.forkScoped);
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           if (mode === "stop-unloaded") {
             yield* harness.session.unloadThread!({
               providerThread: thread.currentProviderThread(),
@@ -4481,7 +4482,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
                 .some((r) => r.method === "thread/backgroundTerminals/terminate"),
             );
           }
-          yield* TestClock.adjust("60 seconds");
+          yield* SlowClock.adjust("60 seconds");
           const result = yield* Fiber.join(stop);
           if (mode === "stop-starting") {
             assert.equal(
@@ -4493,7 +4494,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               2,
             );
             assert.isEmpty(harness.terminals());
-            yield* TestClock.adjust("1 second");
+            yield* SlowClock.adjust("1 second");
           } else {
             assert.equal(result._tag, "Success");
           }
@@ -4573,9 +4574,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         const providerTurnId = retryEvent.turnItem.providerTurnId!;
         if (phase === "during-backoff") {
           yield* turn.interrupt({ providerTurnId });
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
         } else {
-          yield* TestClock.adjust("2 seconds");
+          yield* SlowClock.adjust("2 seconds");
           yield* Deferred.await(retriedStarted);
           yield* turn.interrupt({ providerTurnId });
         }
@@ -4624,7 +4625,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       const steerFiber = yield* turn
         .steer("Use the smaller change.", { providerTurnId: retryEvent.turnItem.providerTurnId! })
         .pipe(Effect.forkScoped);
-      yield* TestClock.adjust("2 seconds");
+      yield* SlowClock.adjust("2 seconds");
       yield* Fiber.join(steerFiber);
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.isTrue(controller.requests().some((r) => r.method === "turn/steer"));
@@ -4668,7 +4669,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           "turn_item.updated",
           (event) => event.turnItem.type === "error" && event.turnItem.status === "running",
         );
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         assert.equal((yield* turn.awaitTerminal()).status, "failed");
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -4865,9 +4866,9 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         (e) => e.turnItem.type === "error",
       );
       assert.equal(retry.rateLimited, true);
-      yield* TestClock.adjust("9 minutes");
+      yield* SlowClock.adjust("9 minutes");
       assert.isEmpty(harness.terminals());
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const terminal = yield* turn.awaitTerminal();
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
@@ -5394,7 +5395,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         });
         const turn = yield* thread.startTurn("Reply.");
         yield* Deferred.await(draftStarted);
-        yield* TestClock.adjust("50 millis");
+        yield* SlowClock.adjust("50 millis");
         yield* harness.awaitEventOf(
           "turn_item.updated",
           (e) =>
@@ -5494,7 +5495,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         const turn = yield* thread.startTurn("Reply.");
         for (const gate of gates) {
           yield* Deferred.await(gate.ready);
-          yield* TestClock.adjust("50 millis");
+          yield* SlowClock.adjust("50 millis");
           yield* harness.awaitEventOf(
             "turn_item.updated",
             (e) =>
@@ -6888,7 +6889,7 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
           "turn_item.updated",
           (e) => e.turnItem.type === "error" && e.turnItem.status === "running",
         );
-        yield* TestClock.adjust("2 seconds");
+        yield* SlowClock.adjust("2 seconds");
         const terminal = yield* turn.awaitTerminal();
         if (terminal.status === "failed") assert.isTrue(terminal.childTurnsContinue);
         yield* Deferred.succeed(finishChild, undefined);
@@ -7523,7 +7524,7 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
         const turn = yield* thread.startTurn("work");
         yield* turn.awaitStarted();
         const stopping = yield* turn.interrupt().pipe(Effect.result, Effect.forkScoped);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         const stopped = yield* Fiber.join(stopping);
         assert.equal(
           stopped._tag === "Failure" ? stopped.failure._tag : "confirmed",
@@ -7756,7 +7757,7 @@ describe("CodexAdapter native goals", () => {
         (e) => e.providerThread.goal?.tokensUsed === 11,
       );
       assert.isEmpty(harness.terminals());
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       assert.equal((yield* turn.awaitTerminal()).status, "completed");
       assert.deepEqual(providerGoals(harness), ["active", "active", "paused"]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

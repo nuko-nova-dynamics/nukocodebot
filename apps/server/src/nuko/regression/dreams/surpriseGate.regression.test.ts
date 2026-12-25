@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts/nuko/routines";
 import * as Deferred from "effect/Deferred";
@@ -76,7 +77,7 @@ it.effect.each([
         ),
       );
       yield* Deferred.succeed(activation, undefined);
-      yield* TestClock.adjust("5 seconds");
+      yield* SlowClock.adjust("5 seconds");
       yield* Fiber.join(finished);
       assert.lengthOf(world.launched, scenario.launches);
 

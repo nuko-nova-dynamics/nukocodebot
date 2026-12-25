@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- realpathSync.native resolves Windows 8.3 short names, which the Effect realPath does not.
 import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -269,7 +270,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       // The stamp cannot cover an included file, so that repository alone asks Git again, with
       // the same two processes as before.
       runs.length = 0;
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect(yield* sweep).toEqual([null, null, null, null]);
       expect(runs.map((args) => args[2])).toEqual(["remote", "config"]);
 
@@ -294,7 +295,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         "remote.origin.url",
         "git@github.com:T3Tools/included.git",
       ]);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect((yield* sweep).map((identity) => identity?.canonicalKey)).toEqual([
         "github.com/t3tools/local",
         "github.com/t3tools/worktree",
@@ -334,7 +335,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         ],
         env: { ...process.env, ...env },
       });
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/t3tools/t3code");
     }).pipe(Effect.provide(ProcessRunner.layer)),
   );

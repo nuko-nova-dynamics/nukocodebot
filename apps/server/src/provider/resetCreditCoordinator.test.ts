@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -95,7 +96,7 @@ describe("ResetCreditCoordinator", () => {
             getSnapshot: Effect.succeed(stale),
             refresh,
           }).pipe(Effect.forkChild);
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           return { confirmed: yield* Fiber.join(fiber), probes: yield* Ref.get(probes) };
         });
 

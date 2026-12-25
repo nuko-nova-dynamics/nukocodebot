@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Temporary git repo fixtures for project-Bot heartbeat replay tests.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -334,7 +335,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
 
         // Ticks 2..10 (9 more hours) with unchanged area: 0 LLM launches (9/9 skipped cleanly!).
         for (let tick = 2; tick <= 10; tick += 1) {
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           const err = yield* Effect.flip(fireScheduled(tick));
           assert.include(String(err.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
         }
@@ -345,7 +346,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           INSERT INTO nuko_link_health (environment_id, unreachable_since)
           VALUES ('env:peer1', '2026-12-08T21:15:00.000Z')
         `;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(11);
         assert.strictEqual(world.launched.length, 2);
         const secondThread = world.launched[1]!.threadId!;
@@ -372,7 +373,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             },
           ],
         };
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(12);
         assert.strictEqual(world.launched.length, 3);
       }).pipe(
@@ -421,7 +422,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         });
         yield* fire(1);
         yield* settle();
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         assert.include(
           String((yield* Effect.flip(fire(2))).cause),
           HEARTBEAT_UNCHANGED_SKIP_REASON,
@@ -431,7 +432,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
         VALUES ('request-1', ${botId}, 'node', 'user_input', 'pending',
           ${DateTime.formatIso(yield* DateTime.now)}, '{}')`;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fire(3);
         yield* settle();
         assert.include(world.sent.at(-1)!.text, "answer, and no open card shows it.");
@@ -517,7 +518,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
 
           const runReply = (text: string, outcome: "completed" | "failed" = "completed") =>
             Effect.gen(function* () {
-              yield* TestClock.adjust("10 minutes");
+              yield* SlowClock.adjust("10 minutes");
               yield* scheduled.runNow({ id: created.task.id });
               const threadId = world.launched.at(-1)!.threadId!;
               const settled = world.finishRun(threadId, outcome, text);
@@ -830,7 +831,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           // Run 1 launches and stays running.
           yield* scheduled.runNow({ id: saved.task.id });
           // Run 2 skips because Run 1 is still working -> must record routine_dedup in nuko_rsi_avoided_work.
-          yield* TestClock.adjust("1 minute");
+          yield* SlowClock.adjust("1 minute");
           const skipped = yield* scheduled.runNow({ id: saved.task.id });
           assert.strictEqual(skipped.task.lastRunStatus, "failed");
 
@@ -1004,7 +1005,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         // Ticks 2..7 (6 idle hours on a project-owning Bot): 6/6 skipped cleanly (was 0/6 before EXP-003!).
         let skipped = 0;
         for (let tick = 2; tick <= 7; tick += 1) {
-          yield* TestClock.adjust("1 hour");
+          yield* SlowClock.adjust("1 hour");
           const err = yield* Effect.flip(fireScheduled(tick));
           assert.include(String(err.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
           skipped += 1;
@@ -1014,7 +1015,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
 
         // Real project PR change (teammate leaves a comment): Tick 8 wakes LLM immediately!
         prCommentCount = 2;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(8);
         assert.strictEqual(world.launched.length, 2);
         const tick8Launch = world.launched[1]!;
@@ -1038,7 +1039,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             '2026-12-08T19:00:00.000Z', '2026-12-08T19:01:00.000Z', '{}'
           )
         `;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         const skipAfterResolved = yield* Effect.flip(fireScheduled(9));
         assert.include(String(skipAfterResolved.cause), HEARTBEAT_UNCHANGED_SKIP_REASON);
         assert.strictEqual(world.launched.length, 2);
@@ -1052,7 +1053,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
             '2026-12-08T20:10:00.000Z', NULL, '{}'
           )
         `;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(10);
         assert.strictEqual(world.launched.length, 3);
         const tick10Launch = world.launched[2]!;
@@ -1083,7 +1084,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
           SET updated_at = '2026-12-08T21:56:00.000Z'
           WHERE thread_id = 'thread:local-worker'
         `;
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(11);
         assert.strictEqual(world.launched.length, 4);
         const tick11Launch = world.launched[3]!;
@@ -1100,7 +1101,7 @@ describe("Nuko deterministic pre-gates and wake deduplication", () => {
         });
         // Now advance 1 hour without updating thread:local-worker -> active ordinal 1 crosses
         // WORKER_STALL_THRESHOLD_MS despite queued ordinal 2 -> bucket flips active -> stalled -> wakes!
-        yield* TestClock.adjust("1 hour");
+        yield* SlowClock.adjust("1 hour");
         yield* fireScheduled(12);
         assert.strictEqual(world.launched.length, 5);
         assert.include(world.launched[4]!.initialMessage!.text, "stalled");

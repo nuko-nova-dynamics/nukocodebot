@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -3478,7 +3479,7 @@ describe("storage cleanup reports and local file policies", () => {
         slowPath = `${yield* fs.realPath(fixture.worktree)}/node_modules`;
         const run = yield* fixture.service.runNow.pipe(Effect.forkChild);
         yield* Deferred.await(walking);
-        yield* TestClock.adjust("31 seconds");
+        yield* SlowClock.adjust("31 seconds");
         expect((yield* Fiber.join(run)).entries[0]).toMatchObject({ outcome: "removed" });
         expect(yield* fs.exists(fixture.worktree)).toBe(false);
       }),

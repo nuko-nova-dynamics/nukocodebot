@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: open work follows a worker past its turn's end and wakes the right Bot about a reported PR.
  */
@@ -363,7 +364,7 @@ it.effect.each(["merged", "relinked"] as const)(
           w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
           w.shells.get(worker)!.activeRunId = null;
           yield* service.onMilestone(settled(worker, workerRun));
-          yield* TestClock.adjust(1);
+          yield* SlowClock.adjust(1);
           w.sent.set(`${bot}:${botRun}`, [{ text: "The synthetic PR is ready.", at: START + 1 }]);
           const item = (yield* store.byKey(bot, "", worker))!;
           assert.deepStrictEqual(
@@ -410,7 +411,7 @@ it.effect.each(["merged", "relinked"] as const)(
           phase = "later";
           hostState = terminal;
           for (let minute = 0; minute < 15; minute++) {
-            yield* TestClock.adjust("1 minute");
+            yield* SlowClock.adjust("1 minute");
             yield* Queue.take(sweeps);
             yield* reactor.drain;
           }

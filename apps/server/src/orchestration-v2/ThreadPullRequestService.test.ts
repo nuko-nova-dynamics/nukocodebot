@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import {
   CheckpointId,
   CheckpointRef,
@@ -358,7 +359,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         yield* service.drain;
         const lookupsBeforeIdle = lookups.length;
 
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* service.drain;
 
         expect(lookups.slice(lookupsBeforeIdle)).toEqual([]);
@@ -561,9 +562,9 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         yield* Queue.take(notified);
         expect(yield* Queue.size(notified)).toBe(0);
 
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         yield* Queue.take(notified);
-        yield* TestClock.adjust("10 seconds");
+        yield* SlowClock.adjust("10 seconds");
         expect(yield* Queue.size(notified)).toBe(0);
       }).pipe(Effect.provide(dependencies));
     }),

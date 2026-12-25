@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -782,7 +783,7 @@ it.effect.each([
       listing.hangs = true;
       const listed = yield* service.list.pipe(Effect.forkScoped);
       yield* Deferred.await(listing.requested);
-      yield* TestClock.adjust("40 seconds");
+      yield* SlowClock.adjust("40 seconds");
       const timedOut = yield* Fiber.join(listed);
       expect(timedOut.devices.map((device) => device.id)).toEqual(kept);
       expect(timedOut.hostStatuses.local).toEqual({
@@ -2170,17 +2171,17 @@ describe("Android boot and stream readiness", () => {
 
       const booting = yield* Effect.forkChild(operations.boot(avd));
       yield* Deferred.await(bootStarted);
-      yield* TestClock.adjust(Duration.seconds(178));
+      yield* SlowClock.adjust(Duration.seconds(178));
       yield* Deferred.await(bootPollReady);
       expect(healthCalls).toBe(0);
 
-      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* SlowClock.adjust(Duration.millis(1_500));
       expect(healthCalls).toBe(0);
-      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* SlowClock.adjust(Duration.millis(1_500));
       yield* Deferred.await(healthStarted);
 
-      yield* TestClock.adjust(Duration.seconds(20));
-      yield* TestClock.adjust(Duration.seconds(2));
+      yield* SlowClock.adjust(Duration.seconds(20));
+      yield* SlowClock.adjust(Duration.seconds(2));
 
       expect(yield* Fiber.join(booting)).toBe("emulator-5554");
       expect(warmed).toBe(true);
@@ -2224,11 +2225,11 @@ describe("Android boot and stream readiness", () => {
       );
       const booting = yield* Effect.forkChild(operations.boot(avd));
       yield* Deferred.await(firstListing);
-      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* SlowClock.adjust(Duration.millis(1_500));
       expect(shutdowns).toEqual([]);
 
       registered = true;
-      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* SlowClock.adjust(Duration.millis(1_500));
       const error = yield* Effect.flip(Fiber.join(booting));
       expect(error._tag).toBe("DeviceBootError");
       expect(shutdowns.map((body) => decodeJson(body))).toEqual([
@@ -2272,8 +2273,8 @@ describe("Android boot and stream readiness", () => {
       );
       const booting = yield* Effect.forkChild(operations.boot(avd));
       yield* Deferred.await(bootStarted);
-      yield* TestClock.adjust(Duration.seconds(185));
-      yield* TestClock.adjust(Duration.seconds(5));
+      yield* SlowClock.adjust(Duration.seconds(185));
+      yield* SlowClock.adjust(Duration.seconds(5));
       const error = yield* Effect.flip(Fiber.join(booting));
       expect(error._tag).toBe("DeviceBootError");
       expect(shutdowns.map((body) => decodeJson(body))).toEqual([
@@ -2305,7 +2306,7 @@ describe("Android boot and stream readiness", () => {
       );
       const booting = yield* Effect.forkChild(operations.boot(avd));
       yield* Deferred.await(firstOmission);
-      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* SlowClock.adjust(Duration.millis(1_500));
       const error = yield* Effect.flip(Fiber.join(booting));
       expect(error).toMatchObject({
         _tag: "DeviceBootError",

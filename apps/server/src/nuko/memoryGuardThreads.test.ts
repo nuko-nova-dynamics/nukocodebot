@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -59,7 +60,7 @@ const rankOf = Effect.fnUntraced(function* (input: {
     sendToThread: () => Effect.never,
   } as never);
   const ranking = yield* threads.rank("thread").pipe(Effect.forkChild({ startImmediately: true }));
-  yield* TestClock.adjust("2 seconds");
+  yield* SlowClock.adjust("2 seconds");
   return { rank: yield* Fiber.join(ranking), lookups };
 });
 

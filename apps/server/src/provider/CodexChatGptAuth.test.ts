@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- Local mock OAuth server validates the browser callback boundary.
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
@@ -633,7 +634,7 @@ it.effect(
         yield* h.signIn;
         yield* h.phase("succeeded");
         assert.strictEqual(h.jwksRequests(), 2);
-        yield* TestClock.adjust("10 minutes");
+        yield* SlowClock.adjust("10 minutes");
         yield* h.auth.controller.logout(Effect.void);
         yield* h.signIn;
         yield* h.phase("succeeded");
@@ -699,7 +700,7 @@ it.effect(
         assert.strictEqual(Option.getOrThrow(yield* h.auth.read).subject, "user-test");
         assert.strictEqual(h.exchanges[0]?.get("client_id"), "oaiapp_test");
         // 2 minutes left on the one-hour token: inside the renewal margin ahead of Codex's helper cache.
-        yield* TestClock.adjust("3480 seconds");
+        yield* SlowClock.adjust("3480 seconds");
         const records = yield* Effect.all([h.auth.access, h.auth.access], {
           concurrency: "unbounded",
         });
@@ -771,7 +772,7 @@ it.effect(
         yield* h.phase("succeeded");
         const initial = Option.getOrThrow(yield* h.auth.read);
         // Enter the 3-minute renewal margin with 2 minutes left on the valid bearer.
-        yield* TestClock.adjust("58 minutes");
+        yield* SlowClock.adjust("58 minutes");
         h.setTransient(true);
         const fallback = yield* h.auth.access;
         assert.strictEqual(fallback.accessToken, initial.accessToken);
@@ -1566,7 +1567,7 @@ it.effect("anchors expiresAt before token exchange latency and respects earliest
       h.pause();
       const refreshFiber = yield* Effect.forkChild(h.auth.access);
       yield* Deferred.await(h.oauthEntered);
-      yield* TestClock.adjust("15 seconds");
+      yield* SlowClock.adjust("15 seconds");
       yield* Deferred.succeed(h.oauthRelease, undefined);
       const renewed = yield* Fiber.join(refreshFiber);
       assert.equal(renewed.accessToken, "renewed-access");
@@ -1586,7 +1587,7 @@ it.effect("anchors expiresAt before token exchange latency and respects earliest
       assert.equal(beforeGate.accessToken, "renewed-access");
       assert.deepEqual(h.refreshTokens, ["single-use-refresh"]);
 
-      yield* TestClock.adjust("60 seconds");
+      yield* SlowClock.adjust("60 seconds");
       const afterGate = yield* h.auth.access;
       assert.equal(afterGate.accessToken, "renewed-access");
       assert.deepEqual(h.refreshTokens, ["single-use-refresh", "rotated-refresh"]);
@@ -1605,7 +1606,7 @@ it.effect("anchors expiresAt before token exchange latency and respects earliest
       assert.equal(stillValid.accessToken, "renewed-access");
       assert.isTrue(Option.isSome(yield* h.auth.read));
 
-      yield* TestClock.adjust("120 seconds");
+      yield* SlowClock.adjust("120 seconds");
       const expired = yield* Effect.flip(h.auth.access);
       assert.include(expired.message, "expired");
       assert.isTrue(Option.isNone(yield* h.auth.read));
@@ -1723,7 +1724,7 @@ it.effect(
 
           // 2. Transient 503 after expiresAt has already passed must fail rather than return expired bearer.
           yield* seedNearExpiry(10_000);
-          yield* TestClock.adjust("10 seconds");
+          yield* SlowClock.adjust("10 seconds");
           tokenResponse = () =>
             Response.json({ error: "temporarily_unavailable" }, { status: 503 });
           const expiredTransient = yield* Effect.flip(auth.access);
@@ -1742,7 +1743,7 @@ it.effect(
             });
           const shortLivedFiber = yield* Effect.forkChild(auth.access);
           yield* Deferred.await(oauthEntered);
-          yield* TestClock.adjust("15 seconds");
+          yield* SlowClock.adjust("15 seconds");
           yield* Deferred.succeed(oauthRelease, undefined);
           const shortLived = yield* Effect.flip(Fiber.join(shortLivedFiber));
           assert.strictEqual(shortLived.operation, "refresh");
@@ -1756,7 +1757,7 @@ it.effect(
           tokenResponse = () => Response.json({ error: "invalid_grant" }, { status: 400 });
           const revokedFiber = yield* Effect.forkChild(auth.access);
           yield* Deferred.await(removeEntered);
-          yield* TestClock.adjust("25 seconds");
+          yield* SlowClock.adjust("25 seconds");
           yield* Deferred.succeed(removeRelease, undefined);
           const revoked = yield* Effect.flip(Fiber.join(revokedFiber));
           assert.strictEqual(revoked.operation, "refresh");

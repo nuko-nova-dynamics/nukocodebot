@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -185,10 +186,10 @@ it.effect("stops the server of a client that left without ending its session", (
       .pipe(Effect.map((response) => response.headers["mcp-session-id"]));
     const first = yield* connect;
     // Quiet, but it may still be there: nothing newer has replaced it.
-    yield* TestClock.adjust("25 minutes");
+    yield* SlowClock.adjust("25 minutes");
     assert.deepEqual([...running], [1]);
     yield* connect;
-    yield* TestClock.adjust("25 minutes");
+    yield* SlowClock.adjust("25 minutes");
     assert.deepEqual([...running], [2]);
     // It was there after all, so its call starts the server again.
     yield* route.handle("POST", first, rpc("tools/call"));
@@ -198,11 +199,11 @@ it.effect("stops the server of a client that left without ending its session", (
     const events = HttpServerResponse.toWeb(yield* route.handle("GET", first, undefined));
     const reader = events.body!.getReader();
     const reading = reader.read();
-    yield* TestClock.adjust("25 minutes");
+    yield* SlowClock.adjust("25 minutes");
     assert.include([...running], 3);
     yield* Effect.promise(() => reader.cancel());
     yield* Effect.promise(() => reading);
-    yield* TestClock.adjust("1 minute");
+    yield* SlowClock.adjust("1 minute");
     assert.notInclude([...running], 3);
 
     yield* route.reset;

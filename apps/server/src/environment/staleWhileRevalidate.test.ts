@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -17,7 +18,7 @@ it.effect("computes once, then answers from memory until the ttl lapses", () =>
     );
 
     assert.equal(yield* read, 1);
-    yield* TestClock.adjust("59 seconds");
+    yield* SlowClock.adjust("59 seconds");
     assert.equal(yield* read, 1);
     assert.equal(yield* Ref.get(calls), 1);
   }),
@@ -43,7 +44,7 @@ it.effect("serves the stale value while one background refresh replaces it", () 
     );
 
     assert.equal(yield* read, 1);
-    yield* TestClock.adjust("61 seconds");
+    yield* SlowClock.adjust("61 seconds");
     // The refresh is blocked, yet callers are answered immediately and only
     // one refresh starts however many callers arrive.
     assert.equal(yield* read, 1);

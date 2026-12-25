@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -88,7 +89,7 @@ it.effect(
           }),
         ),
       );
-      yield* TestClock.adjust("50 millis");
+      yield* SlowClock.adjust("50 millis");
       const timeout = yield* Fiber.join(timeoutFiber);
       assert.strictEqual(timeout._tag, "NukoSafeHttpError");
       assert.include(timeout.message, "Timed out");

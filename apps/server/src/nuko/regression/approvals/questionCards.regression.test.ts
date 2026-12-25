@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 /**
  * Protected regression tests: a Bot's question cards: a refused answer is sent again once background work ends,
  * Alex can dismiss a card, the chief of staff answers reporting Bots' cards, and a
@@ -60,7 +61,7 @@ it.effect(
       const questionId = yield* ask(chat);
       yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
       yield* delivery.reconcile;
-      yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
+      yield* SlowClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
       yield* delivery.reconcile;
       // Held while the background command runs: no Send again, and nothing sent twice.
       assert.notStrictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
@@ -794,7 +795,7 @@ it.effect(
       assert.include(String(wake1Cmd?.text), "0. Yes, merge #740");
       assert.include(String(wake1Cmd?.text), "escalate: true");
 
-      yield* TestClock.adjust("4 minutes");
+      yield* SlowClock.adjust("4 minutes");
       yield* delivery.reconcile;
       assert.deepStrictEqual(yield* outboxIds(), []);
       assert.deepStrictEqual(ownerAskedEvents, []);
@@ -840,7 +841,7 @@ it.effect(
       ).pipe(Effect.flip);
       assert.include(mixedErr.message, "Pass escalate alone");
 
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       const escalated2 = yield* runWith(
         chiefId,
         nukoBotQuestionAnswerAction({ questionId: q2Id!, escalate: true }),
@@ -983,7 +984,7 @@ it.effect(
         }),
       );
       const q3Id = ask3.nukoChat!.questionId;
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       const newerDraft = yield* runWith(
         subBotId,
         nukoBotAskAction({
@@ -999,7 +1000,7 @@ it.effect(
         }),
       );
       const newerDraftStored = yield* chat.delivery.find(newerDraft.nukoChat!.questionId);
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       yield* delivery.reconcile;
       const wake3Msg = storedMessages.get(`${chiefId}:${nukoChiefQuestionWakeMessageId(q3Id)}`);
       assert.isDefined(wake3Msg);
@@ -1047,7 +1048,7 @@ it.effect(
       const q4Id = ask4.nukoChat!.questionId;
       yield* delivery.reconcile;
       assert.notInclude(yield* outboxIds(), q4Id);
-      yield* TestClock.adjust(NukoBotChat.NUKO_CHIEF_REVIEW_UNREAD_MS);
+      yield* SlowClock.adjust(NukoBotChat.NUKO_CHIEF_REVIEW_UNREAD_MS);
       yield* delivery.reconcile;
       yield* Effect.yieldNow;
       assert.include(yield* outboxIds(), q4Id);

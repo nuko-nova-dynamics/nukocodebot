@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { assert, beforeEach, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -179,7 +180,7 @@ it.effect("caps brief mail text, honors the deadline, and reads calendars when s
       ),
       Effect.forkChild,
     );
-    yield* TestClock.adjust("5 minutes");
+    yield* SlowClock.adjust("5 minutes");
     const timedOut = yield* Fiber.join(fiber);
     assert.strictEqual(timedOut.threads.length, 44);
     assert.isNull(timedOut.gap);
@@ -239,7 +240,7 @@ it.effect.each([
       ),
       Effect.forkChild,
     );
-    yield* TestClock.adjust("5 minutes");
+    yield* SlowClock.adjust("5 minutes");
     const mail = yield* Fiber.join(fiber);
     assert.strictEqual(mail.threads.length, expected.read);
     if (expected.read === 0) assert.include(mail.gap, "Behest did not answer within 180 seconds");
@@ -271,7 +272,7 @@ it.effect("merges calendars that failed the same way into one note with a count"
 
 it.effect("reads only the last 14 days of a thread an old one's reply woke up", () =>
   Effect.gen(function* () {
-    yield* TestClock.adjust("30 days");
+    yield* SlowClock.adjust("30 days");
     const day = (n: number) => n * 24 * 60 * 60 * 1000;
     const mail = yield* readSentMail(access).pipe(
       withBehest((request) => {
@@ -606,7 +607,7 @@ it.effect(
       assert.lengthOf(yield* loadPendingBriefMailThreads(sql, "occ:expiring-1"), 1);
 
       // Advance clock past MAIL_CACHE_RETENTION_DAYS (14 days) WITHOUT performing any subsequent write.
-      yield* TestClock.adjust("15 days");
+      yield* SlowClock.adjust("15 days");
 
       // Neither expired extractions nor expired pending rows may be returned on read.
       const expiredCache = yield* loadBriefMailExtractionCache(sql);

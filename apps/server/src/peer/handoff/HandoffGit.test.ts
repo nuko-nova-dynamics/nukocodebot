@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -2119,7 +2120,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             .pipe(Effect.result),
         );
         yield* Deferred.await(requested);
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         const moved = yield* Fiber.join(applying);
         assert.equal(moved._tag, "Success", moved._tag === "Failure" ? moved.failure.message : "");
         if (moved._tag === "Success") assert.equal(moved.success.branch, "fix/login");

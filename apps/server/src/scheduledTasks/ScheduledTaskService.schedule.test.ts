@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -190,7 +191,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         });
 
       for (let interval = 0; interval < 3; interval++) {
-        yield* TestClock.adjust("61 seconds");
+        yield* SlowClock.adjust("61 seconds");
         yield* runPoll();
         // Each late poll keeps the next occurrence on the task's minute cadence.
         expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(
@@ -221,13 +222,13 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       // A steering task sends the waiting copy now instead of skipping or adding a second one.
       const { task: edited } = yield* service.upsert({ ...input, sendMode: "auto" });
       expect(edited.createdFrom).toEqual(createdFrom);
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll();
       expect(sentNow).toHaveLength(1);
 
       // Promotion removed the queued run while the unread steer is still in flight; the next
       // interval sees the unread steer and does not enqueue a second copy.
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll();
       const recordsAfterSteer = yield* threadManagement.getThreadRecords(threadId, ["messages"]);
       expect(
@@ -258,7 +259,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         ],
       });
       yield* service.upsert({ ...input, sendMode: "queue" });
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll();
       const [blocked] = (yield* service.list()).tasks;
       expect(blocked?.lastRunStatus).toBe("failed");
@@ -271,7 +272,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* sql`UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL
         WHERE task_id = ${task.id}`;
       yield* Ref.set(outcomeDuringLookup, true);
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll();
       const [raced] = (yield* service.list()).tasks;
       expect(raced?.lastRunStatus).toBe("failed");
@@ -297,7 +298,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
           payload: { ...run, status: "running" as const, startedAt: nowRunning },
         })),
       });
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll();
       expect(yield* queuedOccurrences).toBe(1);
       const [resumed] = (yield* service.list()).tasks;
@@ -324,7 +325,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         }),
       );
       yield* service.runNow({ id: once.id });
-      yield* TestClock.adjust("61 seconds");
+      yield* SlowClock.adjust("61 seconds");
       yield* runPoll(once.id);
       expect(yield* queuedOccurrencesOf(once.id)).toBe(2);
     }).pipe(Effect.provide(serviceLayer));
@@ -350,7 +351,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
         // The first poll finds no tasks and remembers that nothing is due.
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         // Its year-10000+ next run sorts first as text; it must not hide the task below.
         yield* service.upsert(
           yield* decodeUpsertInput({
@@ -379,8 +380,8 @@ it.effect(
           }),
         );
         // This poll records the new task's due time; the later ones must still fire it.
-        yield* TestClock.adjust("6 seconds");
-        yield* TestClock.adjust("60 seconds");
+        yield* SlowClock.adjust("6 seconds");
+        yield* SlowClock.adjust("60 seconds");
         expect(yield* Deferred.await(launched)).toBe(created.task.title);
       }).pipe(Effect.provide(serviceLayer));
     }),
@@ -443,7 +444,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     const [listed] = yield* withServer(
       Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         return (yield* service.list()).tasks;
       }),
     );
@@ -462,7 +463,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     const [later] = yield* withServer(
       Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         return (yield* service.list()).tasks;
       }),
     );
@@ -477,7 +478,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     const [recovered] = yield* withServer(
       Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        yield* TestClock.adjust("6 seconds");
+        yield* SlowClock.adjust("6 seconds");
         return (yield* service.list()).tasks;
       }),
     );
@@ -494,7 +495,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
         return yield* withServer(
           Effect.gen(function* () {
             const service = yield* ScheduledTaskService.ScheduledTaskService;
-            yield* TestClock.adjust("6 seconds");
+            yield* SlowClock.adjust("6 seconds");
             return (yield* service.list()).tasks[0]?.nextRunAt;
           }),
         );
@@ -630,7 +631,7 @@ it.effect(
           }),
         );
 
-        yield* TestClock.adjust("61 seconds");
+        yield* SlowClock.adjust("61 seconds");
         yield* Effect.flatten(Ref.get(runDueWork));
 
         expect(yield* Ref.get(sends)).toBe(0);
@@ -673,10 +674,10 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
           interactionMode: "default",
         }).pipe(Effect.flatMap(service.upsert));
       yield* upsert("Hangs");
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       yield* upsert("Healthy");
       // Both are due within one tick; the first one's launch never returns.
-      for (let minute = 0; minute < 5; minute++) yield* TestClock.adjust("61 seconds");
+      for (let minute = 0; minute < 5; minute++) yield* SlowClock.adjust("61 seconds");
       expect(yield* Ref.get(launched)).toContain("Healthy");
     }).pipe(Effect.provide(serviceLayer));
   }),

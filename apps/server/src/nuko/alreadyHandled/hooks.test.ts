@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { describe, expect, it } from "@effect/vitest";
@@ -329,12 +330,12 @@ describe("AlreadyHandled advisory hooks (PR 4)", () => {
           }).pipe(Effect.provide(hangingPeerLayer)),
         );
         yield* Effect.yieldNow;
-        yield* TestClock.adjust("60 millis");
+        yield* SlowClock.adjust("60 millis");
         // Must resolve (fail open), not fail or hang
         yield* Fiber.join(timeoutFiber);
 
         yield* sql`DELETE FROM orchestration_v2_projection_threads`;
-        yield* TestClock.adjust("2 minutes");
+        yield* SlowClock.adjust("2 minutes");
         const forgedLinkPeer = Layer.mergeAll(
           withoutModel,
           modelSaysOfTheTopMatch("already_handled"),

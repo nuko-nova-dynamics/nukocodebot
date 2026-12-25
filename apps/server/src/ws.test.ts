@@ -1,3 +1,4 @@
+import * as SlowClock from "../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
@@ -1606,7 +1607,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
               workspaceRoot,
               repositoryIdentityResolved: true,
               enrichment: { ...unresolved, repositoryIdentityResolved: true },
-            }).pipe(Effect.andThen(TestClock.adjust("25 millis")))
+            }).pipe(Effect.andThen(SlowClock.adjust("25 millis")))
           : Effect.void,
       ),
       Stream.filter((item) => item.kind === "snapshot"),
@@ -2305,7 +2306,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       { ...provider, workspaceSnapshots: [snapshotFor("/a", "2026-10-25T00:05:00.000Z")] },
     ]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     // Late /usage-limits discovery still reaches the client, so it refetches its cwd snapshot.
     yield* Queue.offer(providerChanges, [
       {
@@ -2315,7 +2316,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       },
     ]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const update = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (update.type !== "providerStatuses") return yield* Effect.die("Expected provider update");
     assert.equal(update.payload.providers[0]?.status, "warning");
@@ -2329,7 +2330,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     scansCwd = false;
     yield* Queue.offer(providerChanges, [{ ...provider, status: "warning" }]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const replaced = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (replaced.type !== "providerStatuses") return yield* Effect.die("Expected provider update");
     assert.deepEqual(replaced.payload.providers[0]?.slashCommands, provider.slashCommands);
@@ -2423,12 +2424,12 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     // A probe that only restamps checkedAt sends nothing: the next push is the 00:10 one below.
     yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:01:00.000Z" }]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
 
     // A health check sends the provider without the lists the client already holds.
     yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:10:00.000Z" }]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const delta = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (delta.type !== "providerStatusDeltas") return yield* Effect.die("Expected provider deltas");
     assert.deepEqual(
@@ -2446,7 +2447,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     // A backward checkedAt change is emitted immediately instead of being suppressed.
     yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:09:00.000Z" }]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const backward = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (backward.type !== "providerStatusDeltas") {
       return yield* Effect.die("Expected provider deltas");
@@ -2465,7 +2466,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       },
     ]);
     yield* Queue.take(pulled);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     const redescribed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
     if (redescribed.type !== "providerStatusDeltas") {
       return yield* Effect.die("Expected provider deltas");
@@ -2732,7 +2733,7 @@ it.effect(
         },
       ]);
       yield* Queue.take(providerPulled);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const providerStampEvent = yield* Queue.take(responses);
       assert.deepEqual(providerStampEvent, {
         version: 1,
@@ -2796,7 +2797,7 @@ it.effect(
         },
       ]);
       yield* Queue.take(providerPulled);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
       const realProviderDelta = yield* Queue.take(responses);
       assert.equal(realProviderDelta.type, "providerStatusDeltas");
       if (realProviderDelta.type === "providerStatusDeltas") {
@@ -4314,7 +4315,7 @@ it.effect(
       yield* PubSub.publish(providerChanges, updatedProviders);
       yield* Queue.take(providerPulled);
       yield* Queue.take(providerPulled);
-      yield* TestClock.adjust("1 second");
+      yield* SlowClock.adjust("1 second");
 
       const legacyProviderEvent = yield* Queue.take(legacyEvents);
       const compactProviderEvent = yield* Queue.take(compactEvents);

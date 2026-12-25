@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -207,7 +208,7 @@ it.effect(
       const finalize = yield* service
         .finalize({ threadId, runId, scopeId })
         .pipe(Effect.timeoutOption("1 minute"), Effect.forkChild({ startImmediately: true }));
-      yield* TestClock.adjust("1 minute");
+      yield* SlowClock.adjust("1 minute");
       assert.isTrue(
         Option.isSome(yield* Fiber.join(finalize)),
         "finalization waited on the display refresh, blocking the thread's next turn",

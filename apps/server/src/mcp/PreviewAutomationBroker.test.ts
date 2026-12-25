@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -577,7 +578,7 @@ it.effect(
         .pipe(Effect.flip, Effect.forkScoped);
       yield* Queue.take(delivered);
 
-      yield* TestClock.adjust("16 seconds");
+      yield* SlowClock.adjust("16 seconds");
       expect((yield* Fiber.join(stalled))._tag).toBe("PreviewAutomationTimeoutError");
 
       yield* broker.respond({

@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../../testkit/slowClock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeEach, it } from "@effect/vitest";
@@ -338,7 +339,7 @@ it.effect.each([
         w.runs.set(`${other}:${run}`, { ordinal: 1, status: "completed" });
         yield* service.onMilestone(settled(other, run));
         endsTurn(w);
-        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+        yield* SlowClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
         yield* service.sweep;
       }),
     );
@@ -411,7 +412,7 @@ it.effect("#190 a notice that waits is read once, and starts a turn when none co
     const bots = yield* BotService;
     const sql = yield* SqlClient.SqlClient;
     const wakesAfter = (wait: number) =>
-      TestClock.adjust(wait).pipe(
+      SlowClock.adjust(wait).pipe(
         Effect.andThen(bots.flushWakeBatches()),
         Effect.andThen(bots.flushWakeBatches()),
         Effect.map(() => orchestration.sent.length),
@@ -438,7 +439,7 @@ it.effect("#359 an answer that waits is read before twenty older notices, and on
     const saveAnswer = quiet.add(leading.id, "nuko-bot-reply:run:a:bot", "Merge #7 first.");
     for (let index = 0; index < 20; index += 1)
       yield* noticeForLater(sql, leading.id, `older-${index}`, `Older ${index}`);
-    yield* TestClock.adjust(MINUTE);
+    yield* SlowClock.adjust(MINUTE);
     yield* saveAnswer;
     const read = yield* nextTurnReads(leading.id);
     assert.include(read, "Merge #7 first.");
@@ -493,14 +494,14 @@ it.effect(
         Effect.gen(function* () {
           const quiet = makeNukoQuietNotices(yield* SqlClient.SqlClient);
           yield* quiet.add(leading.id, "nuko-bot-reply:run:a:bot", "Merge #7 first.");
-          yield* TestClock.adjust(LATER_NOTICE_WAIT_MS - MINUTE);
+          yield* SlowClock.adjust(LATER_NOTICE_WAIT_MS - MINUTE);
           assert.strictEqual(yield* wakesSoFar, 0);
         }),
       );
       yield* serverRuns(
         Effect.gen(function* () {
           assert.strictEqual(yield* wakesSoFar, 0);
-          yield* TestClock.adjust(MINUTE);
+          yield* SlowClock.adjust(MINUTE);
           assert.strictEqual(yield* wakesSoFar, 1);
           assert.include(yield* nextTurnReads(leading.id), "Merge #7 first.");
           yield* addRun("run:next", leading.id, "running");

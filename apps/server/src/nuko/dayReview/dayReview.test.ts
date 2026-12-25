@@ -1,3 +1,4 @@
+import * as SlowClock from "../../../testkit/slowClock.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- the read-only test hashes a real database file.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -1343,7 +1344,7 @@ describe("day review stage", () => {
         300_000,
         5_000,
       ).pipe(Effect.forkChild);
-      yield* TestClock.adjust("5 minutes");
+      yield* SlowClock.adjust("5 minutes");
       yield* Fiber.join(fiber);
       const saved = yield* findDayReview(sql, "occ:1");
       assert.strictEqual(saved?.status, "timed_out");
@@ -1374,7 +1375,7 @@ describe("day review stage", () => {
         ),
       });
       const fiber = yield* computeDayReview(input, null).pipe(Effect.forkChild);
-      yield* TestClock.adjust("2 minutes");
+      yield* SlowClock.adjust("2 minutes");
       const record = yield* Fiber.join(fiber);
       assert.strictEqual(record.machines.find((entry) => entry.machine === peerLabel)?.threads, 1);
       assert.isTrue(prompts.some((prompt) => prompt.includes(report)));

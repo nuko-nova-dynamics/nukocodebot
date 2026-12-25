@@ -1,3 +1,4 @@
+import * as SlowClock from "../../testkit/slowClock.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -476,7 +477,7 @@ it.effect("a link answer holds only the follow-up that requested it", () =>
       });
     const earlier = yield* wait(runId).pipe(Effect.forkChild);
     const owner = yield* wait(askingRun.id).pipe(Effect.forkChild);
-    yield* TestClock.adjust("1 second");
+    yield* SlowClock.adjust("1 second");
     expect(yield* Fiber.join(earlier)).toMatchObject({
       timedOut: false,
       resultRun: { id: runId },
