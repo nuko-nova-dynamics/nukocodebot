@@ -12,6 +12,7 @@ import { retractKnowledge } from "../rsi/knowledge.ts";
 import { deleteForgottenRecallCases, encodeRsiJson } from "../rsi/store.ts";
 import { invalidateTurnRecallCache } from "./engines.ts";
 import { factWords, sameFact, stripRecallMetaSuffix } from "./hygiene.ts";
+import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 import { deleteForgottenRecallStats } from "./recallPromotion.ts";
 import {
   type MemoryScope,
@@ -69,6 +70,7 @@ export const INCOGNITO_SESSION_MS = 60 * 60_000;
 
 const CLAIM_LIMIT = 1_000;
 const rulesByBot = new Map<string, Map<string, MemoryControlRule>>();
+const offTheRecordIds = new Set<string>();
 let attachedSql: SqlClient.SqlClient | undefined;
 
 const normalizeClaimText = (text: string): string =>
@@ -134,6 +136,8 @@ const ruleFromRow = (row: ControlRuleRow): MemoryControlRule | null => {
 };
 
 const upsertInMemoryRule = (rule: MemoryControlRule): void => {
+  if (rule.active && rule.mode === "withhold" && rule.expiresAtMs === null)
+    for (const id of rule.excludedMessageIds) offTheRecordIds.add(id);
   let map = rulesByBot.get(rule.botThreadId);
   if (map === undefined) {
     map = new Map();
@@ -182,6 +186,7 @@ export const attachMemoryControlStore = Effect.fn("MemoryControl.attachStore")(f
     SELECT * FROM nuko_memory_control_rules WHERE active = 1
   `;
   rulesByBot.clear();
+  offTheRecordIds.clear();
   for (const row of rows) {
     const parsed = ruleFromRow(row);
     if (parsed !== null) upsertInMemoryRule(parsed);
@@ -194,11 +199,17 @@ export function getAttachedMemoryControlSql(): SqlClient.SqlClient | undefined {
 
 export function resetMemoryControlStoreForTest(): void {
   rulesByBot.clear();
+  offTheRecordIds.clear();
   attachedSql = undefined;
 }
 
 export const incognitoDirectiveWords = (messageText: string): string | undefined =>
-  INCOGNITO_DIRECTIVE_RE.exec(messageText)?.[0].replace(/\s+/gu, " ");
+  botDecidesOffTheRecord()
+    ? undefined
+    : INCOGNITO_DIRECTIVE_RE.exec(messageText)?.[0].replace(/\s+/gu, " ");
+
+export const asksInWordsWhereNoBotDecides = (messageText: string): boolean =>
+  INCOGNITO_DIRECTIVE_RE.test(messageText);
 
 /** Detects explicit inline incognito directives (English & Spanish) in an owner message. */
 export function detectIncognitoDirective(messageText: string): boolean {
@@ -291,7 +302,13 @@ export const addMemoryControlRule = Effect.fn("MemoryControl.addRule")(function*
   }
 
   const rule: MemoryControlRule = {
-    id: makeControlRuleId(input.botThreadId, input.mode, claimKey, parsedScope, nowMs),
+    id: makeControlRuleId(
+      input.botThreadId,
+      input.mode,
+      claimKey === "" ? excludedMessageIds.join(" ") : claimKey,
+      parsedScope,
+      nowMs,
+    ),
     botThreadId: input.botThreadId,
     mode: input.mode,
     rawClaim,
@@ -615,6 +632,62 @@ export function listActiveControlRules(
   return out;
 }
 
+const hasRulesTable = (sql: SqlClient.SqlClient) =>
+  sql`
+    SELECT 1 FROM sqlite_master
+    WHERE type = 'table' AND name = 'nuko_memory_control_rules'
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const OFF_THE_RECORD = "Off the record";
+
+export const isOffTheRecord = (messageId: string): boolean => offTheRecordIds.has(messageId);
+
+export const hourOffTheRecordCovers = (threadId: ThreadId, sentAtMs: number): boolean =>
+  [...(rulesByBot.get(threadId)?.values() ?? [])].some(
+    ({ mode, normalizedClaim, createdAtMs, expiresAtMs }) =>
+      mode === "incognito" &&
+      normalizedClaim === "" &&
+      createdAtMs <= sentAtMs &&
+      (expiresAtMs === null || sentAtMs < expiresAtMs),
+  );
+
+export const keepOffTheRecord = Effect.fn("MemoryControl.keepOffTheRecord")(function* (
+  message: { readonly threadId: ThreadId; readonly id: string; readonly sentAtMs: number },
+  sql?: SqlClient.SqlClient | undefined,
+) {
+  offTheRecordIds.add(message.id);
+  yield* addMemoryControlRule(
+    {
+      botThreadId: message.threadId,
+      mode: "withhold",
+      excludedMessageIds: [message.id],
+      createdBy: "owner",
+      reason: OFF_THE_RECORD,
+      createdAtMs: message.sentAtMs,
+    },
+    sql,
+  );
+});
+
+export const readEveryActiveControlRule = Effect.fn("MemoryControl.readEveryActive")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const nowMs = yield* Clock.currentTimeMillis;
+  const inMemory = [...rulesByBot.keys()].flatMap((id) =>
+    listActiveControlRules(ThreadId.make(id), { nowMs }),
+  );
+  if (sql === attachedSql) return inMemory;
+  const stored = (yield* hasRulesTable(sql))
+    ? yield* sql<ControlRuleRow>`
+        SELECT * FROM nuko_memory_control_rules
+        WHERE active = 1 AND (expires_at_ms IS NULL OR expires_at_ms > ${nowMs})
+      `
+    : [];
+  const rules = [...inMemory, ...stored.flatMap((row) => ruleFromRow(row) ?? [])];
+  return [...new Map(rules.map((rule) => [rule.id, rule])).values()];
+});
+
 /**
  * Read-only loader safe inside `NodeSqliteClient.readOnly` transactions (such as
  * `HistorySearchService`). Reads `nuko_memory_control_rules` if present and merges any active
@@ -634,13 +707,9 @@ export const readActiveControlRules = Effect.fn("MemoryControl.readActive")(func
   for (const rule of listActiveControlRules(botThreadId, { modes: options?.modes, nowMs })) {
     merged.set(rule.id, rule);
   }
-  if (sql !== undefined) {
-    const hasTable = yield* sql<{ readonly present: number }>`
-        SELECT 1 AS present FROM sqlite_master
-        WHERE type = 'table' AND name = 'nuko_memory_control_rules'
-        LIMIT 1
-      `.pipe(Effect.map((rows) => rows.length > 0));
-    if (hasTable) {
+  const memoryHoldsEveryRule = sql === attachedSql;
+  if (sql !== undefined && !memoryHoldsEveryRule) {
+    if (yield* hasRulesTable(sql)) {
       const rows = yield* sql<ControlRuleRow>`
           SELECT * FROM nuko_memory_control_rules
           WHERE bot_thread_id = ${botThreadId}

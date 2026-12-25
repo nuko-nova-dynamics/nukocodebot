@@ -27,6 +27,9 @@ import {
   QUEUE,
   routineStarts,
 } from "./ownerChat.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const guide = Thread.ref("bot-guide");
 const chief = Thread.ref("bot-studio");

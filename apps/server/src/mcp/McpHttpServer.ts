@@ -79,6 +79,12 @@ import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { registerNukoMaintenance } from "../nuko/maintenanceStatus.ts";
 import { registerBotMemoryTools } from "../nuko/memory/register.ts";
+import { offTheRecordHandlers } from "../nuko/memory/offTheRecord/handler.ts"; // nuko:
+import {
+  noteOffTheRecordListing,
+  setOffTheRecordAnnouncer,
+} from "../nuko/memory/offTheRecord/offered.ts"; // nuko:
+import { OffTheRecordToolkit } from "../nuko/memory/offTheRecord/tool.ts"; // nuko:
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -1903,6 +1909,7 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    setOffTheRecordAnnouncer(server.notifications["notifications/tools/list_changed"]({})); // nuko:
     return McpToolExposure.make(
       () =>
         server.tools.map(({ tool, annotations }) => ({
@@ -2088,6 +2095,7 @@ const layerDeferredListing = McpServer.visibility(
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      noteOffTheRecordListing(Option.getOrUndefined(scope)?.thread, target); // nuko:
       const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
       if (
         providerSessionId !== undefined &&
@@ -2119,6 +2127,9 @@ export const layerToolSearch = Layer.mergeAll(
 
 /** Outside layerTools: only Bot threads list these, so ordinary threads pay nothing for them. */
 export const layerBotTools = toolkitRegistration(BotToolkit, BotHandlers.layer);
+
+/** nuko: a Bot, and a worker the owner wrote to, keep a message out of memory with this. */
+export const layerOffTheRecord = toolkitRegistration(OffTheRecordToolkit, offTheRecordHandlers);
 
 /**
  * A webhook subscription belongs to the outside client's session. Its id is the same for the
@@ -2193,6 +2204,7 @@ export const layer = layerMcpTransport(
     registerNukoMaintenance(toolkitRegistration), // nuko: register status and deliver failed-night wakes
     layerWorkerMoveRecovery, // nuko:
     registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools
+    layerOffTheRecord, // nuko:
     toolkitRegistration(NukoThreadMove.ThreadMoveToolkit, NukoThreadMove.threadMoveToolHandlers), // nuko:
   ).pipe(Layer.provide(ToolFailures.layer)),
 );

@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { messageIsDecided } from "./offTheRecord/decided.ts";
+
 const decodeMessage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
 );
@@ -17,7 +19,8 @@ export const recentMessagesBefore = Effect.fn("NukoMemory.recentMessagesBefore")
     const rows = yield* sql<{ readonly payload_json: string }>`
       SELECT payload_json FROM (
         SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
-        WHERE thread_id = ${threadId} AND created_at <= (
+        WHERE ${messageIsDecided(sql, "orchestration_v2_projection_messages")}
+          AND thread_id = ${threadId} AND created_at <= (
           SELECT created_at FROM orchestration_v2_projection_messages
           WHERE thread_id = ${threadId} AND message_id = ${messageId}
         )

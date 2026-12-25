@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
@@ -9,6 +9,9 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { makeMessage, makeRun, seedProjectionTables } from "./durableBotReplies.testkit.ts";
 import { nukoGuardPrivateSend } from "./listOnlySend.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const threadId = ThreadId.make("thread:list-only");
 const asking = RunId.make("run:ask");

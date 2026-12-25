@@ -1,7 +1,7 @@
 import { assert, beforeEach, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
+import { keepOffTheRecord, resetMemoryControlStoreForTest } from "../../memory/controlRules.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { OpenWork } from "../../openWork/OpenWorkService.ts";
 import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
@@ -89,25 +89,18 @@ it.effect("#281 a hold from a card shows the card's question and the owner's ans
 
 // Regression for #281
 it.effect("#281 a private hold shows only that it is private and when", () =>
-  Effect.forEach(["said", "incognito"] as const, (how) =>
-    story((world) =>
-      Effect.gen(function* () {
-        const text = `${how === "said" ? "Off the record. " : ""}Don't merge the checkout totals.`;
-        const messageId = yield* world.says("owner", harbor, "turn-2", text, pm(4, 45));
-        if (how === "incognito")
-          yield* addMemoryControlRule({
-            botThreadId: harbor,
-            mode: "withhold",
-            excludedMessageIds: [messageId],
-          });
-        yield* world.messages(checkout, "Checkout totals", pm(4, 46));
-        yield* world.endTurn;
-        assert.deepStrictEqual((yield* world.check(checkout)).reasons, [
-          `${ASKED} He wrote that on Dec 23, 4:45 PM ET, in a private message.`,
-        ]);
-      }),
-    ).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
-  ),
+  story((world) =>
+    Effect.gen(function* () {
+      const text = "Don't merge the checkout totals.";
+      const id = yield* world.says("owner", harbor, "turn-2", text, pm(4, 45));
+      yield* keepOffTheRecord({ threadId: harbor, id, sentAtMs: pm(4, 45) });
+      yield* world.messages(checkout, "Checkout totals", pm(4, 46));
+      yield* world.endTurn;
+      assert.deepStrictEqual((yield* world.check(checkout)).reasons, [
+        `${ASKED} He wrote that on Dec 23, 4:45 PM ET, in a private message.`,
+      ]);
+    }),
+  ).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),
 );
 
 // Regression for #281

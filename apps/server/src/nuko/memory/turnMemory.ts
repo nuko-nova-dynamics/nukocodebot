@@ -63,16 +63,21 @@ import {
 } from "./contextualIntegrity.ts";
 import {
   addMemoryControlRule,
+  hourOffTheRecordCovers,
   INCOGNITO_SESSION_MS,
   detectIncognitoDirective,
   incognitoDirectiveWords,
   isClaimSuppressedByControlRules,
   isIncognitoActiveForTurn,
   isMessageSuppressedByControlRules,
+  keepOffTheRecord,
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
   readActiveControlRules,
 } from "./controlRules.ts";
+import { holdUntilDecided } from "./offTheRecord/held.ts";
+import { offerOffTheRecordToWorker } from "./offTheRecord/offered.ts";
+import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 import type { NukoTellOffTheRecord } from "./offTheRecordLine.ts";
 import {
   detectExternalUntrustedSources,
@@ -421,6 +426,11 @@ export type TurnRecallMatch = Omit<MemoryMatch, "engine"> & {
 const canonicalRecallLine = (text: string): string => JSON.stringify(clipMemoryText(text, 380));
 
 const CONTROL_SLASH_COMMAND = /^\/(?:compact|clear|new)\b/iu;
+
+export const isNeverLearned = (
+  message: Parameters<typeof isServerPreCompactionFlushMessage>[0] & { readonly text: string },
+): boolean =>
+  isServerPreCompactionFlushMessage(message) || CONTROL_SLASH_COMMAND.test(message.text.trim());
 
 const missedLine = (unavailable: readonly string[]) =>
   unavailable.length === 0 ? "" : `${MISSED}${unavailable.join(", ").slice(0, 200)}\n`;
@@ -833,10 +843,10 @@ export function appendRecall(
 const effectiveExpiry = (match: MemoryMatch) =>
   match.expiresAt === null ? undefined : (match.expiresAt ?? expiryFromText(match.text));
 
-const typedByOwner = (message: TurnMessage) =>
+export const typedByOwner = (message: TurnMessage) =>
   message.role === "user" && nukoIsOwnerMessage(message);
 
-const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
+export const chatLine = (message: TurnMessage, author: ChatLine["author"]): ChatLine => ({
   id: message.id,
   author,
   text: stripInjectedMemoryBlocks(message.text),
@@ -971,6 +981,34 @@ const earlierOwnerWords = Effect.fn("NukoMemory.earlierOwnerWords")(
   },
   Effect.orElseSucceed(() => ""),
 );
+
+const keepIfTheHourCovers = Effect.fn("NukoMemory.keepIfTheHourCovers")(function* (
+  threadId: ThreadId,
+  message: TurnMessage,
+  sql: SqlClient.SqlClient | undefined,
+) {
+  if (!botDecidesOffTheRecord() || !typedByOwner(message)) return;
+  const sentAtMs =
+    message.createdAt === undefined
+      ? yield* Clock.currentTimeMillis
+      : DateTime.toEpochMillis(message.createdAt);
+  if (!hourOffTheRecordCovers(threadId, sentAtMs)) return;
+  yield* keepOffTheRecord({ threadId, id: message.id, sentAtMs }, sql).pipe(
+    Effect.ignoreCause({ log: true }),
+  );
+});
+
+const offerToWorker = (
+  thread: NukoBotCandidate & {
+    readonly id: ThreadId;
+    readonly groupedUnderThreadId?: ThreadId | null | undefined;
+  },
+  message: TurnMessage,
+) =>
+  typedByOwner(message) &&
+  (thread.groupedUnderThreadId ?? thread.lineage.parentThreadId ?? null) !== null
+    ? offerOffTheRecordToWorker(thread.id)
+    : Effect.void;
 
 const excludeIncognitoTurn = (
   threadId: ThreadId,
@@ -1382,6 +1420,7 @@ export function makeTurnMemory(
       );
     };
     const needsObservePolicy =
+      !botDecidesOffTheRecord() &&
       typedByOwner(message) &&
       !isServerPreCompactionFlushMessage(message) &&
       !CONTROL_SLASH_COMMAND.test(message.text.trim()) &&
@@ -1391,7 +1430,8 @@ export function makeTurnMemory(
       ? ((yield* loadActivePolicy())?.skipTrivialQueries ?? true)
       : true;
 
-    yield* observe(threadId, message, history, observeSkipTrivial, session?.tellOffTheRecord);
+    if (!botDecidesOffTheRecord())
+      yield* observe(threadId, message, history, observeSkipTrivial, session?.tellOffTheRecord);
 
     const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
     const knowledgeSql = session?.sql ?? options.sql ?? Option.getOrUndefined(sqlOpt);
@@ -1936,7 +1976,7 @@ export function makeTurnMemory(
           captured.duplicatesFiltered > 0 ||
           replayCandidates !== undefined
         ) {
-          yield* background(
+          const recordStats = background(
             rsiOpt.value
               .recordRecallStats({
                 botThreadId: threadId,
@@ -1957,6 +1997,9 @@ export function makeTurnMemory(
               })
               .pipe(Effect.ignore),
           );
+          const quotesTheOwner = replayCandidates !== undefined && typedByOwner(message);
+          if (quotesTheOwner && botDecidesOffTheRecord()) holdUntilDecided(message.id, recordStats);
+          else yield* recordStats;
         }
         const dupFiltered = captured.sessionDuplicatesFiltered ?? 0;
         const dupChars = captured.sessionDuplicatesChars ?? 0;
@@ -2150,7 +2193,7 @@ export function makeSteerObserver(
     for (const sourceLabel of detectExternalUntrustedSources(message.text)) {
       markTurnTaintedByExternal(threadId, sourceLabel, message.runId, nowMs);
     }
-    if (!typedByOwner(message)) return;
+    if (!typedByOwner(message) || botDecidesOffTheRecord()) return;
     if (isIncognitoActiveForTurn(threadId, message.text, nowMs)) {
       yield* excludeIncognitoTurn(threadId, message, nowMs, tellOffTheRecord);
       return;
@@ -2292,6 +2335,7 @@ const prepareOwnerCorrections = (
     isIncognitoActiveForTurn(threadId, message.text) ||
     isMessageSuppressedByControlRules(listActiveControlRules(threadId), message.id, message.text);
   if (
+    botDecidesOffTheRecord() ||
     isSlashCommandMessage(message) ||
     holdsSecret(message.text) ||
     detectExternalUntrustedSources(message.text).length > 0 ||
@@ -2353,6 +2397,7 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   tellOffTheRecord?: NukoTellOffTheRecord,
 ) {
   yield* nukoDropPendingSteerCommit(threadId, message.id);
+  yield* keepIfTheHourCovers(threadId, message, sql);
   yield* nukoObserveSteered(projections, threadId, message, tellOffTheRecord);
   if (!typedByOwner(message)) {
     return {
@@ -2364,6 +2409,7 @@ export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(funct
   }
   const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
   if (!nukoIsBot(thread, true)) {
+    if (thread !== null) yield* offerToWorker({ ...thread, id: threadId }, message);
     return {
       text,
       hasOwnerCorrection: false,
@@ -2432,6 +2478,8 @@ export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(functio
   context?: NukoTurnPromptContext,
 ) {
   yield* nukoDropPendingSteerCommit(thread.id, message.id);
+  yield* keepIfTheHourCovers(thread.id, message, sql);
+  if (!nukoIsBot(thread, true)) yield* offerToWorker(thread, message);
   if (plainCommand || isServerPreCompactionFlushMessage(message)) {
     if (isServerPreCompactionFlushMessage(message) || isSlashCommandMessage(message)) {
       withBotMemory.clearSessionRecall(thread.id);

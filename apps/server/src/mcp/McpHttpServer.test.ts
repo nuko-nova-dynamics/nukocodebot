@@ -86,6 +86,10 @@ import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { nukoBotApprovalTestLayer } from "../nuko/botApprovalTool.testkit.ts"; // nuko:
 import { RoutineService } from "../nuko/routines/RoutineService.ts"; // nuko:
+import {
+  couldDecideOffTheRecord,
+  offerOffTheRecordToWorker,
+} from "../nuko/memory/offTheRecord/offered.ts"; // nuko:
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts"; // nuko:
 
 // nuko: a double holding only the methods a Nuko test calls; calling another is a defect.
@@ -2548,8 +2552,19 @@ it.effect(
         let memoryEnabled = true;
         const scopes = new Map(tokens.map((token) => [token, scopeFor(token)]));
         const serverLayer = McpHttpServer.layerMcpTransport(
-          Layer.mergeAll(McpHttpServer.layerBotTools, McpHttpServer.layerToolSearch),
+          Layer.mergeAll(
+            McpHttpServer.layerBotTools,
+            McpHttpServer.layerToolSearch,
+            McpHttpServer.layerOffTheRecord, // nuko:
+          ),
         ).pipe(
+          // nuko: only calling the off-the-record tool needs these.
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(EventSink.EventSinkV2, partialOf<EventSink.EventSinkV2["Service"]>({})),
+              Sqlite.layerMemory,
+            ),
+          ),
           // nuko:
           Layer.provide(
             Layer.succeed(
@@ -2700,6 +2715,7 @@ it.effect(
           "t3_bot_note_search",
           "t3_bot_note_write",
           "t3_bot_notifications", // nuko: Bots can change notification settings
+          "t3_bot_off_the_record", // nuko: the Bot decides what stays out of memory
           "t3_bot_open_prs", // nuko: Alex's open pull requests
           "t3_bot_open_work_close", // nuko: a Bot's open work
           "t3_bot_open_work_reported", // nuko: a Bot's open work
@@ -2740,6 +2756,7 @@ it.effect(
           "t3_bot_note_read",
           "t3_bot_note_search",
           "t3_bot_note_write",
+          "t3_bot_off_the_record", // nuko:
           "t3_bot_open_work_close",
           "t3_bot_open_work_reported",
           "t3_bot_order_name",
@@ -2769,9 +2786,18 @@ it.effect(
         expect(yield* plain.listed).toEqual(anyThread);
         expect(yield* plainDeferred.listed).toEqual(["tool_search"]);
         expect(yield* plainProxy.listed).toEqual(["tool_call", "tool_search"]);
+        // nuko: a thread that listed the tool could have used it, so its other messages are ordinary.
+        const couldDecide = (token: string) =>
+          couldDecideOffTheRecord(ThreadId.make(`thread-${token}`));
+        expect(tokens.filter(couldDecide)).toEqual(["bot", "botDeferred", "botProxy"]);
         const searched = (yield* plainDeferred.call("tool_search", { query: "bot notes" })).result
           ?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
         expect(searched.tools.filter((tool) => !anyThread.includes(tool.name))).toEqual([]);
+        // nuko: a worker the owner writes to gets it, and only counts once its session listed it.
+        yield* offerOffTheRecordToWorker(ThreadId.make("thread-plainDeferred"));
+        expect(couldDecide("plainDeferred")).toBe(false);
+        expect(yield* plainDeferred.listed).toContain("t3_bot_off_the_record");
+        expect(couldDecide("plainDeferred")).toBe(true);
 
         expect((yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual({
           instructions: "",

@@ -7,6 +7,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import type { EventSinkV2Shape } from "../../orchestration-v2/EventSink.ts";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
+import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 
 const LINE = "turn-item:nuko-off-the-record:";
 const ITEMS_PER_RUN = 1_000_000;
@@ -26,6 +27,7 @@ export const makeNukoOffTheRecordPlace = (
   withLines: Effect.fn("Nuko.withOffTheRecordLines")(function* (
     events: ReadonlyArray<OrchestrationV2DomainEvent>,
   ) {
+    if (botDecidesOffTheRecord()) return events;
     const withLines: Array<OrchestrationV2DomainEvent> = [];
     for (const event of events) {
       withLines.push(event);

@@ -13,6 +13,7 @@ import {
   type RecallBudget,
   type RecallScope,
   withinDeadline,
+  type ForgetResult,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
 import { clipMemoryText } from "./hygiene.ts";
@@ -185,5 +186,27 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       lines.filter(({ text }) => text.trim() !== ""),
     );
 
-  return { name: "honcho", ownerTurnsOnly: true, recall, observe };
+  const unlearn = Effect.fn("Honcho.unlearn")(function* (
+    bot: ThreadId,
+    messageIds: ReadonlyArray<string>,
+  ) {
+    const waiting = yield* Effect.forEach(messageIds, (id) => send.cancel(bot, id));
+    const mayStillArrive = waiting.some((state) => state === "sending" || state === "kept");
+    const holdsNone = yield* call(
+      `/${workspace}/sessions/${botSession(bot)}/messages/list?size=1`,
+      { filters: { metadata: { nuko_message_id: { in: messageIds } } } },
+      WRITE_TIMEOUT_MS,
+    ).pipe(
+      Effect.map((page) => isMessagePage(page) && page.items.length === 0),
+      Effect.orElseSucceed(() => false),
+    );
+    return holdsNone && !mayStillArrive
+      ? ({ removed: true } as ForgetResult)
+      : ({
+          removed: false,
+          reason: "it cannot delete a single message, so it may keep what it learned from this one",
+        } as ForgetResult);
+  });
+
+  return { name: "honcho", ownerTurnsOnly: true, recall, observe, unlearn };
 }

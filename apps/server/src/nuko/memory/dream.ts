@@ -63,6 +63,8 @@ import {
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
+import { ownerMessageIsDecided } from "./offTheRecord/decided.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import {
   formatRecallPromotionCandidatesForDream,
   listRecallPromotionCandidates,
@@ -459,14 +461,33 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   };
   const turns = new Map(completed.map((run) => [run.run_id, turnOf(run.run_id)]));
   const asked = new Map<string, Array<OrchestrationV2ConversationMessageJson>>();
-  const userRows = yield* sql<{ readonly run_id: string; readonly payload_json: string }>`
-    SELECT run_id, payload_json FROM orchestration_v2_projection_messages
-    WHERE ${sql.in("run_id", [...new Set([...turns.values()].flat())])} AND role = 'user'
-    ORDER BY created_at ASC, message_id ASC
+  const askedIn = new Map<string, Set<string>>();
+  const undecidedRuns = new Set<string>();
+  const userRows = yield* sql<{
+    readonly answered_run_id: string;
+    readonly run_id: string;
+    readonly payload_json: string;
+    readonly keeps_answer_out: number;
+  }>`
+    SELECT answered.run_id AS answered_run_id, asked.run_id, asked.payload_json,
+      ${keepsItsAnswerOut(sql, "asked", "answered.run_id")} AS keeps_answer_out
+    FROM orchestration_v2_projection_runs answered
+    CROSS JOIN orchestration_v2_projection_messages asked
+      ON asked.run_id IN ${runsOfTheTurn(sql, sql.literal("answered.run_id"))}
+    WHERE ${sql.in(
+      "answered.run_id",
+      completed.map((run) => run.run_id),
+    )} AND asked.role = 'user'
+    ORDER BY asked.created_at ASC, asked.message_id ASC
   `;
   for (const row of userRows) {
+    if (row.keeps_answer_out === 1) undecidedRuns.add(row.answered_run_id);
+    const runs = askedIn.get(row.answered_run_id) ?? new Set();
+    askedIn.set(row.answered_run_id, runs.add(row.run_id));
     const message = Option.getOrUndefined(decodeMessage(row.payload_json));
-    if (message !== undefined) asked.set(row.run_id, [...(asked.get(row.run_id) ?? []), message]);
+    const known = asked.get(row.run_id) ?? [];
+    if (message !== undefined && !known.some(({ id }) => id === message.id))
+      asked.set(row.run_id, [...known, message]);
   }
   // A secret anywhere in the turn keeps its answer out, since the Bot may repeat it bare.
   const ownerRuns = completed.filter((run) => {
@@ -475,7 +496,8 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
     return (
       starter !== undefined &&
       isAttestedDreamOwnerMessage(starter) &&
-      !turn.some((runId) =>
+      !undecidedRuns.has(run.run_id) &&
+      ![...(askedIn.get(run.run_id) ?? [])].some((runId) =>
         (asked.get(runId) ?? []).some(
           (message) => holdsSecret(message.text) || isExcludedMessage(message),
         ),
@@ -532,7 +554,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
  * querying user and final-per-run assistant rows separately so tool-heavy turns cannot crowd out
  * owner messages. Counts owner messages from the retained window.
  */
-const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
+export const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   window: DreamWindow,
@@ -550,6 +572,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
       AND created_at <= ${window.until}
       AND json_extract(payload_json, '$.createdBy') = 'user'
       AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
+      AND ${ownerMessageIsDecided(sql, "orchestration_v2_projection_messages")}
     ORDER BY created_at DESC, message_id DESC
     LIMIT ${DREAM_MAX_EXCHANGES * 4}
   `.pipe(Effect.orElseSucceed(() => []));
@@ -580,6 +603,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
             AND role = 'user'
             AND json_extract(payload_json, '$.createdBy') = 'user'
             AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
+            AND ${ownerMessageIsDecided(sql, "orchestration_v2_projection_messages")}
         `.pipe(Effect.orElseSucceed(() => []));
   const cardMessageIds = userRows.map((row) => row.message_id).filter(nukoIsQuestionAnswerMessage);
   const legacyAnswers = yield* readLegacyTypedAnswers(

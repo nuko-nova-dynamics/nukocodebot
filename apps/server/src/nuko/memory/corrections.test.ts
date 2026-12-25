@@ -17,6 +17,9 @@ import { parseMemoryCorrection } from "./corrections.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { TEST_SERVICE_ACCOUNTS_BODY } from "./serviceAccounts.testkit.ts";
 import { makeTurnMemory, nukoPrepareTurnPrompt } from "./turnMemory.ts";
+import { swapBotDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const botId = ThreadId.make("bot-corrections");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };

@@ -1,5 +1,6 @@
 import type { McpThreadCaller } from "../../mcp/McpInvocationContext.ts";
 import { BOT_TOOL_PREFIX } from "../../mcp/toolkits/bot/tools.ts";
+import { mayDecideOffTheRecord, OFF_THE_RECORD_TOOL } from "../memory/offTheRecord/offered.ts";
 
 /**
  * High-frequency Bot tools listed eagerly in deferred/deferred-proxy MCP sessions.
@@ -39,6 +40,7 @@ export const nukoIsEagerBotTool = (
   target: string,
 ): boolean => {
   if (!target.startsWith(BOT_TOOL_PREFIX)) return false;
+  if (target === OFF_THE_RECORD_TOOL) return thread !== undefined && mayDecideOffTheRecord(thread);
   if (thread?.bot === true && thread.subagent !== true) {
     return NUKO_CORE_EAGER_BOT_TOOLS.has(target);
   }

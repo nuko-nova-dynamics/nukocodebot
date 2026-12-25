@@ -1,5 +1,9 @@
 import { setNukoBotTurnOwnerName } from "@t3tools/contracts/nuko/botTurnNote";
-import { DEFAULT_NUKO_OWNER, type NukoOwner } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_NUKO_OWNER,
+  type NukoOwner,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -7,6 +11,7 @@ import * as Stream from "effect/Stream";
 import { setNukoOwnerWords } from "@t3tools/provider-core/server/orchestrationInstructions";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import { setBotDecidesOffTheRecord } from "./memory/offTheRecord/switch.ts";
 
 // Who the Bots work for, from ServerSettings.nukoOwner. Model-facing text names the owner with
 // tokens (below), rendered where the text leaves the server: session rules and MCP tool lists.
@@ -71,19 +76,18 @@ export const nukoOwnerChanges: Stream.Stream<NukoOwner> = Stream.callback<NukoOw
   }),
 );
 
-/** Keeps the owner current with ServerSettings. */
+/** Keeps the owner, and who decides what is off the record, current with ServerSettings. */
 const nukoOwnerLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettingsService;
     const changes = yield* settings.subscribeChanges;
-    setNukoOwner(
-      yield* settings.getSettings.pipe(
-        Effect.map((loaded) => loaded.nukoOwner),
-        Effect.orElseSucceed(() => current),
-      ),
-    );
+    const follow = (now: Pick<ServerSettings, "nukoOwner" | "nukoBotDecidesOffTheRecord">) => {
+      setNukoOwner(now.nukoOwner);
+      setBotDecidesOffTheRecord(now.nukoBotDecidesOffTheRecord);
+    };
+    yield* settings.getSettings.pipe(Effect.map(follow), Effect.ignore);
     yield* changes.pipe(
-      Stream.runForEach((next) => Effect.sync(() => setNukoOwner(next.nukoOwner))),
+      Stream.runForEach((next) => Effect.sync(() => follow(next))),
       Effect.forkScoped,
     );
   }),

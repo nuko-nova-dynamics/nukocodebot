@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
@@ -12,6 +12,9 @@ import { addMemoryControlRule, resetMemoryControlStoreForTest } from "./memory/c
 import { nukoPrepareSteerPrompt, nukoPrepareTurnPrompt } from "./memory/turnMemory.ts";
 import { swapNukoOwner } from "./owner.ts";
 import { TEST_OWNER } from "./testOwner.ts";
+import { swapBotDecidesOffTheRecord } from "./memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const threadId = ThreadId.make("thread:deferred-to-owner");
 const bot = {
