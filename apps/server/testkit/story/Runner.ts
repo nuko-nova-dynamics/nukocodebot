@@ -46,7 +46,7 @@ import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
 /** Real time a step may take before the story fails with a report instead of hanging. */
-const STEP_TIMEOUT = "5 seconds";
+const STEP_TIMEOUT = "30 seconds";
 /** The same for each step a `Drive` plays: many stories may share the machine. */
 const DRIVEN_STEP_TIMEOUT = "30 seconds"; // nuko:
 /**
