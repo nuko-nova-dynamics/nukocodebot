@@ -31,6 +31,7 @@ import { nameOrderOfWorker, nukoCardAfterLaunch, nukoCardOnSend } from "./launch
 import { nameOrder } from "./orderName.ts";
 
 const NAME = "Login keeps failing";
+const isOrderName = Schema.is(NukoOrderName);
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 
@@ -301,7 +302,7 @@ it.effect("a name the card cannot use never stops a launch", () =>
     Effect.gen(function* () {
       const asks = inTurn(sql, laterRun, turnOf(typed));
       for (const orderName of ["  ", "Too long ".repeat(20)]) {
-        assert.isTrue(Schema.is(NukoOrderName)(orderName));
+        assert.isTrue(isOrderName(orderName));
         const place = { environmentId: "", threadId: step2 };
         assert.isDefined((yield* asks(nukoCardAfterLaunch({ orderName }, place))).orderUnnamed);
       }
