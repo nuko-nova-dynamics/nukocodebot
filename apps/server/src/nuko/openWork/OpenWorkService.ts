@@ -888,7 +888,7 @@ const make = Effect.gen(function* () {
         cameFromJson,
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         isHandedOver,
-        isByWords: derivedGrant?.wordsSinceMs !== undefined,
+        wordsSinceMs: derivedGrant?.wordsSinceMs,
         orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         ...(derivedGrant === undefined
@@ -1971,21 +1971,21 @@ const make = Effect.gen(function* () {
       const starts = [
         ...ours.map((job) => ms(job.started_at)),
         ...origins.map(({ startedAtMs }) => startedAtMs),
+        ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
-      if (starts.length > 0)
-        starts.push(
-          ...(yield* readPassedOn(
-            sql,
-            [...bots],
-            [...new Set([...workers, ...ours.map((job) => job.thread_id)])],
-          )),
-        );
+      const passedOn = new Set(
+        yield* readPassedOn(
+          sql,
+          [...bots],
+          [...new Set([...workers, ...ours.map((job) => job.thread_id)])],
+        ),
+      );
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
       const chats = yield* Effect.forEach(starts.length === 0 ? [] : bots, (bot) =>
         Effect.gen(function* () {
           const threadId = ThreadId.make(bot);
-          const said = yield* ownerMessagesSince(threads, threadId, startMs);
+          const said = yield* ownerMessagesSince(threads, threadId, startMs, passedOn);
           const isPrivate = yield* privateMessagesOf(sql, threadId);
           const chat = (yield* threads.getThreadShell(threadId))?.title;
           const privateRunIds = new Set(

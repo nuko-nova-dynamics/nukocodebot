@@ -1,13 +1,19 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoAttestedTurn } from "../botTurnNote.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
-import { type HandedJob, isLongEnough, onlyWords, type OwnerText, typedWords } from "./handedOrder.ts";
+import {
+  CITATION,
+  type HandedJob,
+  isLongEnough,
+  onlyWords,
+  type OwnerText,
+} from "./handedOrder.ts";
+import { ownerSaid } from "./lineage.ts";
 import { activeConstitutionStore } from "./store.ts";
 
 const MARKED = [
@@ -27,6 +33,8 @@ const markedIn = (text: string): ReadonlyArray<string> => {
     .filter((words) => words.trim() !== "");
 };
 
+const saidIn = ({ text }: OwnerText) => onlyWords(ownerSaid(text.replace(CITATION, " ")));
+
 export const ownerTextsPassedOn = (
   text: string,
   owners: ReadonlyArray<OwnerText>,
@@ -35,27 +43,27 @@ export const ownerTextsPassedOn = (
   if (marked.length === 0) return [];
   const whole = onlyWords(text);
   const newestFirst = owners
-    .map((owner) => ({ owner, words: typedWords(owner), all: onlyWords(owner.text) }))
+    .map((owner) => ({ owner, words: saidIn(owner), all: onlyWords(owner.text) }))
     .toSorted((left, right) => right.owner.sentAtMs - left.owner.sentAtMs);
-  const newest = new Map<string, OwnerText>();
+  const unmarked = new Map<string, OwnerText>();
   for (const { owner, words } of newestFirst)
-    if (isLongEnough(words) && !newest.has(words) && whole.includes(words))
-      newest.set(words, owner);
+    if (isLongEnough(words) && !unmarked.has(words) && whole.includes(words))
+      unmarked.set(words, owner);
   const byMark = marked.flatMap((quoted) => {
-    const found = newestFirst.find(
-      ({ words, all }) => words === quoted || (isLongEnough(quoted) && all.includes(quoted)),
+    const found = newestFirst.find(({ words, all }) =>
+      isLongEnough(quoted) ? all.includes(quoted) : words.startsWith(quoted),
     );
     return found === undefined ? [] : [found.owner];
   });
-  return [...new Set([...newest.values(), ...byMark])];
+  return [...new Set([...unmarked.values(), ...byMark])];
 };
 
 export const ensurePassedOnTable = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_passed_on_words (
     bot_thread_id TEXT NOT NULL,
     worker_thread_id TEXT NOT NULL,
-    since_ms INTEGER NOT NULL,
-    PRIMARY KEY (bot_thread_id, worker_thread_id)
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (bot_thread_id, worker_thread_id, message_id)
   )
 `;
 
@@ -63,13 +71,15 @@ export const savePassedOn = (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   workerThreadId: ThreadId,
-  sinceMs: number,
-) => sql`
-  INSERT INTO nuko_passed_on_words (bot_thread_id, worker_thread_id, since_ms)
-  VALUES (${botThreadId}, ${workerThreadId}, ${sinceMs})
-  ON CONFLICT (bot_thread_id, worker_thread_id)
-    DO UPDATE SET since_ms = MIN(since_ms, excluded.since_ms)
-`;
+  messageIds: ReadonlyArray<MessageId>,
+) =>
+  sql`INSERT OR IGNORE INTO nuko_passed_on_words ${sql.insert(
+    messageIds.map((messageId): Record<string, string> => ({
+      bot_thread_id: botThreadId,
+      worker_thread_id: workerThreadId,
+      message_id: messageId,
+    })),
+  )}`;
 
 export const readPassedOn = (
   sql: SqlClient.SqlClient,
@@ -78,11 +88,11 @@ export const readPassedOn = (
 ) =>
   botThreadIds.length === 0 || workerThreadIds.length === 0
     ? Effect.succeed([])
-    : sql<{ readonly since_ms: number }>`
-        SELECT since_ms FROM nuko_passed_on_words
+    : sql<{ readonly message_id: string }>`
+        SELECT message_id FROM nuko_passed_on_words
         WHERE ${sql.in("bot_thread_id", botThreadIds)}
           AND ${sql.in("worker_thread_id", workerThreadIds)}
-      `.pipe(Effect.map((rows) => rows.map((row) => row.since_ms)));
+      `.pipe(Effect.map((rows) => rows.map((row) => row.message_id)));
 
 export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function* (
   threads: Pick<
@@ -101,13 +111,14 @@ export const notePassedOn = Effect.fn("NukoConstitution.notePassedOn")(function*
   const owners = yield* store.ownerTexts(botThreadId, enteredAt);
   const turn =
     isPassing && run !== null ? yield* nukoAttestedTurn(threads, botThreadId, run) : undefined;
-  const newestMs = owners.map(({ sentAtMs }) => sentAtMs).toSorted((a, b) => b - a)[0];
-  const times = [
-    ...ownerTextsPassedOn(text, owners).map(({ sentAtMs }) => sentAtMs),
-    ...(isPassing && newestMs !== undefined ? [newestMs] : []),
+  const newest = owners.toSorted((left, right) => right.sentAtMs - left.sentAtMs)[0];
+  const messageIds = new Set([
+    ...ownerTextsPassedOn(text, owners).map(({ id }) => id),
+    ...(isPassing && newest !== undefined ? [newest.id] : []),
     ...[...(turn?.messages ?? []), ...(turn?.steers ?? [])]
       .filter(nukoIsOwnerMessage)
-      .map(({ createdAt }) => DateTime.toEpochMillis(createdAt)),
-  ];
-  if (times.length > 0) yield* store.savePassedOn(botThreadId, workerThreadId, Math.min(...times));
+      .map(({ id }) => id),
+  ]);
+  if (messageIds.size > 0)
+    yield* store.savePassedOn(botThreadId, workerThreadId, [...messageIds]);
 });

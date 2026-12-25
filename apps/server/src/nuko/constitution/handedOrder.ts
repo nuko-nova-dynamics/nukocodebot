@@ -19,7 +19,7 @@ type Message = OrchestrationV2ConversationMessage;
 const REPORT_SCAN_LIMIT = 512;
 const MIN_QUOTED_WORDS = 4;
 const QUOTED = /"([^"\n]+)"|«([^»\n]+)»/gu;
-const CITATION = /\[[^\]\n]*\]\(t3-citation:[^)\s]*\)/gu;
+export const CITATION = /\[[^\]\n]*\]\(t3-citation:[^)\s]*\)/gu;
 const PICK = /^[A-F](?:\s*,\s*[A-F])*(?:\r?\n|$)/u;
 
 export const onlyWords = (text: string) =>
@@ -66,7 +66,7 @@ export interface OwnerText {
   readonly sentAtMs: number;
 }
 
-export const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
+const typedWords = ({ id, text: written }: Pick<OwnerText, "id" | "text">) => {
   const text = written.replace(CITATION, " ");
   return onlyWords(
     nukoIsQuestionAnswerMessage(id) ? splitCardAnswer(text).replyText.replace(PICK, "") : text,

@@ -110,9 +110,8 @@ const missingIn = (seed: number) =>
       yield* speak(5);
       const now = "This one is for the till.";
       const by = starts === "worker" ? "bot" : starts === "owner" ? "owner" : "report";
-      yield* world.says(by, harbor, "turn-7", by === "owner" ? now : "It is ready.", pm(7), {
-        ...(by === "bot" ? { senderThreadId: checkout } : {}),
-      });
+      const from = by === "bot" ? { senderThreadId: checkout } : {};
+      yield* world.says(by, harbor, "turn-7", by === "owner" ? now : "It is ready.", pm(7), from);
       if (starts === "owner joins") yield* world.says("owner", harbor, "turn-7", now, pm(7, 1));
       const passes = mark === "passed along" && starts.startsWith("owner");
       const text = said.map(({ words }) => marked(words, mark)).join("\n");

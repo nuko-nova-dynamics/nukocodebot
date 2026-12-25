@@ -42,7 +42,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["job_by_owner", "INTEGER"],
   ["job_grant_json", "TEXT"],
   ["job_since", "TEXT"],
-  ["was_by_words", "INTEGER NOT NULL DEFAULT 0"],
+  ["words_since_ms", "INTEGER"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -256,7 +256,7 @@ export interface OpenWorkRow {
   readonly job_by_owner: OpenWorkOrigin | null;
   readonly job_grant_json: string | null;
   readonly job_since: string | null;
-  readonly was_by_words: number;
+  readonly words_since_ms: number | null;
   readonly origin_since: string | null;
 }
 
@@ -276,7 +276,7 @@ type OrderedRow = Pick<
   | "job_grant_json"
   | "origin_since"
   | "job_since"
-  | "was_by_words"
+  | "words_since_ms"
   | "started_at"
 >;
 
@@ -317,7 +317,7 @@ export const pullRequestOrder = (
       job: "unknown",
       origin: allJobsHaveOneOrigin ? jobOrigin(row) : OPEN_WORK_ORIGIN_UNKNOWN,
       grantJson: row.job_grant_json,
-      isGuess: row.was_by_words === 1,
+      isGuess: row.words_since_ms !== null,
     };
   }
   return recorded.later_job_by_owner === ON_CURRENT_LATER_JOB
@@ -551,6 +551,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         AND thread_id = ${threadId}
     `.pipe(Effect.map((rows) => rows[0]));
 
+  const oldestWords = (sinceMs: number | undefined) =>
+    sql`COALESCE(MIN(words_since_ms, ${sinceMs ?? null}), words_since_ms, ${sinceMs ?? null})`;
+
   /**
    * Starts the next round of `existing`, only if the row is still as it was read. False when
    * something changed it meanwhile.
@@ -566,7 +569,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly jobByOwner?: OpenWorkOrigin | null | undefined;
       readonly jobGrantJson?: string | null | undefined;
       readonly startsJob?: boolean | undefined;
-      readonly isByWords?: boolean | undefined;
+      readonly wordsSinceMs?: number | undefined;
       /** Undefined keeps existing grant; null clears; string replaces. */
       readonly mergeGrantJson?: string | null | undefined;
       /** True on fresh assignments; increments assignment_generation so prior PR bindings detach. */
@@ -593,7 +596,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         job_by_owner = ${input.jobByOwner ?? null},
         job_grant_json = ${input.jobGrantJson ?? null},
         job_since = CASE WHEN ${input.startsJob === true ? 1 : 0} = 1 THEN ${input.at} ELSE job_since END,
-        was_by_words = MAX(was_by_words, ${input.isByWords === true ? 1 : 0}),
+        words_since_ms = ${oldestWords(input.wordsSinceMs)},
         merge_grant_json = CASE WHEN ${updateGrant} = 1 THEN ${grantValue} ELSE merge_grant_json END,
         assignment_generation = assignment_generation + ${bumpGeneration},
         came_from_json = CASE WHEN ${bumpGeneration} = 1 THEN ${input.cameFromJson ?? null} ELSE came_from_json END,
@@ -616,12 +619,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     byOwner: OpenWorkOrigin | null,
     orderedRunId: string | null,
     at: string,
-    isByWords: boolean | undefined,
+    wordsSinceMs: number | undefined,
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         merge_grant_json = ${nextGrantJson},
-        was_by_words = MAX(was_by_words, ${isByWords === true ? 1 : 0}),
+        words_since_ms = ${oldestWords(wordsSinceMs)},
         ordered_run_id = CASE
           WHEN ${byOwner} = ${OPEN_WORK_BY_OWNER} AND by_owner <> ${OPEN_WORK_BY_OWNER}
           THEN ${orderedRunId} ELSE ordered_run_id END,
@@ -676,7 +679,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly byOwner: OpenWorkOrigin;
       readonly onlyPassesOnAHold?: boolean | undefined;
       readonly isHandedOver?: boolean | undefined;
-      readonly isByWords?: boolean | undefined;
+      readonly wordsSinceMs?: number | undefined;
       readonly orderedRunId?: string | undefined;
       readonly mergeGrantJson?: string | null | undefined;
       readonly cameFromJson?: string | null | undefined;
@@ -701,12 +704,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
           INSERT INTO nuko_open_work (
             id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_owner,
             merge_grant_json, came_from_json, ordered_run_id, assignment_generation, state, round, started_at, changed_at,
-            last_activity_at, origin_since, was_by_words
+            last_activity_at, origin_since, words_since_ms
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
             ${input.runId}, ${input.title}, ${input.machine}, ${input.byOwner},
             ${input.mergeGrantJson ?? null}, ${input.cameFromJson ?? null}, ${orderedRunId}, 1, 'running', 1, ${input.at}, ${input.at},
-            ${input.at}, ${input.at}, ${input.isByWords === true ? 1 : 0}
+            ${input.at}, ${input.at}, ${input.wordsSinceMs ?? null}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
           RETURNING id
@@ -738,7 +741,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
                 byOwner,
                 orderedRunId,
                 input.at,
-                input.isByWords,
+                input.wordsSinceMs,
               )
             )
               return false;
@@ -906,7 +909,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       sql<JobOfBot>`
         SELECT w.id, w.bot_thread_id, w.thread_id, w.started_at, w.by_owner, w.merge_grant_json,
           w.came_from_json, w.ordered_run_id, w.job_by_owner, w.job_grant_json, w.origin_since,
-          w.job_since, w.was_by_words, pr.later_job_by_owner, pr.later_job_grant_json,
+          w.job_since, w.words_since_ms, pr.later_job_by_owner, pr.later_job_grant_json,
           lower(rtrim(json_extract(pr.link_identity, '$[3]'), '/')) AS url
         FROM nuko_open_work w
         LEFT JOIN nuko_open_work_pull_requests pr ON pr.item_id = w.id

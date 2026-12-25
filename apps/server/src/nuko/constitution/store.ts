@@ -164,7 +164,7 @@ export interface ConstitutionStore {
   readonly savePassedOn: (
     botThreadId: ThreadId,
     workerThreadId: ThreadId,
-    sinceMs: number,
+    messageIds: ReadonlyArray<MessageId>,
   ) => Effect.Effect<void, SqlError.SqlError>;
   readonly privateMessages: (
     botThreadId: ThreadId,
@@ -1143,10 +1143,10 @@ function makeInternalConstitutionStore(
           ),
     ownerTexts: (botThreadId, before) =>
       sql === undefined ? Effect.succeed([]) : readOwnerTexts(sql, botThreadId, before),
-    savePassedOn: (botThreadId, workerThreadId, sinceMs) =>
+    savePassedOn: (botThreadId, workerThreadId, messageIds) =>
       sql === undefined
         ? Effect.void
-        : savePassedOn(sql, botThreadId, workerThreadId, sinceMs).pipe(Effect.asVoid),
+        : savePassedOn(sql, botThreadId, workerThreadId, messageIds).pipe(Effect.asVoid),
     privateMessages: (botThreadId) =>
       sql === undefined ? Effect.succeed(() => true) : privateMessagesOf(sql, botThreadId),
     reconcileLocalTaskGrant,

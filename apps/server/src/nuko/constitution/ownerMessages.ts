@@ -8,6 +8,9 @@ import * as Effect from "effect/Effect";
 
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { nukoTakesBack } from "../takesBack.ts";
+import { isLongEnough, onlyWords } from "./handedOrder.ts";
+import { evaluateSingleOwnerMessage } from "./lineage.ts";
 
 type Message = OrchestrationV2ConversationMessage;
 
@@ -29,12 +32,16 @@ const runsOfTurn = (runs: ReadonlyArray<OrchestrationV2Run>, first: RunId | null
   return turn;
 };
 
+const endsOrLifts = (message: Message) =>
+  nukoTakesBack(message) || evaluateSingleOwnerMessage(message.text.trim()).explicitLift;
+
 const FIRST_READ = 256;
 
 export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(function* (
   threads: Pick<ThreadManagementService.ThreadManagementServiceShape, "getThreadRecords">,
   botThreadId: ThreadId,
   sinceMs: number,
+  passedOn: ReadonlySet<string> = new Set(),
 ) {
   for (let limit = FIRST_READ; ; limit *= 4) {
     const { messages } = yield* threads.getThreadRecords(botThreadId, ["messages"], {
@@ -52,6 +59,10 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
             runIds,
             includeRestartContinuations: true,
           });
+    const passed = own.filter(({ id }) => passedOn.has(id));
+    const passedSinceMs = Math.min(
+      ...passed.filter(({ text }) => isLongEnough(onlyWords(text))).map(sentAt),
+    );
     const said = own.map((message) => {
       const turn = runsOfTurn(runs, message.runId);
       const isOpen = turn.some(
@@ -60,10 +71,15 @@ export const ownerMessagesSince = Effect.fn("NukoOwnerMessages.messagesSince")(f
       return {
         message,
         turnRunIds: turn.map(({ id }) => id),
-        counts: sentAt(message) >= sinceMs || isOpen,
+        counts:
+          sentAt(message) >= sinceMs ||
+          isOpen ||
+          passedOn.has(message.id) ||
+          (sentAt(message) >= passedSinceMs && endsOrLifts(message)),
       };
     });
-    if (messages.length < limit || said[0]?.counts === false)
+    const isBeforeAll = own[0] !== undefined && sentAt(own[0]) < Math.min(sinceMs, passedSinceMs);
+    if (messages.length < limit || (isBeforeAll && passed.length === passedOn.size && !said[0]!.counts))
       return said.filter(({ counts }) => counts);
   }
 });
