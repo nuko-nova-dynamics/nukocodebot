@@ -74,7 +74,9 @@ const assertRuns = (expected: string) =>
 const assertTold = (times: number) =>
   Story.projection(bot, ({ messages }) =>
     assert.lengthOf(
-      messages.filter(({ text }) => text.includes("ONE")),
+      messages.filter(
+        ({ id, text }) => text.includes("ONE") && !id.startsWith("message:restart-continuation:"),
+      ),
       times,
     ),
   );
@@ -125,7 +127,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
       rest: [
         Story.reconcile("startup", { abortInFlightCalls: true }),
         Story.advance("5 seconds"),
-        Story.turnStarts(bot, /Continue where you left off/),
+        Story.turnStarts(bot, /Continue where you left off.*ONE failed.*check what took effect/su),
       ],
     },
     {
