@@ -213,6 +213,28 @@ describe("a turn with the owner's message that another Bot stops", () => {
       ),
     );
 
+    it.effect("2613e49d34 one that never reached the Bot comes back as it was", () =>
+      story(
+        `stopped while it starts, core ${core}`,
+        { core },
+        Story.when(Thread.send(bot, QUESTION, { freshContext: true })),
+        Story.call(Provider.startTurn, { threadId: bot }),
+        stopsBot(other, bot),
+        later,
+        Story.turnStarts(bot, /^Which hall is free\?(?![^]*another agent stopped)/),
+        Story.projection(bot, ({ runs, messages }) => {
+          assert.deepEqual(
+            runs.map(({ freshContext }) => freshContext),
+            [true, true],
+          );
+          assert.isUndefined(messages.find(({ text }) => text === QUESTION)?.nukoCutsByAgents);
+        }),
+        answers(bot, "The big one."),
+        later,
+        assertNotices(0),
+      ),
+    );
+
     it.effect("2613e49d34 it comes back three times, then the owner is told", () =>
       story(
         `stopped in a loop, core ${core}`,

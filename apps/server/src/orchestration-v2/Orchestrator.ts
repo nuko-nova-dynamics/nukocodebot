@@ -4678,6 +4678,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // nuko: who gets the next turn of a Bot. With `nukoCoreDecidesBotTurns` off, or on any other
   // thread, everything below takes the path it always took.
+  // nuko: what openOwnerMessages.ts reads a Bot's chat through.
+  const nukoChats: Parameters<typeof nukoShowOpenOwnerMessages>[0] = {
+    getThreadShell: (threadId) =>
+      projectionStore
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+    getThreadRecords: (threadId, fields, filter) =>
+      projectionStore
+        .getThreadRecords(threadId, fields, filter)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+  };
   const nukoOwnerTurn = yield* makeNukoOwnerTurn({
     projectionStore,
     effectOutbox,
@@ -4714,35 +4725,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     write: (events) => writeSystemEvents(events),
     dispatch: (command) => dispatchWithReceiptEffect(command),
     openOwnerMessages: (threadId, runs, last) =>
-      nukoOpenOwnerMessages(
-        {
-          getThreadRecords: (id, fields, filter) =>
-            projectionStore
-              .getThreadRecords(id, fields, filter)
-              .pipe(
-                Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-              ),
-        },
-        threadId,
-        runs,
-        last,
-      ),
-    showOpenOwnerMessages: (threadId, runId) => {
-      const failsWith = Effect.mapError(
-        (cause: object) => new OrchestratorProjectionError({ threadId, cause }),
-      );
-      return nukoShowOpenOwnerMessages(
-        {
-          getThreadShell: (id) => projectionStore.getThreadShell(id).pipe(failsWith),
-          getThreadRecords: (id, fields, filter) =>
-            projectionStore.getThreadRecords(id, fields, filter).pipe(failsWith),
-        },
-        eventSink,
-        idAllocator,
-        threadId,
-        runId,
-      );
-    },
+      nukoOpenOwnerMessages(nukoChats, threadId, runs, last), // nuko:
+    showOpenOwnerMessages: (threadId, runId) =>
+      nukoShowOpenOwnerMessages(nukoChats, eventSink, idAllocator, threadId, runId),
     sql: nukoSql,
     moveOnWithoutTheCore: (threadId) => startNextQueuedRunOnce(threadId),
     markReadWithTheStart: nukoStillUnread,
@@ -5170,18 +5155,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // nuko: marks them unread, so the path below puts them back in line. The owner's Stop still ends them.
   const nukoReopenAfterAnAgentsStop = Effect.fn("Orchestrator.nukoReopenAfterAnAgentsStop")(
     function* (threadId: ThreadId, runId: RunId) {
-      const failsWith = Effect.mapError(
-        (cause: object) => new OrchestratorProjectionError({ threadId, cause }),
-      );
-      const unanswered = yield* nukoUnansweredByAnAgentsStop(
-        {
-          getThreadShell: (id) => projectionStore.getThreadShell(id).pipe(failsWith),
-          getThreadRecords: (id, fields, filter) =>
-            projectionStore.getThreadRecords(id, fields, filter).pipe(failsWith),
-        },
-        threadId,
-        runId,
-      );
+      const unanswered = yield* nukoUnansweredByAnAgentsStop(nukoChats, threadId, runId);
       if (unanswered.length === 0) return [];
       const now = yield* DateTime.now;
       yield* writeSystemEvents(
@@ -5367,7 +5341,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? { ...message, nukoAnswerBy: item.nukoAnswerBy }
             : message,
         ), // nuko: alone again, it is answered as it was before it stood with others
-        ...(run.userMessageId === message.id ? nukoOwnTurnOf(run) : {}), // nuko:
+        ...(run.userMessageId === message.id ? nukoOwnTurnOf(run, message) : {}), // nuko:
       } as const;
       yield* dispatchWithReceiptEffect(followUp).pipe(
         // Older servers recorded planning failures permanently. Only a confirmed

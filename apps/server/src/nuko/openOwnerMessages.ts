@@ -228,16 +228,6 @@ const nukoOpenMessages = Effect.fn("Nuko.openMessages")(function* (
   return { ofOwner: messagesOf(true), ofOthers: messagesOf(false) };
 });
 
-export const nukoOpenOwnerMessages = (
-  threads: Pick<Threads, "getThreadRecords">,
-  threadId: ThreadId,
-  runs: ReadonlyArray<OrchestrationV2Run>,
-  last: OrchestrationV2Run,
-) =>
-  nukoOpenMessages(threads, threadId, runs, last, "the owner's").pipe(
-    Effect.map(({ ofOwner }) => ofOwner),
-  );
-
 const quoted = ({ text }: Message, shown: number) =>
   `"${nukoClip(text.replace(/\s+/gu, " "), shown) || "(attachments only)"}"`;
 
@@ -405,13 +395,25 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
   if (run === undefined || !nukoWasCutShort(run)) return [];
   if (runs.some((later) => nukoContinues(later) === runId)) return [];
   const { ofOwner: open } = yield* nukoOpenMessages(threads, threadId, runs, run, "the owner's");
-  const ofOwner = open.filter(({ nukoCutsByAgents = 0 }) => nukoCutsByAgents < COMES_BACK_AT_MOST);
-  if (ofOwner.length === 0) return [];
+  if (open.length === 0) return [];
+  const openedBy = (message: Message) =>
+    runs.find(({ id, userMessageId }) => id === message.runId && userMessageId === message.id);
+  const ran = yield* runsWhoseTurnRan(
+    threads,
+    threadId,
+    open.flatMap((message) => openedBy(message)?.id ?? []),
+  );
+  const ofOwner = open.flatMap((message) => {
+    const opened = openedBy(message);
+    const neverReachedTheAgent = opened !== undefined && !ran.has(opened.id);
+    if (neverReachedTheAgent) return [message];
+    const { nukoCutsByAgents = 0 } = message;
+    return nukoCutsByAgents < COMES_BACK_AT_MOST
+      ? [{ ...message, nukoCutsByAgents: nukoCutsByAgents + 1 }]
+      : [];
+  });
   const byItem = new Map(
-    ofOwner.map((message) => [
-      IdAllocator.derive.userTurnItem({ messageId: message.id }),
-      { ...message, nukoCutsByAgents: (message.nukoCutsByAgents ?? 0) + 1 },
-    ]),
+    ofOwner.map((message) => [IdAllocator.derive.userTurnItem({ messageId: message.id }), message]),
   );
   const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunIds: [...new Set(ofOwner.flatMap((message) => message.runId ?? []))],
@@ -423,6 +425,18 @@ export const nukoUnansweredByAnAgentsStop = Effect.fn("Nuko.unansweredByAnAgents
     const unread = { inputIntent: "steer", status: "pending", completedAt: null } as const;
     return [{ message, item: { ...item, ...unread } }];
   });
+});
+
+export const nukoOpenOwnerMessages = Effect.fn("Nuko.openOwnerMessages")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  last: OrchestrationV2Run,
+) {
+  const { ofOwner } = yield* nukoOpenMessages(threads, threadId, runs, last, "the owner's");
+  if (ofOwner.length === 0 || !nukoWasCutShort(last)) return ofOwner;
+  const comeBack = yield* nukoUnansweredByAnAgentsStop(threads, threadId, last.id);
+  return ofOwner.filter(({ id }) => !comeBack.some(({ message }) => message.id === id));
 });
 
 export const nukoShowOpenOwnerMessages = Effect.fn("Nuko.showOpenOwnerMessages")(function* (

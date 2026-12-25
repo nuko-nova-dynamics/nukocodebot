@@ -41,8 +41,12 @@ export const nukoCopyBotTurn = (source: {
 });
 
 export const nukoOwnTurnOf = (
-  run: Pick<OrchestrationV2Run, "explicitQueue" | "nukoOwnTurnFrom">,
+  run: Pick<OrchestrationV2Run, "explicitQueue" | "nukoOwnTurnFrom" | "freshContext">,
+  message: { readonly nukoCutsByAgents?: number | undefined },
 ) => ({
+  ...(run.freshContext === true && message.nukoCutsByAgents === undefined
+    ? { freshContext: true as const }
+    : {}),
   ...(run.explicitQueue === true ? { explicitQueue: true as const } : {}),
   ...(run.nukoOwnTurnFrom === undefined ? {} : { nukoOwnTurnFrom: run.nukoOwnTurnFrom }),
 });
