@@ -8,7 +8,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { trustedContinuationSourceRunId } from "../botTurnNote.ts";
 import { workersBehindMessages } from "../constitution/carriedOrder.ts";
-import { OPEN_WORK_BY_OWNER, OPEN_WORK_NOT_OWNER } from "../openWork/openWorkStore.ts";
+import { OPEN_WORK_BY_OWNER } from "../openWork/openWorkStore.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 
 interface TurnRecords<E> {
@@ -52,7 +52,7 @@ export const ensureCardOrders = Effect.fn("NukoCardOrders.ensure")(function* (
       id
     )
     FROM nuko_open_work
-    WHERE COALESCE(job_by_owner, by_owner, ${OPEN_WORK_NOT_OWNER}) = ${OPEN_WORK_BY_OWNER}
+    WHERE COALESCE(job_by_owner, by_owner) = ${OPEN_WORK_BY_OWNER}
       AND task_body IS NULL
   `;
 });

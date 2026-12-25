@@ -1,5 +1,6 @@
 import { assert, beforeEach, it } from "@effect/vitest";
 import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -245,7 +246,7 @@ it.effect("a launch tells its order and asks for a name, and a wrong order can b
       const typed = { createdBy: "user", creationSource: "web" };
       const ordering = { ...typed, id: "message-order", text: "Fix the login test" };
       const news: Array<object> = [
-        { id: "message-news", createdBy: "agent", creationSource: "mcp", senderThreadId: worker },
+        { id: "message-news", createdBy: "agent", creationSource: "mcp", senderThreadId: worker, createdAt: DateTime.makeUnsafe(START) },
       ];
       const inTurn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
