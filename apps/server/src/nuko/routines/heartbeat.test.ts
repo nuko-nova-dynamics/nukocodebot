@@ -621,7 +621,7 @@ it.effect("a heartbeat needs Alex now for work he asked for that failed", () => 
 it.effect.each([
   { first: OPEN_WORK_BY_OWNER, second: OPEN_WORK_NOT_OWNER, raised: false },
   { first: OPEN_WORK_NOT_OWNER, second: OPEN_WORK_BY_OWNER, raised: true },
-])(
+] as const)(
   "a worker's failed second job needs Alex now only if he asked for that one: $raised",
   ({ first, second, raised }) => {
     const world = makeRoutineWorld();
