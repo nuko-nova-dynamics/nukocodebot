@@ -56,11 +56,12 @@ export const saveMergeAnswers = Effect.fn("Nuko.saveMergeAnswers")(function* (
     yield* sql`INSERT OR REPLACE INTO nuko_merge_answers ${sql.insert(rows)}`;
 });
 
-export const readMergeAnswers = (
+export const readMergeAnswers = Effect.fn("Nuko.readMergeAnswers")(function* (
   sql: SqlClient.SqlClient,
   { botThreadId, pullRequest, jobKey }: AnsweredFor,
-) =>
-  sql<{
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const rows = yield* sql<{
     readonly message_id: string;
     readonly means: OwnerAnswer["means"];
     readonly job: string | null;
@@ -68,16 +69,15 @@ export const readMergeAnswers = (
   }>`
     SELECT message_id, means, job, seems_about FROM nuko_merge_answers
     WHERE bot_thread_id = ${botThreadId} AND pull_request = ${pullRequest} AND job_key = ${jobKey}
-  `.pipe(
-    Effect.map((rows) =>
-      rows.map((row): OwnerAnswer => ({
-        messageId: row.message_id,
-        means: row.means,
-        ...(row.job === null ? {} : { job: row.job }),
-        ...(row.seems_about === null ? {} : { seemsAbout: row.seems_about }),
-      })),
-    ),
-  );
+      AND answered_at_ms >= ${now - KEPT_MS}
+  `;
+  return rows.map((row): OwnerAnswer => ({
+    messageId: row.message_id,
+    means: row.means,
+    ...(row.job === null ? {} : { job: row.job }),
+    ...(row.seems_about === null ? {} : { seemsAbout: row.seems_about }),
+  }));
+});
 
 export const joinAnswers = (
   messages: ReadonlyArray<OwnerMessage>,

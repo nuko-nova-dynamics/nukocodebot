@@ -2097,10 +2097,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const ownerMessagesOfJob: NonNullable<OpenWork["Service"]["ownerMessagesOfJob"]> = Effect.fn(
-    "OpenWork.ownerMessagesOfJob",
-  )(
-    function* (input) {
+  type JobInput = Parameters<NonNullable<OpenWork["Service"]["ownerMessagesOfJob"]>>[0];
+  const messagesOfJob = Effect.fn("OpenWork.messagesOfJob")(
+    function* (input: JobInput, listed: ReadonlySet<string>) {
       const urls = new Set(input.pullRequestUrls.map(pullRequestUrlKey));
       const bots = new Set<string>([input.botThreadId]);
       if (input.includeAllBots) {
@@ -2130,13 +2129,18 @@ const make = Effect.gen(function* () {
           job,
           order: pullRequestOrder(job, isBound(job) ? job : undefined, input.openedAtMs),
         }));
-      const jobKey = jobOrders
-        .map(({ job, order }) => {
-          const assignment = `${job.id}:${job.assignment_generation}`;
-          return order.job === "first" ? assignment : `${assignment}:${order.job}:${job.job_since}`;
-        })
-        .toSorted()
-        .join(" ");
+      const jobKey =
+        jobOrders.length === 0
+          ? `${[...workers].toSorted().join(" ")} ordered at ${input.orderedAtMs}`
+          : jobOrders
+              .map(({ job, order }) => {
+                const assignment = `${job.id}:${job.assignment_generation}`;
+                return order.job === "first"
+                  ? assignment
+                  : `${assignment}:${order.job}:${job.job_since}`;
+              })
+              .toSorted()
+              .join(" ");
       const pullRequest = input.pullRequestUrls.at(-1);
       const remembered =
         pullRequest === undefined
@@ -2150,8 +2154,13 @@ const make = Effect.gen(function* () {
       const holdsByItself = input.restsOnPassedWords === true;
       const heldIds = new Set(answered("holds", "unclear"));
       const answeredIds = new Set(answers.map(({ messageId }) => messageId));
-      const carried = holdsByItself ? [] : yield* messagesGivenTo(sql, ownThreadIds);
-      const carriers = yield* carriersOf(sql, [...answered("orders"), ...carried]);
+      const carried = new Set(yield* messagesGivenTo(sql, ownThreadIds));
+      const orders = answered("orders");
+      const followed = new Set([
+        ...orders.filter((id) => carried.has(id) || listed.has(id)),
+        ...(holdsByItself ? [] : carried),
+      ]);
+      const carriers = yield* carriersOf(sql, [...followed]);
       const threadIds = [...new Set([...ownThreadIds, ...carriers])];
       const passedOn = yield* readPassedOn(sql, holdsByItself ? threadIds : ownThreadIds);
       const senders = holdsByItself ? passedOn : yield* readPassedOn(sql, threadIds);
@@ -2265,6 +2274,9 @@ const make = Effect.gen(function* () {
         isEveryChatRead,
         jobKey,
         remembered,
+        notFollowed: orders.filter(
+          (id) => !followed.has(id) && messages.some((message) => message.id === id),
+        ),
         orderedIn: orderedJobs.map(orderedInTurn).find((turn) => turn.length > 0) ?? [],
         isOtherJob: (named: string) => {
           const url = pullRequestUrlKey(named);
@@ -2284,6 +2296,16 @@ const make = Effect.gen(function* () {
       ),
     ),
   );
+  const ownerMessagesOfJob: NonNullable<OpenWork["Service"]["ownerMessagesOfJob"]> = Effect.fn(
+    "OpenWork.ownerMessagesOfJob",
+  )(function* (input) {
+    const listed = new Set<string>();
+    for (;;) {
+      const found = yield* messagesOfJob(input, listed);
+      if (found === null || found.notFollowed.length === 0) return found;
+      for (const id of found.notFollowed) listed.add(id);
+    }
+  });
 
   const explainHolds: NonNullable<OpenWork["Service"]["explainHolds"]> = Effect.fn(
     "OpenWork.explainHolds",

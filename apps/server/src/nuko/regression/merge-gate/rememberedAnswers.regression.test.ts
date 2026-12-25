@@ -1,6 +1,8 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -249,6 +251,87 @@ describe("the answers a Bot gave in an earlier merge check", () => {
         const again = yield* world.checkWith(checkout);
         assert.isFalse(again.autoMerge);
         assert.deepStrictEqual(texts(again), [NO]);
+      }),
+    ),
+  );
+
+  // Regression for #524
+  it.effect("#524 for a message of another list do not widen the search", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const handed = (words: string) => ({ text: `The owner wrote: "${words}"` });
+        const other = "Repaint the terrace of the restaurant.";
+        yield* world.says("owner", wharf, "wharf-1", NO, pm(0, 30));
+        yield* world.says("owner", quay, "quay-1", other, pm(0, 40));
+        yield* world.says("owner", harbor, "turn-1", ORDER, pm(1));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-2", "The build passed.", pm(2));
+        yield* world.messages(checkout, "Menu", pm(2, 1), false, handed(ORDER));
+        yield* world.endTurn;
+        yield* world.says("report", quay, "quay-2", "The build passed.", pm(2, 10));
+        yield* world.sendsToAnothersWorker(menu, pm(2, 11), false, handed(other));
+        yield* world.says("report", wharf, "wharf-2", "Still running.", pm(2, 20));
+        yield* world.sendsToAnothersWorker(menu, pm(2, 21), false, { text: "Go on." }, wharf);
+        yield* world.endTurn;
+        const sql = yield* SqlClient.SqlClient;
+        const [stray] = yield* sql<{ readonly id: string }>`
+          SELECT message_id AS id FROM orchestration_v2_projection_messages
+          WHERE json_extract(payload_json, '$.text') = ${other}
+        `;
+        const isOrder = (text: string) =>
+          ({ means: text === ORDER ? "orders" : "nothing" }) as const;
+        const answers = yield* answersTo(world, isOrder);
+        const checked = yield* world.checkWith(checkout, [
+          ...answers,
+          { messageId: stray!.id, means: "orders" },
+        ]);
+        assert.deepStrictEqual(texts(checked), []);
+        assert.isTrue(checked.autoMerge);
+        assert.include(checked.reasons.join(" "), stray!.id);
+      }),
+    ),
+  );
+
+  // Regression for #524
+  it.effect("#524 end after 30 days, also when nothing else is saved", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureMergeAnswersTable(sql);
+      const of = { botThreadId: harbor, pullRequest: "https://example.test/pull/1", jobKey: "a" };
+      const answer = { messageId: "message-1", means: "nothing" } as const;
+      yield* saveMergeAnswers(sql, of, [answer]);
+      yield* TestClock.adjust("29 days");
+      assert.deepStrictEqual(yield* readMergeAnswers(sql, of), [answer]);
+      yield* TestClock.adjust("2 days");
+      assert.deepStrictEqual(yield* readMergeAnswers(sql, of), []);
+    }).pipe(provideSql),
+  );
+
+  // Regression for #524
+  it.effect("#524 of workers without an open work entry stay apart", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        yield* ordered(world, REMARK);
+        const service = yield* OpenWork;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM nuko_open_work`;
+        const keyOf = (worker: ThreadId, orderedAtMs: number) =>
+          Effect.map(
+            service.ownerMessagesOfJob!({
+              botThreadId: harbor,
+              workerThreadIds: [worker],
+              pullRequestUrls: ["https://example.test/pull/1"],
+              orderedAtMs,
+              includeAllBots: false,
+            }),
+            (found) => found!.jobKey,
+          );
+        const keys = yield* Effect.all([
+          keyOf(checkout, pm(1)),
+          keyOf(menu, pm(1)),
+          keyOf(checkout, pm(2)),
+        ]);
+        assert.strictEqual(new Set(keys).size, 3);
       }),
     ),
   );
