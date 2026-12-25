@@ -3,13 +3,17 @@ import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
-import { BotService } from "../bots/BotService.ts";
+import { BotService, potentiallyActiveGroupedSiblingsSql } from "../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import { bot, completeFixtureMilestone } from "../bots/BotService.testkit.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import { makeBotWakeBatch } from "./botWakeBatch.ts";
+import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
 
 const remoteEnv = EnvironmentId.make("env:remote");
 const localEnv = EnvironmentId.make("env:here");
@@ -310,6 +314,249 @@ it.effect(
           assert.strictEqual(orchestration.sent[2]!.threadId, botB.id);
         }),
       );
+    }).pipe(provideBots(orchestration, 15_000));
+  },
+);
+
+it.effect(
+  "2,000 settled grouped workers use nuko_projection_threads_group_idx with zero getThreadShell calls",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("thread:scale-bot", { botConfig: bot });
+    const loneWorker = orchestration.addThread("thread:scale-lone-1", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const loneWorker2 = orchestration.addThread("thread:scale-lone-2", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const loneWorker3 = orchestration.addThread("thread:scale-lone-3", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const loneWorker4 = orchestration.addThread("thread:scale-lone-4", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const bgSibling = orchestration.addThread("thread:scale-bg-sibling", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+      pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+    });
+    const shellCalls: Array<ThreadId> = [];
+    const countingThreads = Layer.effect(
+      ThreadManagementService.ThreadManagementService,
+      Effect.map(ThreadManagementService.ThreadManagementService, (inner) => ({
+        ...inner,
+        getThreadShell: (threadId) =>
+          Effect.sync(() => {
+            shellCalls.push(threadId);
+          }).pipe(Effect.andThen(inner.getThreadShell(threadId))),
+      })),
+    ).pipe(Layer.provide(orchestration.layer));
+    const countingOrchestration = {
+      ...orchestration,
+      layer: Layer.merge(orchestration.layer, countingThreads),
+    };
+    const nowIso = "2026-12-24T00:00:00.000Z";
+    const payload = JSON.stringify({ groupedUnderThreadId: leader.id });
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const bots = yield* BotService;
+      yield* runMigrations();
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let i = 0; i < 2_000; i += 1) {
+            const id = `thread:scale-settled-${i}`;
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, created_at, updated_at, payload_json
+              ) VALUES (
+                ${id}, 'project:a', ${id}, 'claudeAgent', 'full-access',
+                'default', ${nowIso}, ${nowIso}, ${payload}
+              )
+            `;
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_runs (
+                run_id, thread_id, ordinal, provider, status,
+                requested_at, completed_at, payload_json
+              ) VALUES (
+                ${`run:settled-${i}`}, ${id}, 1, 'claudeAgent', 'completed',
+                ${nowIso}, ${nowIso}, '{}'
+              )
+            `;
+          }
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode,
+              interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              ${leader.id}, 'project:a', ${leader.id}, 'claudeAgent', 'full-access',
+              'default', ${nowIso}, ${nowIso}, '{}'
+            )
+          `;
+          for (const extra of [loneWorker.id, loneWorker2.id, loneWorker3.id, bgSibling.id]) {
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_threads (
+                thread_id, project_id, title, default_provider, runtime_mode,
+                interaction_mode, created_at, updated_at, payload_json
+              ) VALUES (
+                ${extra}, 'project:a', ${extra}, 'claudeAgent', 'full-access',
+                'default', ${nowIso}, ${nowIso}, ${payload}
+              )
+            `;
+          }
+        }),
+      );
+
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN ${potentiallyActiveGroupedSiblingsSql(sql, leader.id, loneWorker.id)}
+      `;
+      const planText = plan.map((row) => row.detail).join(" | ");
+      assert.include(planText, "nuko_projection_threads_group_idx");
+      assert.notInclude(planText, "SCAN t");
+
+      shellCalls.length = 0;
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("scale-lone-1", loneWorker.id));
+      assert.lengthOf(orchestration.sent, 1);
+      const settledCalls = shellCalls.filter((id) => id.startsWith("thread:scale-settled-"));
+      assert.lengthOf(settledCalls, 0);
+
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+        ) VALUES (
+          'run:queued-sib', ${bgSibling.id}, 1, 'claudeAgent', 'queued', ${nowIso}, '{}'
+        )
+      `;
+      shellCalls.length = 0;
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("scale-lone-2", loneWorker2.id));
+      assert.lengthOf(orchestration.sent, 1);
+      assert.lengthOf(
+        shellCalls.filter((id) => id.startsWith("thread:scale-settled-")),
+        0,
+      );
+      assert.isFalse(shellCalls.includes(bgSibling.id));
+
+      yield* TestClock.adjust("15 seconds");
+      yield* bots.flushWakeBatches();
+      assert.lengthOf(orchestration.sent, 2);
+
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET status = 'completed', completed_at = ${nowIso}
+        WHERE run_id = 'run:queued-sib'
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_threads (
+          provider_thread_id, thread_id, provider, status, updated_at, payload_json
+        ) VALUES (
+          'pt:bg-sib', ${bgSibling.id}, 'claudeAgent', 'idle', ${nowIso},
+          '{"pendingBackgroundTasks":[{"taskId":"sub-1","kind":"subagent"}]}'
+        )
+      `;
+      shellCalls.length = 0;
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("scale-lone-3", loneWorker3.id));
+      assert.lengthOf(orchestration.sent, 2);
+      assert.lengthOf(
+        shellCalls.filter((id) => id.startsWith("thread:scale-settled-")),
+        0,
+      );
+      assert.isTrue(shellCalls.includes(bgSibling.id));
+
+      yield* TestClock.adjust("15 seconds");
+      yield* bots.flushWakeBatches();
+      assert.lengthOf(orchestration.sent, 3);
+
+      bgSibling.pendingBackgroundTasks = [];
+      yield* sql`DROP TABLE orchestration_v2_projection_subagents`;
+      shellCalls.length = 0;
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("scale-lone-4", loneWorker4.id));
+      assert.lengthOf(orchestration.sent, 3);
+      assert.deepStrictEqual(
+        shellCalls.filter((id) => id !== loneWorker4.id && id !== leader.id),
+        [],
+      );
+    }).pipe(provideBots(countingOrchestration, 15_000));
+  },
+);
+
+it.effect(
+  "another open nuko_open_work row keeps the 15s window while only the ending worker's own row flushes immediately",
+  () => {
+    const orchestration = makeOrchestration();
+    const leader = orchestration.addThread("thread:ow-bot", { botConfig: bot });
+    const w1 = orchestration.addThread("thread:ow-w1", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const w2 = orchestration.addThread("thread:ow-w2", {
+      groupedUnderThreadId: leader.id,
+      activeRunId: null,
+    });
+    const nowIso = "2026-12-24T00:00:00.000Z";
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const bots = yield* BotService;
+      yield* ensureOpenWorkTable(sql);
+
+      yield* sql`
+        INSERT INTO nuko_open_work (
+          id, bot_thread_id, environment_id, thread_id, title, state,
+          started_at, changed_at, ended_at, last_activity_at
+        ) VALUES
+          ('ow:other', ${leader.id}, '', 'thread:ow-other', 'Other worker', 'running',
+            ${nowIso}, ${nowIso}, NULL, ${nowIso}),
+          ('ow:w1', ${leader.id}, '', ${w1.id}, 'Worker 1', 'running',
+            ${nowIso}, ${nowIso}, NULL, ${nowIso})
+      `;
+
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("ow-1", w1.id));
+      assert.lengthOf(orchestration.sent, 0);
+
+      yield* TestClock.adjust("15 seconds");
+      yield* bots.flushWakeBatches();
+      assert.lengthOf(orchestration.sent, 1);
+
+      yield* sql`
+        UPDATE nuko_open_work
+        SET state = 'ended', ended_at = ${nowIso}
+        WHERE id IN ('ow:other', 'ow:w1')
+      `;
+      yield* sql`
+        INSERT INTO nuko_open_work (
+          id, bot_thread_id, environment_id, thread_id, title, state,
+          started_at, changed_at, ended_at, last_activity_at
+        ) VALUES
+          ('ow:closed', ${leader.id}, '', 'thread:ow-closed', 'Closed', 'closed',
+            ${nowIso}, ${nowIso}, NULL, ${nowIso}),
+          ('ow:w2', ${leader.id}, '', ${w2.id}, 'Worker 2', 'running',
+            ${nowIso}, ${nowIso}, NULL, ${nowIso})
+      `;
+
+      yield* bots.handleMilestone(yield* completeFixtureMilestone("ow-2", w2.id));
+      assert.lengthOf(orchestration.sent, 2);
+      assert.include(orchestration.sent[1]!.text, w2.id);
+
+      const soloLinked = linkedWorker("ow-linked");
+      yield* bots.addWatch(leader.id, { ...soloLinked, reason: "launched" });
+      yield* sql`
+        UPDATE nuko_open_work SET state = 'ended', ended_at = ${nowIso} WHERE id = 'ow:w2'
+      `;
+      yield* sql`
+        INSERT INTO nuko_open_work (
+          id, bot_thread_id, environment_id, thread_id, title, state,
+          started_at, changed_at, ended_at, last_activity_at
+        ) VALUES
+          ('ow:linked-self', ${leader.id}, ${remoteEnv}, ${soloLinked.threadId}, 'Linked solo',
+            'running', ${nowIso}, ${nowIso}, NULL, ${nowIso})
+      `;
+      yield* wakeLinkedEnd(bots, leader.id, "ow-linked", "run:ow-linked-1");
+      assert.lengthOf(orchestration.sent, 3);
+      assert.include(orchestration.sent[2]!.text, "<ow-linked:run:ow-linked-1>");
     }).pipe(provideBots(orchestration, 15_000));
   },
 );
