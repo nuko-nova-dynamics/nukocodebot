@@ -1,5 +1,5 @@
 import { assert, beforeEach, describe, it } from "@effect/vitest";
-import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -7,6 +7,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadPullRequestKeyOf } from "../../../sourceControl/threadPullRequests.ts";
+import { ensureBotWakeBatch } from "../../botWakeBatch.ts";
 import { nukoPropagateRuleBundleAroundLaunch } from "../../constitution/propagate.ts";
 import {
   activeConstitutionStore,
@@ -245,23 +246,35 @@ describe("a worker's second job", () => {
 
   // Regression for #458
   it.effect("#458 lends no permission of another job to a worker started from its updates", () =>
-    Effect.forEach([false, true], (isReadAfterTheNextOrder) =>
+    Effect.forEach(["in time", "late", "late, in a wake"], (arrives) =>
       play((world) =>
         Effect.gen(function* () {
           yield* job(world, 3, "owner");
           yield* settles;
           yield* job(world, 4, "nobody");
-          if (isReadAfterTheNextOrder) {
+          if (arrives !== "in time") {
             yield* settles;
             yield* job(world, 5, "owner");
           }
-          yield* world.says("bot", harbor, "turn-6", "Found one.", pm(4, 30), {
-            senderThreadId: checkout,
-          });
+          if (arrives === "late, in a wake") {
+            const sql = yield* SqlClient.SqlClient;
+            yield* ensureBotWakeBatch(sql);
+            yield* sql`
+              INSERT INTO nuko_bot_wakes (wake_key, bot_thread_id, text, notification_json,
+                queued_at, batch_id, subject_key)
+              VALUES ('end', ${harbor}, '', '{}', ${pm(4, 30)}, 'held', ${`["env-home","${checkout}"]`})
+            `;
+            yield* world.says("report", harbor, "turn-6", "It ended.", pm(6), {
+              id: MessageId.make("bot-wake:held"),
+            });
+          } else
+            yield* world.says("bot", harbor, "turn-6", "Found one.", pm(4, 30), {
+              senderThreadId: checkout,
+            });
           yield* world.messages(menu, "Fix the finding", pm(6, 1));
           yield* world.endTurn;
           const checked = yield* world.check(menu, undefined, nothing);
-          assert.strictEqual(verdict(checked), ASKS, `${isReadAfterTheNextOrder}`);
+          assert.strictEqual(verdict(checked), ASKS, arrives);
         }),
       ),
     ),
