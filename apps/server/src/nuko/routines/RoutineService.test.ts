@@ -439,7 +439,12 @@ const inbox = Effect.fn(function* (
   );
   return {
     task,
-    receive: (text: string, relayDeliveryId?: string, query = "") => {
+    receive: (
+      text: string,
+      relayDeliveryId?: string,
+      query = "",
+      headers: Readonly<Record<string, string>> = {},
+    ) => {
       const bodyText = JSON.stringify({ text });
       return scheduled
         .triggerWebhook({
@@ -448,7 +453,7 @@ const inbox = Effect.fn(function* (
           method: "POST",
           path: `/api/hooks/${task.id}`,
           query,
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", ...headers },
           body: new TextEncoder().encode(bodyText),
           bodyText,
           ...(relayDeliveryId === undefined ? {} : { relayDeliveryId }),
@@ -592,6 +597,64 @@ it.effect.each(["completed", "failed"] as const)(
     ).pipe(Effect.provide(SqlitePersistence.layerMemory));
   },
 );
+
+it.effect.each([
+  ["names the header", "Check {{headers.x-deploy-id}}: {{body.text}}", 1],
+  ["names the header and shows every header", "Check {{headers.x-deploy-id}} {{request}}", 1],
+  ["shows every header", "Check {{request}}", 0],
+] as const)(
+  "an event that differs in a header is news when the routine's prompt %s",
+  ([, prompt, news]) => {
+    const world = makeRoutineWorld();
+    return onServer(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const { receive } = yield* inbox(undefined, undefined, prompt);
+        const told = Effect.fnUntraced(function* (deploy: string, delivery: string) {
+          const before = world.sent.length;
+          const headers = { "x-deploy-id": deploy, "x-delivery": delivery };
+          yield* receive("The deploy ended.", undefined, "", headers);
+          const threadId = world.launched.at(-1)!.threadId!;
+          const ended = world.finishRun(threadId, "completed", "A deploy failed.");
+          yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+          yield* TestClock.adjust("1 minute");
+          return world.sent.length - before;
+        });
+        assert.strictEqual(yield* told("41", "a"), 1);
+        assert.strictEqual(yield* told("42", "b"), news);
+        assert.strictEqual(yield* told("42", "c"), 0, "the same event, sent again");
+      }),
+    ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect("the same value in another named header is a new event, after an edit too", () => {
+  const world = makeRoutineWorld();
+  return onServer(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const named = "{{headers.x-build-id}} {{headers.x-deploy-id}}";
+      const { task, receive } = yield* inbox(undefined, undefined, `Check ${named}`);
+      const told = Effect.fnUntraced(function* (headers: Readonly<Record<string, string>>) {
+        const before = world.sent.length;
+        yield* receive("The deploy ended.", undefined, "", headers);
+        const threadId = world.launched.at(-1)!.threadId!;
+        const ended = world.finishRun(threadId, "completed", "A deploy failed.");
+        yield* routines.handleRunSettled({ threadId, runId: ended.id, outcome: "completed" });
+        yield* TestClock.adjust("1 minute");
+        return world.sent.length - before;
+      });
+      assert.strictEqual(yield* told({ "x-build-id": "42" }), 1);
+      assert.strictEqual(yield* told({ "x-deploy-id": "42", "x-delivery": "a" }), 1);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE scheduled_tasks SET prompt = ${`Look at {{request}} ${named}`}
+        WHERE task_id = ${task.id}`;
+      assert.strictEqual(yield* told({ "x-deploy-id": "42", "x-delivery": "b" }), 0);
+    }),
+  ).pipe(Effect.provide(SqlitePersistence.layerMemory));
+});
 
 it.effect.each(["body.password", "headers.x-hmac", "body.sessionCookie"])(
   "a wake shows no credential of its event, from the query or the prompt: %s",
