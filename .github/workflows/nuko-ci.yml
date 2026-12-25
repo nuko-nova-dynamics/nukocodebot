@@ -101,8 +101,9 @@ jobs:
           BASE_REF: origin/${{ github.base_ref }}
           CHECK_CHANGED_TIMEOUT: "5400" # seconds for one step, in place of 900
           # Leaves out the test files that Test, Test Web and Test Server run on this change. `Check`
-          # requires those jobs, so this needs `Check` to stay a required check on main.
-          NUKO_SPLIT_TEST_JOBS: "1"
+          # requires those jobs, so this needs `Check` to stay a required check on main. Only for the
+          # events that start ci.yml: after a new base branch (`edited`), its jobs do not run again.
+          NUKO_SPLIT_TEST_JOBS: ${{ contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action) && '1' || '0' }}
         run: vp run check:changed "$BASE_REF" --compact
 
   regression-suite:

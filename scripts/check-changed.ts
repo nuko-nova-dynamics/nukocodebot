@@ -394,7 +394,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
   if (ci.startsWith("nuko-nightly-")) process.umask(0o022); // nuko: tests expect CI's umask, not the service's 077
   const prBody = Option.getOrElse(yield* Config.option(Config.String("NUKO_PR_BODY")), () => ""); // nuko: regression guard waivers
-  const splitJobs = Option.isSome(yield* Config.option(Config.String("NUKO_SPLIT_TEST_JOBS"))); // nuko: GitHub's lint leaves out the tests its split jobs run
+  const splitJobs = Option.contains(
+    yield* Config.option(Config.String("NUKO_SPLIT_TEST_JOBS")),
+    "1",
+  ); // nuko: GitHub's lint leaves out the tests its split jobs run
   const hashFiles = Effect.fn("checkChanged.hashFiles")(function* (
     fileList: ReadonlyArray<string>,
     prefix?: Uint8Array,

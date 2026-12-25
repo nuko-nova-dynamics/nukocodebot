@@ -97,6 +97,14 @@ describe("tests that lint leaves to the split jobs", () => {
     for (const name of SPLIT_TEST_JOBS) expect(job(name)).not.toContain("continue-on-error");
   });
 
+  it("leaves tests out only on the events that start the split jobs", () => {
+    expect(ci).toMatch(/^on:\n {2}pull_request:\n {2}push:\n/m);
+    const defaults = `contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action)`;
+    expect(workflow("nuko-ci.yml").match(/NUKO_SPLIT_TEST_JOBS: .*/g)).toEqual([
+      `NUKO_SPLIT_TEST_JOBS: \${{ ${defaults} && '1' || '0' }}`,
+    ]);
+  });
+
   it("fails Check when a split job did not pass", () => {
     const check = job("check");
     expect(check).toContain("name: Check\n    if: ${{ always() }}\n");
