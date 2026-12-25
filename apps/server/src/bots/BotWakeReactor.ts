@@ -15,11 +15,14 @@ import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
+import { MemoryGuardThreadsRef } from "../nuko/memoryGuard.ts";
+import { makeMemoryGuardThreads } from "../nuko/memoryGuardThreads.ts";
 import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
 import { makeLaunchEffectWatcher } from "../nuko/constitution/verifyEffect.ts"; // nuko:
 import { NUKO_WAKE_MILESTONES, nukoBackfillApprovalLapses } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
+import { makeNukoStoreOldTexts } from "../nuko/oldTexts.ts";
 import {
   ensureUserDeliveryOutboxTable,
   makeNukoUserDeliveryProcessor,
@@ -137,7 +140,8 @@ const make = Effect.gen(function* () {
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine);
   const nukoSafetyStops = makeNukoSafetyStopTeller({ projections, threads: threadManagement, sql });
-  // nuko: wakes watching Bots once when a local worker's active run goes quiet.
+  // nuko: ranks threads for the memory guard, and wakes watching Bots once when a local worker's active run goes quiet.
+  (yield* MemoryGuardThreadsRef).current = makeMemoryGuardThreads(threadManagement);
   const nukoWorkerStall = makeLocalWorkerStallWatcher({
     bots,
     projections,
@@ -219,6 +223,10 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true })),
     );
     yield* forkParked(nukoChatLine.backfill().pipe(Effect.ignoreCause({ log: true }))); // nuko:
+    if (Option.isSome(sql))
+      yield* forkParked(
+        makeNukoStoreOldTexts(sql.value, projections)().pipe(Effect.ignoreCause({ log: true })),
+      );
     // nuko: ensure outbox table and drain any unconfirmed Bot-to-user replies from before restart.
     if (Option.isSome(sql) && nukoUserDelivery !== null) {
       yield* forkParked(

@@ -115,6 +115,7 @@ export const world = (input: {
   const sent: Array<Send> = [];
   const toldBot: Array<Send & { readonly runId?: RunId }> = [...(input.toldBot ?? [])];
   const threads = {
+    nukoTellWhoWaits: () => Effect.succeed(false),
     getThreadShell: (threadId: ThreadId) =>
       threadId === input.unreadable
         ? Effect.fail("database is locked")

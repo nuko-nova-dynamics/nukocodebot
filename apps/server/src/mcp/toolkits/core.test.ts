@@ -565,46 +565,54 @@ const historyReads = (
 };
 
 // nuko: an edit keeps who sent the message, so an agent's words would read as Alex's.
-it.effect("t3_queue edit refuses a queued message Alex wrote, and cancel still works", () => {
-  const dispatched: Array<{ readonly type?: string }> = [];
-  const previousOwner = nukoOwner();
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const call = (args: Record<string, unknown>) =>
-      server
-        .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-    setNukoOwner({ name: "Alex", pronouns: "he" });
-    const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
-    expect(edited.isError).toBe(true);
-    expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
-    setNukoOwner({ name: "Alex", pronouns: "they" });
-    const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
-    expect(editedForAlex.isError).toBe(true);
-    expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
-    expect(dispatched).toEqual([]);
-    const cancelled = yield* call({ action: "cancel" });
-    expect(cancelled.isError).not.toBe(true);
-    expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
-  }).pipe(
-    Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
-    Effect.provide(
-      layerThreadServer({
-        seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
-        wrapThreads: () =>
-          historyReads([], {
-            attachments: [],
-            dispatched,
-            createdBy: "user",
-            creationSource: "web",
-          }),
-      }),
-    ),
-  );
-});
+it.effect(
+  "t3_queue refuses to edit what Alex wrote, and sends it on as an agent, not as Alex",
+  () => {
+    const dispatched: Array<{ readonly type?: string }> = [];
+    const previousOwner = nukoOwner();
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (args: Record<string, unknown>) =>
+        server
+          .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      setNukoOwner({ name: "Alex", pronouns: "he" });
+      const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
+      expect(edited.isError).toBe(true);
+      expect(JSON.stringify(edited.content)).toContain("Alex wrote this queued message");
+      setNukoOwner({ name: "Alex", pronouns: "they" });
+      const editedForAlex = yield* call({ action: "edit", text: "Yes, merge it." });
+      expect(editedForAlex.isError).toBe(true);
+      expect(JSON.stringify(editedForAlex.content)).toContain("Alex wrote this queued message");
+      expect(dispatched).toEqual([]);
+      const cancelled = yield* call({ action: "cancel" });
+      expect(cancelled.isError).not.toBe(true);
+      expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
+      yield* call({ action: "promote_to_steer", targetRunId: "run:running" });
+      expect(dispatched.at(-1)).toMatchObject({
+        type: "queued-message.promote-to-steer",
+        nukoBy: "agent",
+      });
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => setNukoOwner(previousOwner))),
+      Effect.provide(
+        layerThreadServer({
+          seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+          wrapThreads: () =>
+            historyReads([], {
+              attachments: [],
+              dispatched,
+              createdBy: "user",
+              creationSource: "web",
+            }),
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];

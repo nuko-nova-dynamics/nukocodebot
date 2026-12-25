@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -19,12 +20,33 @@ export const nukoSharedRules = (added: ReadonlyArray<string>) => cardRules(added
 const addedBy = (row: Pick<ProposalRow, "base_text" | "proposed_text">) =>
   lineDiff(lines(row.base_text), lines(row.proposed_text)).added;
 
+const ruleProposalIndexReady = new WeakSet<SqlClient.SqlClient>();
+
+const ensureRuleProposalIndex = (sql: SqlClient.SqlClient) =>
+  ruleProposalIndexReady.has(sql)
+    ? Effect.void
+    : sql`
+        CREATE INDEX IF NOT EXISTS nuko_memory_saves_rule_proposal
+        ON nuko_memory_saves (rule_proposal_id)
+        WHERE rule_proposal_id IS NOT NULL AND status != 'removed'
+      `.pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            ruleProposalIndexReady.add(sql);
+          }),
+        ),
+        Effect.asVoid,
+      );
+
 export const ensureRuleCopies = Effect.fn("RuleCopies.ensure")(function* (
   sql: SqlClient.SqlClient,
   hindsightBank: string | undefined,
 ) {
   const columns = yield* sql<{ name: string }>`PRAGMA table_info(nuko_memory_saves)`;
-  if (columns.some(({ name }) => name === "rule_proposal_id")) return;
+  if (columns.some(({ name }) => name === "rule_proposal_id")) {
+    yield* ensureRuleProposalIndex(sql);
+    return;
+  }
   const hasTable = (table: string) =>
     sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${table}`.pipe(
       Effect.map((rows) => rows.length > 0),
@@ -109,6 +131,7 @@ export const ensureRuleCopies = Effect.fn("RuleCopies.ensure")(function* (
       });
     }),
   );
+  yield* ensureRuleProposalIndex(sql);
 });
 
 export const makeRuleCopies = <E>(options: {
@@ -208,16 +231,22 @@ export const makeRuleCopies = <E>(options: {
 
   const oneAtATime = Semaphore.makeUnsafe(1);
   const forgetRetired = Effect.gen(function* () {
-    const copies = yield* sql<Pick<SaveRow, "save_id">>`
-      SELECT save_id FROM nuko_memory_saves
+    yield* ensureRuleProposalIndex(sql);
+    const copies = yield* sql<Pick<SaveRow, "save_id" | "text">>`
+      SELECT save_id, text FROM nuko_memory_saves
       WHERE rule_proposal_id IS NOT NULL AND status != 'removed'
-    `;
-    for (const { save_id } of copies) {
-      const row = yield* findSave(sql, save_id);
-      const isRetired = row?.text
-        .split("\n")
-        .some((rule) => activeConstitutionStore().isTombstonedRule(rule));
-      if (row === null || isRetired !== true) continue;
+    `.pipe(NodeSqliteClient.readOnly);
+    const store = activeConstitutionStore();
+    for (const copy of copies) {
+      if (!copy.text.split("\n").some((rule) => store.isTombstonedRule(rule))) continue;
+      const row = yield* findSave(sql, copy.save_id);
+      if (
+        row === null ||
+        row.status === "removed" ||
+        !row.text.split("\n").some((rule) => store.isTombstonedRule(rule))
+      ) {
+        continue;
+      }
       yield* giveRulesInForceTheirOwnCopy(row).pipe(
         Effect.andThen(removeSave(row)),
         Effect.ignoreCause({ log: true }),

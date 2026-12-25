@@ -5472,6 +5472,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${filter?.turnItemRunIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, filter.turnItemRunIds)}
       `;
 
+    // nuko: for some types of a few runs, SQLite takes the type index and fetches every message of the
+    // thread to compare its run. This index holds the run and the type, so nothing else is fetched.
+    // Only for messages and notices: every other type, and live items, keep the plan they had.
+    const nukoManyPerThread = new Set(["user_message", "assistant_message", "notification"]);
+    const nukoSeeksRuns = (filter: ProjectionRecordFilter | undefined) =>
+      filter?.turnItemTypes?.some((type) => nukoManyPerThread.has(type)) === true &&
+      filter.turnItemStatuses?.includes("completed") !== false &&
+      filter.turnItemNodeIds === undefined &&
+      (filter.turnItemRunId !== undefined ||
+        (filter.turnItemRunIds !== undefined && !filter.turnItemRunIds.includes(null)));
+
     const turnItemMatch = (threadId: ThreadId, filter: ProjectionRecordFilter | undefined) => sql`
       ${threadColumn(filter?.turnItemNodeIds)} = ${threadId}
         ${turnItemPredicates(threadId, filter)}
@@ -6033,9 +6044,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   filter?.turnItemRunIds === undefined
                     ? sql`WHERE ${turnItemMatch(threadId, filter)}`
                     : // Matches on the type/status or run index and fetches only those payloads. Sorted, SQLite would walk the thread by ordinal instead.
+                      // nuko: `nukoSeeksRuns` names the reads that must take the run index.
                       sql`WHERE rowid IN (
                     SELECT rowid FROM orchestration_v2_projection_turn_items
+                    ${nukoSeeksRuns(filter) ? sql`INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx` : sql``}
                     WHERE ${turnItemMatch(threadId, filter)}
+                    ${nukoSeeksRuns(filter) ? sql`AND inline_work_output >= 0` : sql``}
                   )`
                 }
                 ORDER BY ordinal ASC, turn_item_id ASC
@@ -8013,7 +8027,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN (item.type = 'user_message' AND json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer'))
-                      OR (item.type = 'notification' AND json_extract(item.payload_json, '$.source.kind') = 'system' AND json_extract(item.payload_json, '$.source.launchedThreadId') IS NOT NULL)
+                      OR (item.type = 'notification' AND json_extract(item.payload_json, '$.source.kind') IS NOT 'delegated_task') -- nuko: any notice, on a Bot
                     ELSE 0 END
               `;
             case "delegated-completions":
@@ -10456,6 +10470,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           AND archived_at IS NULL
+          AND json_valid(payload_json) -- nuko: selects nuko_projection_threads_bots_idx
           AND json_extract(payload_json, '$.botConfig') IS NOT NULL
           AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
         ORDER BY created_at ASC`.pipe(

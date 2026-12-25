@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   CommandId,
@@ -47,7 +48,6 @@ export const BOT_RELAY_TTL_MS = 24 * 60 * 60_000;
 const RELAY_CALL_TIMEOUT = "15 seconds";
 /** Keep pulling briefly after a watch ends so a worker's final t3_bot_message is still collected. */
 export const BOT_RELAY_WATCH_GRACE_MS = 60_000;
-export const BOT_RELAY_DRAIN_REFRESH_MS = 30_000;
 export const BOT_RELAY_ROSTER_CACHE_TTL_MS = 60_000;
 export const BOT_RELAY_DRAIN_POLL_INITIAL_MS = 30_000;
 export const BOT_RELAY_DRAIN_POLL_MAX_MS = 5 * 60_000;
@@ -404,7 +404,7 @@ export const nukoTellLostRelays = Effect.fn("Nuko.tellLostRelays")(function* (
     LEFT JOIN auth_sessions AS link ON link.session_id = waiting.session_id
     WHERE waiting.created_at < ${cutoff} OR link.session_id IS NULL
       OR link.revoked_at IS NOT NULL OR unixepoch(link.expires_at, 'subsec') * 1000 <= ${now}
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   for (const row of lost) {
     const told = yield* nukoTellRelayLost(threads, {
       id: yield* relayNoticeId(row.peer_environment_id, row.session_id, row),
@@ -1119,7 +1119,6 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
   let rosterGeneration = 0;
   let rosterLoadsInFlight = 0;
   let drainRows: Map<string, DrainRowState> | undefined;
-  let lastActiveRefreshMs = -Infinity;
   let hasRecordedWatches = false;
   const peerSyncState = new Map<EnvironmentId, PeerSyncState>();
   // In-memory fallback when no SqlClient is provided (unit tests).
@@ -1277,26 +1276,20 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           }>`
             SELECT peer_environment_id, worker_thread_id, active, last_seen_ms
             FROM nuko_bot_relay_drain
-          `.pipe(Effect.option);
+          `.pipe(NodeSqliteClient.readOnly, Effect.option);
           if (Option.isNone(loaded)) return undefined;
           const map = new Map<string, DrainRowState>();
-          let minActiveLastSeen = Infinity;
           for (const row of loaded.value) {
             const env = EnvironmentId.make(row.peer_environment_id);
             const threadId = ThreadId.make(row.worker_thread_id);
-            const active = row.active !== 0;
             map.set(drainKey(env, threadId), {
               env,
               threadId,
-              active,
+              active: row.active !== 0,
               lastSeenMs: row.last_seen_ms,
             });
-            if (active && row.last_seen_ms < minActiveLastSeen) {
-              minActiveLastSeen = row.last_seen_ms;
-            }
           }
           drainRows = map;
-          lastActiveRefreshMs = minActiveLastSeen === Infinity ? -Infinity : minActiveLastSeen;
           return map;
         });
 
@@ -1332,41 +1325,7 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           hasExpiredDraining = true;
         }
       }
-      const needsActiveRefresh =
-        nextActive.size > 0 &&
-        (now < lastActiveRefreshMs || now - lastActiveRefreshMs >= BOT_RELAY_DRAIN_REFRESH_MS);
-
-      if (
-        addedOrReactivated.length === 0 &&
-        deactivated.length === 0 &&
-        !hasExpiredDraining &&
-        !needsActiveRefresh
-      ) {
-        return buildByEnv(rows.values());
-      }
-
-      if (
-        addedOrReactivated.length === 0 &&
-        deactivated.length === 0 &&
-        !hasExpiredDraining &&
-        needsActiveRefresh
-      ) {
-        const refreshed = yield* sql`
-          UPDATE nuko_bot_relay_drain
-          SET last_seen_ms = ${now}
-          WHERE active = 1
-        `.pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-        if (refreshed) {
-          for (const existing of rows.values()) {
-            if (existing.active) existing.lastSeenMs = now;
-          }
-          lastActiveRefreshMs = now;
-        } else {
-          drainRows = undefined;
-        }
+      if (addedOrReactivated.length === 0 && deactivated.length === 0 && !hasExpiredDraining) {
         return buildByEnv(rows.values());
       }
 
@@ -1387,13 +1346,6 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
                 VALUES (${env}, ${threadId}, 1, ${now})
                 ON CONFLICT(peer_environment_id, worker_thread_id)
                 DO UPDATE SET active = 1, last_seen_ms = excluded.last_seen_ms
-              `;
-            }
-            if (needsActiveRefresh && nextActive.size > addedOrReactivated.length) {
-              yield* sql`
-                UPDATE nuko_bot_relay_drain
-                SET last_seen_ms = ${now}
-                WHERE active = 1
               `;
             }
             if (hasExpiredDraining) {
@@ -1419,16 +1371,6 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
       for (const [env, threadId] of addedOrReactivated) {
         rows.set(drainKey(env, threadId), { env, threadId, active: true, lastSeenMs: now });
         resetPeerBackoff(env);
-      }
-      if (needsActiveRefresh) {
-        for (const row of rows.values()) {
-          if (row.active) row.lastSeenMs = now;
-        }
-        lastActiveRefreshMs = now;
-      } else if (nextActive.size === 0) {
-        lastActiveRefreshMs = -Infinity;
-      } else if (lastActiveRefreshMs === -Infinity) {
-        lastActiveRefreshMs = now;
       }
       if (hasExpiredDraining) {
         for (const [key, row] of rows) {
@@ -1496,7 +1438,6 @@ export const makeBotRelaySyncer = (deps: BotRelayPollerDeps) => {
           active: true,
           lastSeenMs: now,
         });
-        if (lastActiveRefreshMs === -Infinity) lastActiveRefreshMs = now;
       } else if (!saved) {
         drainRows = undefined;
       }

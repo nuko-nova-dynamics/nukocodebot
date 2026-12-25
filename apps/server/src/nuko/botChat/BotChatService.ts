@@ -19,6 +19,7 @@ import {
   type NukoQuestionDismissInput,
   type NukoSidebarLayout,
 } from "@t3tools/contracts/nuko/botChat";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -1603,6 +1604,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       }).pipe(oneAtATime(botThreadId));
     }),
     waiting: listWaitingSharedRows(sql).pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),
     ),
@@ -1635,7 +1637,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
         Effect.mapError(unreadable),
       ),
     offered: subjectHeldSince.pipe(
-      Effect.flatMap((since) => listOfferedSubjectRows(sql, since)),
+      Effect.flatMap((since) => listOfferedSubjectRows(sql, since).pipe(NodeSqliteClient.readOnly)),
       Effect.flatMap(Effect.forEach(withoutPrivateReason)),
       Effect.map((rows) => rows.map(storedOf)),
       Effect.mapError(unreadable),

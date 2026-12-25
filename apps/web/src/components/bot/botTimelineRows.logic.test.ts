@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { botChatRunIds } from "@t3tools/contracts/bots";
 import { nukoBotGroupKey, nukoBotGroupMemberKey } from "@t3tools/contracts/nuko/botGroupChat";
+import type { NukoShows } from "@t3tools/contracts/nuko/botTurnNote";
 import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
@@ -16,6 +17,7 @@ import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logi
 import {
   BOT_TIMELINE_WINDOW_SIZE,
   deriveBotPeerConversations,
+  deriveBotPeerConversationsFromItems,
   deriveBotTimelineRows,
   windowBotTimelineRows,
 } from "./botTimelineRows.logic";
@@ -44,6 +46,12 @@ const message = (
   },
 });
 
+const decided = (entry: TimelineEntry, nukoShows: NukoShows): TimelineEntry => {
+  if (entry.kind !== "message") throw new Error("expected a message");
+  const item = { type: "assistant_message", runId: entry.message.runId, nukoShows };
+  return { ...entry, projectedItem: { item } } as TimelineEntry;
+};
+
 const work = (
   id: string,
   second: number,
@@ -65,6 +73,11 @@ const chatRows = (...args: Parameters<typeof deriveBotTimelineRows>) => {
   expect(rows.at(-1)?.kind).toBe("bot-presence");
   return rows.slice(0, -1);
 };
+
+const chatIds = (timelineEntries: TimelineEntry[]) =>
+  chatRows({ timelineEntries, isWorking: false }, { text: "Hi", createdAt: at(0) })
+    .map((row) => row.id)
+    .filter((id) => id !== "bot-greeting");
 
 const presenceOf = (rows: ReturnType<typeof deriveBotTimelineRows>) => {
   const row = rows.at(-1);
@@ -141,33 +154,37 @@ describe("deriveBotTimelineRows", () => {
     expect(greeted.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
   });
 
-  it("shows the full answer above the closing line when the Bot only saved a note in between", () => {
-    const shown = (toolName: string) => {
-      const item = { type: "dynamic_tool", status: "completed", runId, toolName };
-      const timelineEntries = [
-        message("ask", "user", 1),
-        message("answer", "assistant", 2, "The plumber comes on Tuesday at 9."),
-        work("tool", 3, { projectedItem: { item } as never }),
-        message("closing", "assistant", 4, "Saved that."),
-      ];
-      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
-    };
-    expect(shown("mcp__t3-code__t3_bot_note_write")).toEqual(["answer", "closing"]);
-    expect(shown("mcp__t3-code__t3_bot_note_read")).toEqual(["closing"]);
+  it("shows exactly the texts the server decided to show", () => {
+    const ids = chatIds([
+      message("ask", "user", 1),
+      message("checking", "assistant", 2),
+      decided(message("hall", "assistant", 3), "answer"),
+      decided(message("half", "assistant", 4), "also"),
+      decided(message("own-note", "assistant", 5), "kept"),
+    ]);
+    expect(ids).toEqual(["ask", "hall", "half"]);
   });
 
-  it("keeps the answer when the Bot only listed a finding after it", () => {
-    const shown = (listOnly: boolean) => {
-      const timelineEntries: TimelineEntry[] = [
-        message("ask", "user", 1),
-        message("answer", "assistant", 2, "The plumber comes on Tuesday at 9."),
-        { id: "finding", kind: "sent-message", createdAt: at(3), runId, text: "81%.", listOnly },
-        message("closing", "assistant", 4, "Listed that."),
-      ];
-      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
-    };
-    expect(shown(true)).toEqual(["answer", "finding", "closing"]);
-    expect(shown(false)).toEqual(["finding", "closing"]);
+  it("shows only the last text of a turn that an older server left undecided", () => {
+    const ids = chatIds([
+      message("ask", "user", 1),
+      message("checking", "assistant", 2),
+      message("hall", "assistant", 3),
+    ]);
+    expect(ids).toEqual(["ask", "hall"]);
+  });
+
+  it("shows no private note of a turn the owner joined when the server decided nothing", () => {
+    const wake = message("wake", "user", 0, "Commands finished");
+    if (wake.kind !== "message") throw new Error("expected a message");
+    const wakes = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
+    const note = message("note", "assistant", 1, "Not telling Alex about the fee yet.");
+    const joins = message("joins", "user", 2, "Any news?");
+    expect(chatIds([wakes, note, joins])).toEqual(["joins"]);
+    expect(chatIds([wakes, note, joins, message("hall", "assistant", 3)])).toEqual([
+      "joins",
+      "hall",
+    ]);
   });
 
   it("keeps a private turn out of chat and idle on presence, except explicit send_to_user bubbles", () => {
@@ -419,154 +436,6 @@ describe("deriveBotTimelineRows", () => {
       action: "Checking the mail routine's inbox first.",
     });
     expect(presence(new Set([runId]))).toEqual({ kind: "idle" });
-  });
-
-  describe("#178 a question card the Bot asked during a mixed-origin wake", () => {
-    const answerRun = RunId.make("turn-answer");
-    const reply = (
-      id: string,
-      second: number,
-      phase: "commentary" | "final_answer",
-      run = runId,
-    ): TimelineEntry => {
-      const entry = message(id, "assistant", second, id, run);
-      return {
-        ...entry,
-        projectedItem: {
-          item: { type: "assistant_message", runId: run, status: "completed", phase },
-        },
-      } as TimelineEntry;
-    };
-    const card = (answeredSecond: number) =>
-      work("q-card", 2, {
-        projectedItem: {
-          item: {
-            type: "user_input_request",
-            id: "q-card",
-            status: "completed",
-            runId,
-            requestId: "req-2",
-            responseMode: "message",
-            questionAnswer: { requestId: "req-2", answers: { fund: "Vanguard" } },
-            completedAt: DateTime.makeUnsafe(at(answeredSecond)),
-          },
-        } as never,
-      });
-    const wake = message("wake", "user", 0, "Commands finished");
-    if (wake.kind !== "message") throw new Error("expected a message");
-    const wakeStart = { ...wake, message: { ...wake.message, createdBy: "agent" as const } };
-    const shownIds = (timelineEntries: TimelineEntry[], chatRuns: ReadonlySet<string>) =>
-      chatRows(
-        { timelineEntries, isWorking: false },
-        null,
-        chatRuns,
-        undefined,
-        undefined,
-        false,
-        undefined,
-        false,
-        false,
-        undefined,
-        new Set([runId]),
-      ).map((row) => row.id);
-
-    it("keeps the wake's commentary hidden when the answer started a later turn", () => {
-      const answer = message("async-answer:req-2", "user", 6, "Vanguard", answerRun);
-      if (answer.kind !== "message") throw new Error("expected a message");
-      const ids = shownIds(
-        [
-          wakeStart,
-          reply("checking", 1, "commentary"),
-          card(6),
-          reply("final", 3, "final_answer"),
-          reply("noting", 4, "commentary"),
-          { ...answer, message: { ...answer.message, createdBy: "user" } },
-          reply("answer-reply", 7, "final_answer", answerRun),
-        ],
-        new Set([runId, answerRun]),
-      );
-      expect(ids).toContain("final");
-      expect(ids).toContain("answer-reply");
-      expect(ids).not.toContain("checking");
-      expect(ids).not.toContain("noting");
-    });
-
-    it("joins the wake where the answer reached it, not at the card", () => {
-      const ids = shownIds(
-        [
-          wakeStart,
-          reply("checking", 1, "commentary"),
-          card(5),
-          reply("final", 3, "final_answer"),
-          reply("noting", 4, "commentary"),
-          reply("after-answer", 6, "commentary"),
-        ],
-        new Set([runId]),
-      );
-      expect(ids).toContain("after-answer");
-      expect(ids).not.toContain("checking");
-      expect(ids).not.toContain("noting");
-      expect(
-        shownIds(
-          [
-            wakeStart,
-            reply("checking", 1, "commentary"),
-            card(9),
-            reply("noting", 4, "commentary"),
-          ],
-          new Set([runId]),
-        ),
-      ).not.toContain("noting");
-    });
-  });
-
-  it("keeps the answer of a turn a result opened when a later turn adds a widget", () => {
-    const later = RunId.make("turn-later");
-    const byServer = (id: string, second: number, run: RunId) => {
-      const entry = message(id, "user", second, id, run);
-      if (entry.kind !== "message") throw new Error("expected a message");
-      return { ...entry, message: { ...entry.message, createdBy: "agent" as const } };
-    };
-    const labelled = {
-      ...message("checking", "assistant", 1),
-      projectedItem: {
-        item: { type: "assistant_message", runId, status: "completed", phase: "commentary" },
-      },
-    } as TimelineEntry;
-    const widget = (run: RunId): TimelineEntry => ({
-      id: "widget",
-      kind: "home-widget",
-      createdAt: at(5),
-      runId: run,
-      widgetId: "widget-1",
-    });
-    const shownWith = (run: RunId) =>
-      chatRows(
-        {
-          timelineEntries: [
-            byServer("wake", 0, runId),
-            labelled,
-            work("read", 2, { toolLifecycleStatus: "completed" }),
-            message("answer", "assistant", 3),
-            ...(run === later ? [byServer("next-wake", 4, later)] : []),
-            widget(run),
-          ],
-          isWorking: false,
-        },
-        null,
-        new Set([runId, later]),
-        undefined,
-        undefined,
-        false,
-        undefined,
-        false,
-        false,
-        undefined,
-        new Set([runId, later]),
-      ).map((row) => row.id);
-    expect(shownWith(later)).toContain("answer");
-    expect(shownWith(later)).not.toContain("checking");
-    expect(shownWith(runId)).not.toContain("answer");
   });
 
   it("#55 keeps text from before a card's answer out of the status line", () => {
@@ -1149,7 +1018,7 @@ describe("deriveBotTimelineRows", () => {
       fromNico,
       askStudio,
       peerMemory,
-      message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun),
+      decided(message("acme-reply-nico", "assistant", 5, "Sent you the findings.", peerRun), "bot"),
       fromStudio,
       {
         id: "sent-to-owner",
@@ -1158,7 +1027,7 @@ describe("deriveBotTimelineRows", () => {
         runId: replyRun,
         text: "Draft for Sam is ready for your approval.",
       },
-      message("acme-internal-after-studio", "assistant", 8, "Told Alex.", replyRun),
+      decided(message("acme-internal-after-studio", "assistant", 8, "Told Alex.", replyRun), "bot"),
     ];
 
     const rows = chatRows({ timelineEntries, isWorking: false });
@@ -1197,6 +1066,38 @@ describe("deriveBotTimelineRows", () => {
     expect(conversations[1]?.messages.map((m) => [m.direction, m.text])).toEqual([
       ["from-peer", "Hey Acme, check Sam's email."],
       ["to-peer", "Sent you the findings."],
+    ]);
+  });
+
+  it("lists another Bot's answer to a question card once in the Bot-to-Bot panel", () => {
+    const answeredAt = DateTime.makeUnsafe(at(2));
+    const times = { startedAt: answeredAt, completedAt: answeredAt, updatedAt: answeredAt };
+    const card = {
+      ...times,
+      type: "user_input_request",
+      id: "q-card",
+      status: "completed",
+      runId,
+      questionAnswer: { requestId: "req-1" },
+    };
+    const answer = {
+      ...times,
+      type: "user_message",
+      id: "answer",
+      status: "completed",
+      runId,
+      messageId: "async-answer:req-1",
+      text: "Take the hall.",
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: "bot-studio",
+    };
+    const conversations = deriveBotPeerConversationsFromItems(
+      [{ item: card }, { item: answer }] as never,
+      { activeRunId: null },
+    );
+    expect(conversations.map(({ messages }) => messages.map(({ text }) => text))).toEqual([
+      ["Take the hall."],
     ]);
   });
 
@@ -1245,11 +1146,11 @@ describe("deriveBotTimelineRows", () => {
         message("setup", "user", 0),
         fromNico,
         peerWorker,
-        message("a-nico", "assistant", 3, "Deploy checked.", mixedRun),
+        decided(message("a-nico", "assistant", 3, "Deploy checked.", mixedRun), "bot"),
         steer1,
-        message("a-owner-1", "assistant", 5, "Metrics look good.", mixedRun),
+        decided(message("a-owner-1", "assistant", 5, "Metrics look good.", mixedRun), "answer"),
         steer2,
-        message("a-owner-2", "assistant", 7, "Zero alerts.", mixedRun),
+        decided(message("a-owner-2", "assistant", 7, "Zero alerts.", mixedRun), "answer"),
       ],
       isWorking: false,
     });
@@ -1361,7 +1262,9 @@ describe("deriveBotTimelineRows", () => {
 
   it("windows long Bot timelines to the recent tail and expands for required restore/find rows", () => {
     const entries = Array.from({ length: 100 }, (_, i) =>
-      message(`m-${i}`, i % 2 === 0 ? "user" : "assistant", i % 60, `Message ${i}`),
+      i % 2 === 0
+        ? message(`m-${i}`, "user", i % 60, `Message ${i}`)
+        : decided(message(`m-${i}`, "assistant", i % 60, `Message ${i}`), "answer"),
     );
     const allRows = deriveBotTimelineRows({ timelineEntries: entries, isWorking: false });
     const windowed = windowBotTimelineRows(allRows, { visibleCount: BOT_TIMELINE_WINDOW_SIZE });

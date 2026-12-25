@@ -1,13 +1,17 @@
-import { deskChatShowsItem } from "@t3tools/client-runtime/nuko/desk";
+import { type DeskConfirmation, deskChatShowsItem } from "@t3tools/client-runtime/nuko/desk";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type { NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
 import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent";
 import { useGT } from "gt-react";
+import { use } from "react";
 
 import { nukoShowRoutine } from "~/nuko/botUi/botPanelFocus";
-import { useSharedNeedsYou } from "~/nuko/layout/useNeedsYou";
+import { NeedsYouContext } from "~/nuko/layout/useNeedsYou";
 import { RoutineApprovalCard } from "~/nuko/routines/RoutineApprovalCard";
 import {
+  useQuietThreadShellSelector,
   type useQuietThreadVisibleTurnItems,
   useQuietThreadVisibleTurnItemsValue,
 } from "~/state/entities";
@@ -17,6 +21,30 @@ import type { DeskCardItem } from "./deskParts";
 import { useDeskQueue } from "./useDeskQueue";
 
 type RoutineEvent = Extract<NukoBotChatEvent, { kind: "routine" }>;
+type ChatConfirmations = ReadonlyMap<string, DeskConfirmation<EnvironmentThreadShell>>;
+
+const EMPTY_ITEMS: ReadonlyArray<DeskCardItem> = [];
+const EMPTY_TIMELINE_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_CONFIRMATIONS: ChatConfirmations = new Map();
+
+export interface NukoChatDeskState {
+  readonly chat: ScopedThreadRef | null;
+  readonly candidates: ReadonlyArray<DeskCardItem>;
+  readonly confirmations: ChatConfirmations;
+  readonly inTimeline: ReadonlySet<string>;
+  readonly count: number;
+}
+
+const EMPTY_DESK_STATE: NukoChatDeskState = {
+  chat: null,
+  candidates: EMPTY_ITEMS,
+  confirmations: EMPTY_CONFIRMATIONS,
+  inTimeline: EMPTY_TIMELINE_KEYS,
+  count: 0,
+};
+
+const selectIsOrdinaryThread = (shell: EnvironmentThreadShell | null): boolean =>
+  shell !== null && !nukoIsBot(shell);
 
 const routineEvent = (item: DeskCardItem): RoutineEvent | null =>
   item.kind !== "routine" || item.routine?.id === undefined
@@ -34,6 +62,20 @@ const routineEvent = (item: DeskCardItem): RoutineEvent | null =>
 const routineKey = (event: RoutineEvent) =>
   `${event.routineId}:${event.requestId ?? event.requestedAt ?? ""}`;
 
+const timelineCardKey = (item: DeskCardItem): string | null => {
+  const routine = routineEvent(item);
+  return (
+    item.proposalId ?? item.proposal?.proposalId ?? (routine === null ? null : routineKey(routine))
+  );
+};
+
+const matchesChatDesk = (
+  environmentId: ScopedThreadRef["environmentId"],
+  threadId: ScopedThreadRef["threadId"],
+  item: DeskCardItem,
+): boolean =>
+  item.bot.id === threadId && item.bot.environmentId === environmentId && !deskChatShowsItem(item);
+
 const selectCardsInTimeline = (
   rows: ReturnType<typeof useQuietThreadVisibleTurnItems>,
 ): ReadonlyArray<string> =>
@@ -44,45 +86,130 @@ const selectCardsInTimeline = (
     return action?.kind === "routine" && action.action === "waiting" ? [routineKey(action)] : [];
   });
 
-function useNeedsCard(chat: ScopedThreadRef | null): (item: DeskCardItem) => boolean {
-  const inTimeline = useQuietThreadVisibleTurnItemsValue(chat, selectCardsInTimeline);
-  return (item) => {
-    const routine = routineEvent(item);
-    const card = item.proposalId ?? item.proposal?.proposalId ?? (routine && routineKey(routine));
-    return (
-      item.bot.id === chat?.threadId &&
-      item.bot.environmentId === chat.environmentId &&
-      !deskChatShowsItem(item) &&
-      (card == null || !inTimeline.includes(card))
-    );
+function useChatDeskTimelineKeys(
+  chat: ScopedThreadRef | null,
+  enabled: boolean,
+): ReadonlySet<string> {
+  const inTimelineKeys = useQuietThreadVisibleTurnItemsValue(
+    enabled ? chat : null,
+    selectCardsInTimeline,
+  );
+  if (!enabled || inTimelineKeys.length === 0) return EMPTY_TIMELINE_KEYS;
+  return new Set(inTimelineKeys);
+}
+
+export function useNukoChatDesk(chat: ScopedThreadRef | null): NukoChatDeskState {
+  const isOrdinaryThread = useQuietThreadShellSelector(chat, selectIsOrdinaryThread);
+  const activeChat = isOrdinaryThread ? null : chat;
+  const active = activeChat !== null;
+  const waiting = active ? use(NeedsYouContext)?.items : undefined;
+  const confirmations = useDeskConfirmations(active);
+  const environmentId = activeChat?.environmentId ?? null;
+  const threadId = activeChat?.threadId ?? null;
+
+  let rawCandidates: DeskCardItem[] | null = null;
+  let needsTimelineCheck = false;
+  if (environmentId !== null && threadId !== null && waiting !== undefined) {
+    for (const item of waiting) {
+      if (!matchesChatDesk(environmentId, threadId, item)) continue;
+      if (rawCandidates === null) rawCandidates = [];
+      rawCandidates.push(item);
+      if (!needsTimelineCheck && timelineCardKey(item) !== null) needsTimelineCheck = true;
+    }
+  }
+
+  let rawConfirmations: Map<string, DeskConfirmation<EnvironmentThreadShell>> | null = null;
+  if (
+    environmentId !== null &&
+    threadId !== null &&
+    waiting !== undefined &&
+    confirmations.size > 0
+  ) {
+    for (const [key, confirmation] of confirmations) {
+      if (!matchesChatDesk(environmentId, threadId, confirmation.item)) continue;
+      if (rawConfirmations === null) rawConfirmations = new Map();
+      rawConfirmations.set(key, confirmation);
+      if (!needsTimelineCheck && timelineCardKey(confirmation.item) !== null) {
+        needsTimelineCheck = true;
+      }
+    }
+  }
+
+  const inTimeline = useChatDeskTimelineKeys(activeChat, needsTimelineCheck);
+
+  if (
+    activeChat === null ||
+    waiting === undefined ||
+    (rawCandidates === null && rawConfirmations === null)
+  ) {
+    return EMPTY_DESK_STATE;
+  }
+
+  const candidates =
+    rawCandidates === null
+      ? EMPTY_ITEMS
+      : inTimeline.size === 0
+        ? rawCandidates
+        : rawCandidates.filter((item) => {
+            const card = timelineCardKey(item);
+            return card === null || !inTimeline.has(card);
+          });
+
+  let visibleConfirmations: ChatConfirmations = EMPTY_CONFIRMATIONS;
+  if (rawConfirmations !== null) {
+    if (inTimeline.size === 0) {
+      visibleConfirmations = rawConfirmations;
+    } else {
+      const kept = new Map<string, DeskConfirmation<EnvironmentThreadShell>>();
+      for (const [key, confirmation] of rawConfirmations) {
+        const card = timelineCardKey(confirmation.item);
+        if (card === null || !inTimeline.has(card)) kept.set(key, confirmation);
+      }
+      visibleConfirmations = kept;
+    }
+  }
+
+  const count = candidates.length + visibleConfirmations.size;
+  if (count === 0) return EMPTY_DESK_STATE;
+
+  return {
+    chat: activeChat,
+    candidates,
+    confirmations: visibleConfirmations,
+    inTimeline,
+    count,
   };
 }
 
-export function useNukoChatDeskCount(chat: ScopedThreadRef | null): number {
-  const waiting = useSharedNeedsYou()?.items;
-  const confirmations = useDeskConfirmations();
-  const needsCard = useNeedsCard(chat);
-  if (chat === null || waiting === undefined) return 0;
-  return [...waiting, ...[...confirmations.values()].map(({ item }) => item)].filter(needsCard)
-    .length;
+export function NukoChatDesk(props: { readonly desk: NukoChatDeskState }) {
+  return props.desk.chat === null || props.desk.count === 0 ? null : (
+    <ChatDeskCards chat={props.desk.chat} desk={props.desk} />
+  );
 }
 
-export function NukoChatDesk(props: { readonly chat: ScopedThreadRef | null }) {
-  const count = useNukoChatDeskCount(props.chat);
-  return props.chat === null || count === 0 ? null : <ChatDeskCards chat={props.chat} />;
-}
-
-function ChatDeskCards(props: { readonly chat: ScopedThreadRef }) {
+function ChatDeskCards(props: {
+  readonly chat: ScopedThreadRef;
+  readonly desk: NukoChatDeskState;
+}) {
   const gt = useGT();
-  const { shown, card } = useDeskQueue();
-  const needsCard = useNeedsCard(props.chat);
+  const isHiddenInTimeline = (item: DeskCardItem) => {
+    const card = timelineCardKey(item);
+    return card !== null && props.desk.inTimeline.has(card);
+  };
+  const { shown, card } = useDeskQueue({
+    chat: props.chat,
+    candidates: props.desk.candidates,
+    confirmations: props.desk.confirmations,
+    exclude: isHiddenInTimeline,
+  });
+  if (shown.length === 0) return null;
   return (
     <ul
       aria-label={gt`Needs you`}
       data-nuko-chat-desk=""
       className="chat-content-lane flex flex-col gap-2 pb-2"
     >
-      {shown.filter(needsCard).map((item) => {
+      {shown.map((item) => {
         const routine = routineEvent(item);
         if (routine === null) return card(item);
         return (

@@ -4,7 +4,12 @@ import { nukoAppendText, nukoInertSkills } from "@t3tools/shared/nuko/typedSkill
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeClaudeUserMessage } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
-import { nukoMessageSkills, nukoRunsAsCommand, nukoSkillRanges } from "./messageSkills.ts";
+import {
+  nukoMessagePrompt,
+  nukoMessageSkills,
+  nukoRunsAsCommand,
+  nukoSkillRanges,
+} from "./messageSkills.ts";
 
 const bot = {
   lineage: {
@@ -46,6 +51,36 @@ describe("quoted and added text on Claude", () => {
       }
     },
   );
+});
+
+describe("a message that comes back because another agent stopped the turn", () => {
+  const cut = (text: string) =>
+    ({
+      text,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      nukoCutsByAgents: 1,
+    }) as const;
+
+  it.each(["$review the patch", "Look at the patch with $review"])(
+    "still starts its skill and carries the warning: %s",
+    (text) => {
+      const prompt = nukoMessagePrompt(bot, cut(text));
+      const sent = {
+        text: prompt,
+        nukoTypedSkills: ["$review"],
+        ...nukoSkillRanges(text, [], prompt),
+      };
+      expect(nukoInertSkills(prompt, sent, (name) => name === "review")).toBe(prompt);
+      expect(prompt.startsWith(`${text}\n\n`)).toBe(true);
+      expect(prompt).toContain("check before you send, pay, post, merge or repeat anything");
+    },
+  );
+
+  it("leaves the app's own controls as they are", () => {
+    expect(nukoMessagePrompt(bot, cut("/goal ship it"))).toBe("/goal ship it");
+  });
 });
 
 it("keeps only the author's mention when history, recall and a goal surround it", () => {

@@ -57,6 +57,9 @@ export const requestStore = Effect.gen(function* () {
       updated_at TEXT NOT NULL
     )
   `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_requests_environment ON nuko_box_requests (environment_id, created_at DESC)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_requests_state_created ON nuko_box_requests (state, created_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_requests_updated ON nuko_box_requests (updated_at)`;
   initialized.add(sql);
   return sql;
 });
@@ -96,9 +99,14 @@ export const readRequest = (sql: SqlClient.SqlClient, id: string) =>
 export const openRequests = (sql: SqlClient.SqlClient, sinceIso: string) =>
   sql<BoxRequestRow>`
     SELECT * FROM nuko_box_requests
-    WHERE state IN ('pending', 'attaching') OR updated_at > ${sinceIso}
-      OR (state = 'delegated' AND box_url IS NOT NULL)
-    ORDER BY created_at
+    WHERE rowid IN (
+      SELECT rowid FROM nuko_box_requests WHERE state IN ('pending', 'attaching')
+      UNION ALL
+      SELECT rowid FROM nuko_box_requests WHERE updated_at > ${sinceIso}
+      UNION ALL
+      SELECT rowid FROM nuko_box_requests WHERE state = 'delegated' AND box_url IS NOT NULL
+    )
+    ORDER BY created_at, rowid
   `;
 
 /** The request whose child box has this environment, any state. */

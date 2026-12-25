@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- fake cgroup files live in a temp dir.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -6,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -13,6 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { oomdWatch, start } from "./agentStallWatch.ts";
+import { heavyJobName, type MemoryGuardRank, MemoryGuardThreadsRef } from "./memoryGuard.ts";
 
 const UBUNTU_UNIT = "ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=2147483648\n";
 const UBUNTU_CONFIG =
@@ -28,7 +31,11 @@ const withWatch = <A, E>(
       cgroupDirectoryReads: number;
       controlGroupQueries: number;
     };
+    readonly host: (average: number, current?: number) => void;
+    readonly told: Array<readonly [string, string]>;
+    readonly processes: Map<string, string>;
   }) => Effect.Effect<A, E>,
+  ranks: Readonly<Record<string, MemoryGuardRank>> = {},
 ) =>
   Effect.gen(function* () {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-stall-watch-"));
@@ -72,17 +79,48 @@ const withWatch = <A, E>(
           return fallback;
         }
       });
+    const processes = new Map<string, string>();
+    let hostAverage = 0;
+    let hostNow = 0;
+    let stalledMicros = 0;
+    let readAt = 0;
+    const host = (average: number, current = average) => {
+      hostAverage = average;
+      hostNow = current;
+    };
+    const hostPressure = Clock.currentTimeMillis.pipe(
+      Effect.map((now) => {
+        stalledMicros += (now - readAt) * 10 * hostNow;
+        readAt = now;
+        return `full avg10=${hostAverage} avg60=0.00 avg300=0.00 total=${Math.round(stalledMicros)}\n`;
+      }),
+    );
+    const told: Array<readonly [string, string]> = [];
     const watch = yield* start({ systemctl: "systemctl" }, OWNED).pipe(
+      Effect.provideService(MemoryGuardThreadsRef, {
+        current: {
+          rank: (threadId) =>
+            Effect.succeed(ranks[threadId] ?? "bot").pipe(
+              Effect.delay(threadId.startsWith("slow") ? "1500 millis" : 0),
+            ),
+          waitsOnBackgroundWork: (threadId) => Effect.succeed(threadId === "waiting"),
+          tell: (threadId, text) => Effect.sync(() => void told.push([threadId, text])),
+        },
+      }),
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provideService(HostProcess.TotalMemoryBytes, () => 31 * 1024 ** 3),
       Effect.provideService(HostProcess.UserId, 1),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
         readFileString: (path, encoding) =>
-          sync(
-            () => NodeFS.readFileSync(fake(path), "utf8"),
-            fileSystem.readFileString(fake(path), encoding),
-          ),
+          path === "/sys/fs/cgroup/user.slice/user-1.slice/user@1.service/memory.pressure"
+            ? hostPressure
+            : processes.has(path)
+              ? Effect.succeed(processes.get(path)!)
+              : sync(
+                  () => NodeFS.readFileSync(fake(path), "utf8"),
+                  fileSystem.readFileString(fake(path), encoding),
+                ),
         readDirectory: (path, options) =>
           Effect.suspend(() => {
             if (path.startsWith("/sys/fs/cgroup")) stats.cgroupDirectoryReads += 1;
@@ -106,9 +144,11 @@ const withWatch = <A, E>(
         `some avg10=${stall} avg60=0.00 avg300=0.00 total=1\nfull avg10=${stall} avg60=0.00 avg300=0.00 total=1\n`,
       );
       NodeFS.writeFileSync(NodePath.join(directory, "memory.current"), `${bytes}\n`);
+      NodeFS.writeFileSync(NodePath.join(directory, "memory.swap.current"), "0\n");
+      NodeFS.writeFileSync(NodePath.join(directory, "cgroup.procs"), "");
       return directory;
     };
-    return yield* body({ watch, scope, stats }).pipe(
+    return yield* body({ watch, scope, stats, host, told, processes }).pipe(
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
@@ -371,4 +411,273 @@ describe("agent stall watch", () => {
         }),
       ),
   );
+
+  it.effect(
+    "stops one agent at a time when the host stalls: workers, then Bots, the owner's last",
+    () =>
+      withWatch(
+        UBUNTU_UNIT,
+        ({ watch, scope, host, told }) =>
+          Effect.gen(function* () {
+            const agent = (id: string, stall: number, bytes: number) => {
+              const unit = `t3code-claude-${id}.scope`;
+              return scope(`${OWNED}/${unit}`, stall, bytes);
+            };
+            const owner = agent("00000001", 45, 3e9);
+            const bot = agent("00000002", 40, 2e9);
+            const light = agent("00000003", 45, 1e9);
+            const swapped = agent("00000004", 5, 1e9);
+            NodeFS.writeFileSync(NodePath.join(swapped, "memory.swap.current"), "2000000000\n");
+            const small = agent("00000005", 49, 9e7);
+            const unknown = agent("00000006", 49, 4e9);
+            const ids = ["owner", "waiting", "light", "swapped", "small"];
+            ids.forEach((id, index) =>
+              watch.launched(id, `t3code-claude-0000000${index + 1}.scope`),
+            );
+            const order = () =>
+              Object.entries({ owner, bot, light, swapped, small, unknown }).flatMap(
+                ([name, directory]) => (killed(directory) ? [name] : []),
+              );
+            const gone = (directory: string) => NodeFS.rmSync(directory, { recursive: true });
+
+            host(49);
+            yield* TestClock.adjust("30 seconds");
+            expect(order()).toEqual([]);
+
+            host(57);
+            yield* TestClock.adjust("8 seconds");
+            expect(order()).toEqual(["swapped"]);
+            expect(yield* watch.reason("swapped", Effect.succeed(false))).toBe(
+              "Killed: the host ran out of memory, so Nuko stopped this agent (3.0 GB) " +
+                "to keep the others running. Its work did not fail by itself and can be started again.",
+            );
+            gone(swapped);
+            yield* TestClock.adjust("4 seconds");
+            expect(order()).toEqual([]);
+            yield* TestClock.adjust("2 seconds");
+            expect(order()).toEqual(["light"]);
+            gone(light);
+            host(57, 20);
+            yield* TestClock.adjust("30 seconds");
+            expect(order()).toEqual([]);
+            host(57);
+            yield* TestClock.adjust("4 seconds");
+            expect(order()).toEqual(["bot"]);
+            expect(told.map(([threadId]) => threadId)).toEqual(["waiting"]);
+            gone(bot);
+            host(10);
+            yield* TestClock.adjust("60 seconds");
+            expect(order()).toEqual([]);
+            host(57);
+            yield* TestClock.adjust("8 seconds");
+            expect(order()).toEqual(["owner"]);
+          }),
+        { owner: "owner", waiting: "bot", light: "worker", swapped: "worker", small: "worker" },
+      ),
+  );
+
+  it.effect("keeps the order when the owner's agent stalls too, also in a session it joined", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const shared = scope(`${OWNED}/t3code-codex-00000001.scope`, 80, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          watch.launched("launcher", "t3code-codex-00000001.scope");
+          watch.cleared("owner");
+          watch.joined("owner", ["launcher"]);
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("8 seconds");
+          expect([killed(shared), killed(worker)]).toEqual([false, true]);
+          NodeFS.rmSync(worker, { recursive: true });
+          yield* TestClock.adjust("8 seconds");
+          expect(killed(shared)).toBe(true);
+          expect(yield* watch.reason("owner", Effect.succeed(false))).toMatch(/9\.0 GB/);
+        }),
+      { launcher: "worker", worker: "worker", owner: "owner" },
+    ),
+  );
+
+  it.effect("leaves an agent alone while its build just ended or while it installs Nuko", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host, processes }) =>
+        Effect.gen(function* () {
+          const run = (pid: number, ...argv: ReadonlyArray<string>) => {
+            processes.set(`/proc/${pid}/cmdline`, argv.join("\0"));
+            processes.set(`/proc/${pid}/stat`, `${pid} (x) S 1 ${"0 ".repeat(17)}77 0`);
+            processes.set(`/proc/${pid}/status`, "VmRSS:\t 900000 kB\n");
+          };
+          const gone = 4_194_305;
+          const installer = gone + 1;
+          run(gone, "node", "/w/node_modules/.bin/vitest", "run");
+          run(installer, "node", "/h/.nuko/maintenance/service.ts", "update");
+          const installing = scope(`${OWNED}/t3code-claude-00000001.scope`, 80, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          NodeFS.writeFileSync(NodePath.join(installing, "cgroup.procs"), `${installer}\n`);
+          NodeFS.writeFileSync(NodePath.join(worker, "cgroup.procs"), `${gone}\n`);
+          watch.launched("installing", "t3code-claude-00000001.scope");
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("20 seconds");
+          expect([killed(installing), killed(worker)]).toEqual([false, false]);
+          NodeFS.writeFileSync(NodePath.join(worker, "cgroup.procs"), "");
+          yield* TestClock.adjust("2 seconds");
+          expect([killed(installing), killed(worker)]).toEqual([false, true]);
+          host(0);
+          yield* TestClock.adjust("30 seconds");
+          expect(killed(installing)).toBe(false);
+        }),
+      { installing: "worker", worker: "worker" },
+    ),
+  );
+
+  it.effect("stops a small worker before a large Bot, and nobody once the stall is over", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const bot = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 2e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 3e8);
+          watch.launched("slow bot", "t3code-claude-00000001.scope");
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("6 seconds");
+          host(57, 0);
+          yield* TestClock.adjust("4 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, false]);
+          host(57);
+          yield* TestClock.adjust("2 seconds");
+          host(49, 57);
+          yield* TestClock.adjust("4 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, false]);
+          host(57);
+          yield* TestClock.adjust("10 seconds");
+          expect([killed(bot), killed(worker)]).toEqual([false, true]);
+        }),
+      { "slow bot": "bot", worker: "worker" },
+    ),
+  );
+
+  it.effect("stops the largest worker first when no turn's origin can be read", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const bot = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 3e9);
+          const small = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 5e8);
+          const large = scope(`${OWNED}/t3code-claude-00000003.scope`, 10, 1e9);
+          watch.launched("bot", "t3code-claude-00000001.scope");
+          watch.launched("small", "t3code-claude-00000002.scope");
+          watch.launched("large", "t3code-claude-00000003.scope");
+          host(57);
+          yield* TestClock.adjust("8 seconds");
+          expect([bot, small, large].map(killed)).toEqual([false, false, true]);
+        }),
+      { bot: "owner", small: "unread worker", large: "unread worker" },
+    ),
+  );
+
+  it.effect(
+    "still stops the largest agent, one at a time, when nothing about any can be read",
+    () =>
+      withWatch(
+        UBUNTU_UNIT,
+        ({ watch, scope, host }) =>
+          Effect.gen(function* () {
+            const small = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 1e9);
+            const large = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 3e9);
+            watch.launched("small", "t3code-claude-00000001.scope");
+            watch.launched("large", "t3code-claude-00000002.scope");
+            host(57);
+            yield* TestClock.adjust("8 seconds");
+            expect([small, large].map(killed)).toEqual([false, true]);
+          }),
+        { small: "owner", large: "owner" },
+      ),
+  );
+
+  it.effect("leaves a shared agent alone once it no longer knows all of its threads", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const shared = scope(`${OWNED}/t3code-codex-00000001.scope`, 10, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          watch.launched("owner", "t3code-codex-00000001.scope");
+          watch.joined("sharing", ["owner"]);
+          for (let index = 0; index < 498; index += 1) {
+            watch.launched(`ended ${index}`, `t3code-claude-ended-${index}.scope`);
+          }
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("30 seconds");
+          expect([shared, worker].map(killed)).toEqual([false, true]);
+        }),
+      { owner: "owner", sharing: "worker", worker: "worker" },
+    ),
+  );
+
+  it.effect("leaves an agent alone when it cannot tell whether it installs Nuko", () =>
+    withWatch(UBUNTU_UNIT, ({ watch, scope, host }) =>
+      Effect.gen(function* () {
+        const unread = scope(`${OWNED}/t3code-claude-00000001.scope`, 10, 3e9);
+        NodeFS.rmSync(NodePath.join(unread, "cgroup.procs"));
+        watch.launched("unread", "t3code-claude-00000001.scope");
+        host(57);
+        yield* TestClock.adjust("30 seconds");
+        expect(killed(unread)).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("stops a build before the agent that runs it, and tells its thread", () =>
+    withWatch(UBUNTU_UNIT, ({ watch, scope, host, told }) =>
+      Effect.gen(function* () {
+        const build = NodeChildProcess.spawn(
+          process.execPath,
+          [
+            "-e",
+            "globalThis.held = Buffer.alloc(3e8, 1); console.log('ready'); setInterval(() => {}, 1e6)",
+          ],
+          { argv0: "vitest", stdio: ["ignore", "pipe", "ignore"] },
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => build.kill("SIGKILL")));
+        const ended = new Promise<string | null>((resolve) =>
+          build.once("exit", (_code, signal) => resolve(signal)),
+        );
+        yield* Effect.promise(() => new Promise((resolve) => build.stdout.once("data", resolve)));
+        watch.launched("a", "t3code-claude-00000001.scope");
+        const agent = scope(`${OWNED}/t3code-claude-00000001.scope`, 40, 3e9);
+        NodeFS.writeFileSync(
+          NodePath.join(agent, "cgroup.procs"),
+          `${process.pid}\n${build.pid}\n`,
+        );
+
+        host(57);
+        yield* TestClock.adjust("8 seconds");
+        expect(yield* Effect.promise(() => ended)).toBe("SIGKILL");
+        expect(killed(agent)).toBe(false);
+        expect(told[0]?.[1]).toMatch(
+          /^This machine ran out of memory, so Nuko stopped vitest \(0\.\d GB\)/,
+        );
+      }).pipe(Effect.scoped),
+    ),
+  );
+
+  it.each([
+    [["node", "/w/node_modules/.bin/vitest", "run"], "vitest"],
+    [["node (vitest 3)"], undefined],
+    [["/usr/bin/node", "/opt/pnpm/bin/pnpm.cjs", "install", "--frozen-lockfile"], "pnpm install"],
+    [["pnpm", "run", "test:unit"], "pnpm test:unit"],
+    [["cargo", "build", "--release"], "cargo build"],
+    [["npm", "exec", "chrome-devtools-mcp@1.11.0"], undefined],
+    [["pnpm", "run", "dev"], undefined],
+    [["/bin/sh", "-c", "script", "t3-agent", "claude", "run pnpm install"], undefined],
+    [["claude", "--append-system-prompt", "always run pnpm test"], undefined],
+    [["postgres", "-D", "/data"], undefined],
+  ])("names %j as the job %s", (argv, job) => {
+    expect(heavyJobName(argv)).toBe(job);
+  });
 });

@@ -1,3 +1,4 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   maxStandbyFailureReasonLength,
@@ -295,16 +296,17 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
         SELECT 1 FROM nuko_standby_chat AS chat WHERE chat.enrollment_id = copy.enrollment_id
       )
     )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
-  const journalCopies = () => sql<CopyOwner>`
+  const journalCopies = () =>
+    sql<CopyOwner>`
     SELECT copy.enrollment_id, copy.home, copy.bot
     FROM nuko_standby_copy AS copy
     INNER JOIN nuko_standby_chat_protocol AS protocol USING(enrollment_id)
     WHERE copy.snapshot_json IS NOT NULL AND EXISTS (
       SELECT 1 FROM nuko_standby_chat AS chat WHERE chat.enrollment_id = copy.enrollment_id
     )
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
 
   const selectCopy = (ref: StandbyBotRef) =>
     sql<ReceivedCopy>`
@@ -315,6 +317,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
       AND NOT EXISTS (SELECT 1 FROM nuko_standby_chat_retiring WHERE enrollment_id = copy.enrollment_id)
       AND copy.snapshot_json IS NOT NULL AND decision.approved = 1 ORDER BY copy.rowid DESC LIMIT 1
   `.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map(([row]) => row),
       Effect.mapError(storageError),
     );
@@ -336,7 +339,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
       INNER JOIN nuko_standby_chat_protocol AS protocol USING(enrollment_id)
       INNER JOIN nuko_standby_chat_approval AS decision USING(enrollment_id)
       WHERE copy.snapshot_json IS NOT NULL AND decision.approved = 1 ORDER BY copy.rowid DESC
-    `.pipe(Effect.mapError(storageError));
+    `.pipe(NodeSqliteClient.readOnly, Effect.mapError(storageError));
     const copies = new Map<string, StandbyChatCopy | null>();
     for (const row of rows) {
       const target = enrollment(row);

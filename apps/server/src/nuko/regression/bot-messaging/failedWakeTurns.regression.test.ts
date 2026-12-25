@@ -193,7 +193,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
         Story.turnStarts(bot, /ONE failed/),
         answers(bot, "Read."),
         after(600),
-        assertRuns("completed,cancelled,completed"),
+        assertRuns("completed,completed"),
       ),
   );
 
@@ -223,8 +223,8 @@ describe("a worker's news in a Bot turn that did not complete", () => {
     ),
   );
 
-  const newsWaits = (name: string, ...steps: ReadonlyArray<Nested>) =>
-    Story.make({ name, openEnded: true })(
+  const newsWaits = (options: Omit<StoryOptions, "openEnded">, ...steps: ReadonlyArray<Nested>) =>
+    Story.make({ ...options, openEnded: true })(
       ...flat([
         createsBots(bot),
         Story.when(Thread.send(bot, "Check the deploy")),
@@ -234,9 +234,24 @@ describe("a worker's news in a Bot turn that did not complete", () => {
       ]),
     );
 
+  const aFailedTurnHolds = { nukoCoreDecidesBotTurns: false };
+
+  it.effect("1f2d2e4ec1 news behind a turn that failed starts a turn a minute later, once", () =>
+    newsWaits(
+      { name: "behind-a-failure" },
+      turnFails,
+      assertRuns("failed,queued"),
+      after(1),
+      Story.turnStarts(bot, /ONE failed/),
+      answers(bot, "Read."),
+      after(600),
+      assertRuns("failed,completed"),
+    ),
+  );
+
   it.effect("1f2d2e4ec1 news held behind a turn that failed starts a turn of its own, once", () =>
     newsWaits(
-      "held-by-a-failure",
+      { name: "held-by-a-failure", settings: aFailedTurnHolds },
       turnFails,
       after(1),
       assertRuns("failed,queued"),
@@ -255,7 +270,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
 
   it.effect("1f2d2e4ec1 held news survives a server that stops right after it withdrew it", () =>
     newsWaits(
-      "withdrawn-then-stopped",
+      { name: "withdrawn-then-stopped", settings: aFailedTurnHolds },
       turnFails,
       Story.advance("1 minute"),
       Story.perform(
@@ -282,7 +297,7 @@ describe("a worker's news in a Bot turn that did not complete", () => {
 
   it.effect("1f2d2e4ec1 news that Stop holds stays held", () =>
     newsWaits(
-      "held-by-a-stop",
+      { name: "held-by-a-stop" },
       Story.when(Thread.interrupt(bot, { holdQueue: true })),
       Story.turnInterrupts(bot),
       after(600),
