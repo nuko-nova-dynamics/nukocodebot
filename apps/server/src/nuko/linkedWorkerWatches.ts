@@ -725,6 +725,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               mode: "auto",
               nukoAutoBotReply: true,
               clientRequestId: reply.requestId,
+              ...(reply.needsAnswer === undefined ? {} : { needsAnswer: reply.needsAnswer }),
             },
           ),
         (reply, why) => nukoTellLinkedUndelivered(threads, reply, why),

@@ -4,13 +4,13 @@ import {
   NukoRsiError,
   nukoIsBot,
   type ProjectId,
-  type ServerSettings,
 } from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   ScheduledTaskError,
   ThreadId,
 } from "@t3tools/contracts";
+import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -29,6 +29,7 @@ import { FetchHttpClient } from "effect/http";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -56,7 +57,7 @@ import {
 import { nukoClaudeManaged } from "../promises/claudeManagedHooks.ts";
 import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
-import { behestAccess, findBehestServer, hasBehestServer } from "../watchers/sources.ts";
+import { behestReader, hasBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoResolveRoutineModel } from "../backupModel.ts";
@@ -92,6 +93,7 @@ import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import { runHeartbeatProgram, SCRIPT_SKIP_REASON } from "../script/heartbeatTick.ts";
 import { lateRoutineSlot, routineSchedule } from "./missedSlot.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -132,6 +134,7 @@ import {
   keepEvent,
   stillRunning,
   takenEventsText,
+  recordRunEvents,
   takeWaitingEvents,
 } from "./keptEvents.ts";
 
@@ -186,21 +189,6 @@ export const routineRunPrompt = (
   return template !== null && isRenderedForKnownOwner(text, template)
     ? renderOwnerText(template)
     : text;
-};
-
-/**
- * The Behest server mail is read from: an agent of its own with a reader policy, when the owner saved
- * one, keeps these reads off the chief's agent; otherwise the chief's token reads.
- */
-const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers"] }) => {
-  const reader = current.mcpServers["behest-reader"];
-  const servers = reader === undefined ? current.mcpServers : { behest: reader };
-  return {
-    access: behestAccess(servers),
-    server: findBehestServer(
-      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
-    ),
-  };
 };
 
 /**
@@ -388,6 +376,10 @@ export const routineLaunches = Layer.effect(
     const projects = yield* ProjectService.ProjectService;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
+    const goesOn = {
+      continuationEnd: yield* makeRestartContinuationEnd,
+      reportTurns: yield* ProviderContinuationRequests,
+    };
     const serverStartedAt = DateTime.formatIso(yield* DateTime.now);
     const random = yield* SecureRandom.SecureRandom;
     const models = {
@@ -821,7 +813,7 @@ export const routineLaunches = Layer.effect(
         const started = leftLaunching.includes(occurrence)
           ? { ...occurrence, state: "running" as const }
           : occurrence;
-        if (yield* stillRunning(threads, started, nowMs)) {
+        if (yield* stillRunning(threads, goesOn, started, nowMs)) {
           const reason = `The last run was still working.${waits}`;
           yield* noteAvoidedWork("routine_dedup", 15_000, 0.03, reason);
           return yield* skip(input, owner, startedAt, reason);
@@ -1127,12 +1119,17 @@ export const routineLaunches = Layer.effect(
         heartbeatHash: heartbeatPrepared?.snapshotHash ?? null,
         memoryTools: owner.memoryTools && !brief && !voice && owner.kind !== "dream",
       });
+      const launching = kept
+        ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
+        : claimed;
       yield* decideOccurrence(
         sql,
         input.commandId,
-        kept
-          ? claimed.pipe(Effect.andThen(takeWaitingEvents(sql, taskId, input.commandId)))
-          : claimed,
+        isWebhookFire(input.commandId)
+          ? launching.pipe(
+              Effect.andThen(recordRunEvents(sql, { id: input.commandId, taskId, startedAt })),
+            )
+          : launching,
       );
       yield* PubSub.publish(events.changed, undefined);
       return yield* routine(
@@ -1257,7 +1254,7 @@ export const routineLaunches = Layer.effect(
       ),
     });
   }),
-);
+).pipe(Layer.provide(EffectOutbox.layer));
 
 export const routineScheduledTasks = <E, R, E2, R2>(
   inner: Layer.Layer<ScheduledTaskService.ScheduledTaskService, E, R>,

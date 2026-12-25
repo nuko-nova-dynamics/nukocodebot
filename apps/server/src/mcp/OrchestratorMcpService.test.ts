@@ -5018,6 +5018,31 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread lookup", (it) => {
           assert.include(error.message, "Skipped automatic Bot reply:");
         }
         assert.equal(yield* Ref.get(sent), 0);
+        const arrived: Array<readonly [ThreadId, boolean | undefined]> = [];
+        const tellsNoAnswerCame = (target: typeof settledWorker | typeof ownLinkedWorker) =>
+          Effect.flatMap(OrchestratorMcpService.OrchestratorMcpService, (mcp) =>
+            mcp.sendToThread(linkedScope, {
+              threadId: target.id,
+              message: "Nico has not answered your message.",
+              clientRequestId: `fwd:no-answer-${target.id}`,
+              nukoAutoBotReply: true,
+              needsAnswer: false,
+            }),
+          ).pipe(
+            Effect.exit,
+            Effect.provide(
+              service([target], sent, {
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                sendToThread: (input) => {
+                  arrived.push([input.threadId, input.nukoNeedsAnswer]);
+                  return Effect.die("the test ends here");
+                },
+              }),
+            ),
+          );
+        yield* tellsNoAnswerCame(settledWorker);
+        yield* tellsNoAnswerCame(ownLinkedWorker);
+        assert.deepEqual(arrived, [[ownLinkedWorker.id, false]]);
       }),
   );
 

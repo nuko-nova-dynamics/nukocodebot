@@ -201,11 +201,16 @@ export function useNukoBotOrder(
   ];
 }
 
+const NOBODY: ReadonlySet<string> = new Set();
+
 /**
  * The Bot roster as the owner arranged it on any of his machines, and the edits a long press makes.
  * Every machine keeps a copy of the layout, so an edit goes to each of them.
  */
-export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRosterView {
+export function useNukoBotRoster(
+  rows: ReadonlyArray<HomeBotRow>,
+  apart: ReadonlySet<string> = NOBODY,
+): NukoBotRosterView {
   const m = useMessages();
   const registry = useContext(RegistryContext);
   // Every machine this phone uses keeps a copy; one still listing its Bots may hold the newest.
@@ -246,7 +251,13 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
   const { lead, teams } = groups
     ? nukoPhoneTeams({ ...arrangement, isChief: (row) => row.bot.botConfig?.chief === true })
     : { lead: null, teams: null };
-  const roster = teams ?? nukoArrangeRoster(arrangement);
+  const whole = teams ?? nukoArrangeRoster(arrangement);
+  const roster =
+    teams ??
+    nukoArrangeRoster({
+      ...arrangement,
+      tree: arrangement.tree.filter(({ bot }) => !apart.has(bot.key)),
+    });
   const setLayout = useAtomCommand(botChatEnvironment.setSidebarLayout, { reportFailure: false });
   const { pinThread, unpinThread } = useThreadListActions();
 
@@ -270,7 +281,7 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     const place = { layout, key: row.key, to, now: new Date() };
     const next =
       teams === null
-        ? nukoMoveBotToGroup({ ...place, roster })
+        ? nukoMoveBotToGroup({ ...place, roster: whole })
         : nukoMoveTeamToGroup({ ...place, teams });
     void write(next, m(msg("Could not move the Bot"))).then((moved) => {
       // A pinned Bot would stay in the pinned row, so moving it unpins it.

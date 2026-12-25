@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { nukoCardOfMessage } from "./botChat/answerMessage.ts";
 import { nukoIsOwnerMessage } from "./ownerMessage.ts";
 import {
   nukoMessaged,
@@ -26,6 +27,8 @@ import {
 
 // A thread never changes role, so whether it is a Bot is read once per thread.
 const KNOWN_THREADS_LIMIT = 2_000;
+
+const CARD_ANSWER_LINE = "Answered";
 
 type UserMessageItem = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 
@@ -115,7 +118,7 @@ export const makeNukoBotChatLine = (
     return {
       key: `user:${item.id}`,
       at: itemAt(item),
-      text,
+      text: nukoCardOfMessage(item.messageId) === null ? text : CARD_ANSWER_LINE,
       byUser: nukoIsOwnerMessage(sender),
     } satisfies ShownLine;
   });
@@ -475,6 +478,30 @@ export const makeNukoBotChatLine = (
     }
   });
 
+  const clearTypedAnswer = Effect.fnUntraced(function* (threadId: ThreadId, line: NukoBotChatLine) {
+    if (line.byUser !== true || line.text === undefined || line.text === CARD_ANSWER_LINE) return;
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["user_message"],
+    });
+    const at = Date.parse(line.at);
+    const answered = turnItems.some(
+      (item) =>
+        item.type === "user_message" &&
+        nukoCardOfMessage(item.messageId) !== null &&
+        itemAt(item) === at,
+    );
+    if (!answered) return;
+    yield* engine.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-bot-chat-line-answered:${threadId}:${line.at}`),
+      threadId,
+      nukoBotChain: {
+        chatLine: { ...line, text: CARD_ANSWER_LINE },
+        replaceChatLineIfAt: line.at,
+      },
+    });
+  });
+
   /**
    * Bots without a line yet, such as every Bot after an upgrade, take theirs from their latest
    * run, so a row does not wait for the next message to catch up. Existing lines that came from a
@@ -490,6 +517,7 @@ export const makeNukoBotChatLine = (
         .pipe(Effect.orElseSucceed(() => null));
       if (shell?.latestRunId == null) continue;
       if (config.chatLine !== undefined) {
+        yield* clearTypedAnswer(threadId, config.chatLine).pipe(Effect.ignoreCause({ log: true }));
         yield* repairPollutedPreview(threadId, shell.activeRunId, config).pipe(
           Effect.ignoreCause({ log: true }),
         );

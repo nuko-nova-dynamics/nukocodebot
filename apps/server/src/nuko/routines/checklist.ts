@@ -210,6 +210,16 @@ export function stripWebhookData(prompt: string): string {
   return body.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "gu"), "");
 }
 
+export function webhookDataIn(prompt: string): string {
+  const match = WEBHOOK_TRAILER.exec(prompt);
+  if (match === null) return "";
+  const tag = match[1]!;
+  const data = prompt
+    .slice(0, match.index)
+    .matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "gu"));
+  return [...data].map((part) => part[1]).join(" ");
+}
+
 const stripCodeFences = (text: string): ReadonlyArray<string> => {
   const kept: Array<string> = [];
   let inFence = false;
@@ -386,6 +396,9 @@ export function failureSignature(text: string): string {
     .trim();
   return NodeCrypto.createHash("sha256").update(normalized).digest("hex");
 }
+
+export const contentHash = (text: string) =>
+  NodeCrypto.createHash("sha256").update(text).digest("hex");
 
 /**
  * Hashes a routine attention message while preserving case, worker/thread IDs, UUIDs, PR numbers,

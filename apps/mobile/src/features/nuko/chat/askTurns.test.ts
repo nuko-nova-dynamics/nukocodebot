@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { askLater, askTurns } from "./askTurns";
+import { askLater, askStartingWith, askTurns } from "./askTurns";
 
 const keyOf = (item: string) => item;
 
@@ -16,4 +16,9 @@ it("goes around everything that waits, in order, each time it is left for later"
 
 it("shows what is new before what was left for later", () => {
   expect(askTurns(["A", "B", "new"], ["A", "B"], keyOf).order).toEqual(["new", "A", "B"]);
+});
+
+it("starts with the request the Bot's row showed, and keeps the others in order", () => {
+  expect(askStartingWith(["A", "B", "C"], "B", keyOf)).toEqual(["B", "A", "C"]);
+  expect(askStartingWith(["A", "C"], "B", keyOf)).toEqual(["A", "C"]);
 });

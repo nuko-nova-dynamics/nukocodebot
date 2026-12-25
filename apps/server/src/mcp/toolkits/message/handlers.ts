@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 
 import { nukoGuardSendToUser } from "../../../nuko/botCompaction.ts"; // nuko:
 import { nukoGuardBotSendToUserMessage } from "../../../nuko/constitution/preAction.ts"; // nuko:
+import { nukoGuardListOnlySend } from "../../../nuko/notifications/listOnlySend.ts"; // nuko:
 import { nukoDeliverUrgentSend } from "../../../nuko/push/urgentSend.ts"; // nuko:
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -13,10 +14,17 @@ const handlers = {
   send_to_user: McpToolAccess.actsAsCaller((input) =>
     nukoGuardSendToUser.pipe(
       Effect.tap(() => nukoGuardBotSendToUserMessage(input.message)), // nuko:
+      Effect.tap(() =>
+        input.listOnly === true ? nukoGuardListOnlySend(input.message) : Effect.void,
+      ), // nuko:
       Effect.flatMap(
         Effect.fnUntraced(function* ({ suppressUrgent, failedNight }) {
           if (input.urgent !== true || suppressUrgent) {
-            return { sentMessage: input.message, message: ACCEPTED };
+            return {
+              sentMessage: input.message,
+              message: ACCEPTED,
+              ...(input.listOnly === true ? { listOnly: true as const } : {}), // nuko:
+            };
           }
           // nuko: an urgent send is delivered now, so the Bot learns whether it reached the phone.
           const scope = yield* McpInvocationContext.McpInvocationContext;

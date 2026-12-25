@@ -157,6 +157,20 @@ describe("deriveBotTimelineRows", () => {
     expect(shown("mcp__t3-code__t3_bot_note_read")).toEqual(["closing"]);
   });
 
+  it("keeps the answer when the Bot only listed a finding after it", () => {
+    const shown = (listOnly: boolean) => {
+      const timelineEntries: TimelineEntry[] = [
+        message("ask", "user", 1),
+        message("answer", "assistant", 2, "The plumber comes on Tuesday at 9."),
+        { id: "finding", kind: "sent-message", createdAt: at(3), runId, text: "81%.", listOnly },
+        message("closing", "assistant", 4, "Listed that."),
+      ];
+      return chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
+    };
+    expect(shown(true)).toEqual(["answer", "finding", "closing"]);
+    expect(shown(false)).toEqual(["finding", "closing"]);
+  });
+
   it("keeps a private turn out of chat and idle on presence, except explicit send_to_user bubbles", () => {
     const wakeRun = RunId.make("turn-2");
     const timelineEntries: TimelineEntry[] = [

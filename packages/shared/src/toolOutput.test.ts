@@ -7,6 +7,7 @@ import {
   homeWidgetIdFromToolItem,
   mcpToolResultOutput,
   SEND_TO_USER_MAX_LENGTH,
+  sentListOnlyFromToolItem,
   sentMessageFromToolItem,
   sentUrgentFromToolItem,
   toolOutputImages,
@@ -67,6 +68,18 @@ describe("compactDynamicToolOutput", () => {
       structuredContent: { sentMessage: "The deploy failed.", urgent: true },
     });
     expect(sentUrgentFromToolItem({ toolName, output: compact })).toBe(true);
+  });
+
+  // nuko:
+  it("keeps a send_to_user message's list-only flag when it is stored", () => {
+    const toolName = "t3-code.send_to_user";
+    const stored = (data: object) => ({
+      toolName,
+      output: compactT3McpToolOutput(toolName, { structuredContent: data }),
+    });
+    const finding = { sentMessage: "The backup disk is 81% full." };
+    expect(sentListOnlyFromToolItem(stored({ ...finding, listOnly: true }))).toBe(true);
+    expect(sentListOnlyFromToolItem(stored(finding))).toBe(false);
   });
 
   it("keeps a saved widget's id through the server's compaction and the client's", () => {
