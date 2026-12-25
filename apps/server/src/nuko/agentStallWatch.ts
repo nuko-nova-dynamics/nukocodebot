@@ -23,6 +23,7 @@ const LAUNCH_GRACE_MS = 10_000;
 const COOLDOWN_MS = 15_000;
 const MEMORY_SHARE = 0.1;
 const HOST_VICTIM_SHARE = 0.02;
+const JOB_FLOOR_BYTES = 100e6;
 const HOST_SAMPLE_MS = 1_000;
 const SAMPLE_MAX_AGE_MS = 30_000;
 const MAX_REMEMBERED = 500;
@@ -40,6 +41,7 @@ interface Sampled {
 
 export interface AgentStallWatch {
   readonly launched: (threadId: string, unit: string) => void;
+  readonly joined: (threadId: string, sessionThreadIds: Iterable<string>) => void;
   readonly cleared: (threadId: string) => void;
   readonly reason: (
     threadId: string,
@@ -128,6 +130,7 @@ export function oomdWatch(
 
 const idle: AgentStallWatch = {
   launched: () => {},
+  joined: () => {},
   cleared: () => {},
   reason: (_, oomKilled) =>
     Effect.map(oomKilled, (killed) => (killed ? "Killed: out of memory." : undefined)),
@@ -177,6 +180,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
   const hostControlGroup = `/user.slice/user-${userId}.slice/user@${userId}.service`;
   const threadsOf = (unit: string) =>
     [...unitByThread].flatMap(([threadId, own]) => (own === unit ? [threadId] : []));
+  const isKnown = (scope: Sampled) => threadsOf(scope.unit).length > 0;
   let lastSample: { readonly at: number; readonly scopes: ReadonlyArray<Sampled> } | undefined;
 
   let sliceControlGroup: string | undefined;
@@ -279,18 +283,18 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       now - hostOverSince >= hostStepMs &&
       hostStallNow >= watch.limit;
     if (worst === undefined && !hostShort) return observed;
+    const alone = hostShort ? undefined : worst;
     const hostFloor = totalMemoryBytes() * HOST_VICTIM_SHARE;
     const candidates =
-      worst !== undefined
-        ? [worst]
-        : scopes.filter(
-            (scope) => scope.heldBytes >= hostFloor && threadsOf(scope.unit).length > 0,
-          );
-    const job = yield* heaviestJob(candidates, hostFloor).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-    );
+      alone !== undefined
+        ? [alone]
+        : scopes.filter((scope) => scope.heldBytes >= hostFloor && isKnown(scope));
+    const job = yield* heaviestJob(
+      alone === undefined ? scopes.filter(isKnown) : candidates,
+      JOB_FLOOR_BYTES,
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
     if (job !== undefined && (yield* stopJob(job))) {
-      quietUntil = now + hostStepMs;
+      quietUntil = (yield* Clock.currentTimeMillis) + hostStepMs;
       overSince.clear();
       yield* Effect.logWarning("Stopped a job that ran while the host was short of memory", {
         unit: job.unit,
@@ -301,7 +305,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       yield* tellOfJob(job);
       return observed;
     }
-    const victim = worst ?? (yield* pickForHost(candidates));
+    const victim = alone ?? (yield* pickForHost(candidates));
     if (victim === undefined) return observed;
     const threads = guardThreads.current;
     const waiting =
@@ -310,7 +314,7 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
         : yield* Effect.filter(threadsOf(victim.unit), threads.waitsOnBackgroundWork, {
             concurrency: "unbounded",
           });
-    remember(killed, victim.unit, { scope: victim, forHost: worst === undefined });
+    remember(killed, victim.unit, { scope: victim, forHost: alone === undefined });
     const signaled =
       (yield* fileSystem
         .writeFileString(path.join("/sys/fs/cgroup", victim.path, "cgroup.kill"), "1")
@@ -337,7 +341,8 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       `This machine ran out of memory, so Nuko stopped this agent (${gigabytes(victim.heldBytes)}) ` +
         "and the background work it was waiting for. Start what you still need again.",
     );
-    quietUntil = now + (worst === undefined ? hostStepMs : COOLDOWN_MS);
+    quietUntil =
+      (yield* Clock.currentTimeMillis) + (alone === undefined ? hostStepMs : COOLDOWN_MS);
     overSince.clear();
     yield* Effect.logWarning("Stopped an agent that stalled the host on memory", {
       unit: victim.unit,
@@ -405,6 +410,12 @@ export const start = Effect.fn("agentStallWatch.start")(function* (
       remember(pendingUnits, unit, clock.currentTimeMillisUnsafe() + LAUNCH_GRACE_MS);
       active = true;
       signal();
+    },
+    joined: (threadId, sessionThreadIds) => {
+      for (const other of sessionThreadIds) {
+        const unit = unitByThread.get(other);
+        if (unit !== undefined) return remember(unitByThread, threadId, unit);
+      }
     },
     cleared: (threadId) => {
       const previous = unitByThread.get(threadId);

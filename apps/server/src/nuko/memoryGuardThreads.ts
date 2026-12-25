@@ -7,6 +7,14 @@ import type { ThreadManagementService } from "../orchestration-v2/ThreadManageme
 import { nukoCallerTurn } from "./callerTurn.ts";
 import type { MemoryGuardThreads } from "./memoryGuard.ts";
 
+export const memoryStopNote = Effect.fn("MemoryGuard.stopNote")(function* (
+  threads: Pick<ThreadManagementService["Service"], "getThreadShell">,
+  threadId: ThreadId,
+) {
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  return shell?.lastErrorCode === "oom_kill" && shell.lastError ? ` ${shell.lastError}` : "";
+});
+
 export const makeMemoryGuardThreads = (
   threads: Pick<
     ThreadManagementService["Service"],

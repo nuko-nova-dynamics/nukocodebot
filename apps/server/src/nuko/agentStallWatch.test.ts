@@ -469,6 +469,29 @@ describe("agent stall watch", () => {
       ),
   );
 
+  it.effect("keeps the order when the owner's agent stalls too, also in a session it joined", () =>
+    withWatch(
+      UBUNTU_UNIT,
+      ({ watch, scope, host }) =>
+        Effect.gen(function* () {
+          const shared = scope(`${OWNED}/t3code-codex-00000001.scope`, 80, 9e9);
+          const worker = scope(`${OWNED}/t3code-claude-00000002.scope`, 10, 1e9);
+          watch.launched("launcher", "t3code-codex-00000001.scope");
+          watch.cleared("owner");
+          watch.joined("owner", ["launcher"]);
+          watch.launched("worker", "t3code-claude-00000002.scope");
+          host(57);
+          yield* TestClock.adjust("8 seconds");
+          expect([killed(shared), killed(worker)]).toEqual([false, true]);
+          NodeFS.rmSync(worker, { recursive: true });
+          yield* TestClock.adjust("8 seconds");
+          expect(killed(shared)).toBe(true);
+          expect(yield* watch.reason("owner", Effect.succeed(false))).toMatch(/9\.0 GB/);
+        }),
+      { launcher: "worker", worker: "worker", owner: "owner" },
+    ),
+  );
+
   it.effect("stops a build before the agent that runs it, and tells its thread", () =>
     withWatch(UBUNTU_UNIT, ({ watch, scope, host, told }) =>
       Effect.gen(function* () {
@@ -476,7 +499,7 @@ describe("agent stall watch", () => {
           process.execPath,
           [
             "-e",
-            "globalThis.held = Buffer.alloc(8e8, 1); console.log('ready'); setInterval(() => {}, 1e6)",
+            "globalThis.held = Buffer.alloc(3e8, 1); console.log('ready'); setInterval(() => {}, 1e6)",
           ],
           { argv0: "vitest", stdio: ["ignore", "pipe", "ignore"] },
         );
