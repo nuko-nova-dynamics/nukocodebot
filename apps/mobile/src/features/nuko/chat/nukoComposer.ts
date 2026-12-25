@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
 import { mSource, msg } from "gt-react-native";

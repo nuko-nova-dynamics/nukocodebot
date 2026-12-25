@@ -1,11 +1,9 @@
-import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 
 export const nukoWaitsInPausedQueue = (run: OrchestrationV2Run) =>
   run.status === "queued" &&

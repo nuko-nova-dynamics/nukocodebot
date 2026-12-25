@@ -66,22 +66,24 @@ import {
 } from "../../session-logic";
 import { type ChatMessage, type ProposedPlan, type TurnDiffSummary } from "../../types";
 import {
-  type BotSystemActivityKind,
-  idleCompactionOf,
-  isCompactionCommandMessage,
-  isOrchestrationV2WorkActive,
   type MessageId,
-  type OrchestrationV2IdleCompaction,
-  type OrchestrationV2ThreadReference,
-  type WorktreeSetupSnapshot,
-  type OrchestrationV2ProjectedTurnItem,
   type RunAttemptId,
   type RuntimeRequestId,
-  RunId,
   type ScheduledTaskId,
   type ThreadId,
   type TurnItemId,
-} from "@t3tools/contracts";
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { BotSystemActivityKind } from "@t3tools/contracts/bots";
+import {
+  idleCompactionOf,
+  isCompactionCommandMessage,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2IdleCompaction,
+  type OrchestrationV2ThreadReference,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
 import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";

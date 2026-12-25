@@ -1,12 +1,11 @@
-import {
-  EventId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 
@@ -26,7 +25,7 @@ const readAt = (item: OrchestrationV2TurnItem, at: DateTime.Utc) => ({
 });
 
 export const makeNukoReadWithTheStart = (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   store: Pick<ProjectionStore.ProjectionStoreV2["Service"], "getTurnItem">,
 ) => {
   const unreadIds = ({ threadId, runId, payload }: TurnUpdate) =>
@@ -93,7 +92,7 @@ export const makeNukoReadWithTheStart = (
 type ReadEvent = Omit<Extract<OrchestrationV2DomainEvent, { type: "turn-item.updated" }>, "id">;
 
 export const makeNukoStillUnread = <E>(
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   write: (events: ReadonlyArray<ReadEvent>) => Effect.Effect<unknown, E>,
 ) =>
   Effect.fnUntraced(

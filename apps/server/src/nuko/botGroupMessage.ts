@@ -1,25 +1,30 @@
 import {
   CommandId,
   EnvironmentId,
-  NukoBotGroupMember,
-  NukoBotGroupMeta,
-  NukoChatOutputFields,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { NukoChatOutputFields, type NukoBotChatEvent } from "@t3tools/contracts/nuko/botChat";
+import {
+  NukoBotGroupMember,
+  NukoBotGroupMeta,
   nukoBotGroupId,
   nukoBotGroupMemberKey,
-  nukoIsBot,
   nukoNormalizeGroupName,
   nukoSelectGroupRecipients,
-  type NukoBotChatEvent,
   type NukoGroupIncomingContext,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGroupChat";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -27,7 +32,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";

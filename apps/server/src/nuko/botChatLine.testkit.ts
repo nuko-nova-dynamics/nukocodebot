@@ -1,15 +1,11 @@
 /** Shared fixtures for botChatLine.test.ts and its moved regression tests. */
-import {
-  applyNukoBotChainUpdate,
-  MessageId,
-  type NukoBotQuestion,
-  type NukoBotChainUpdate,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-  RunId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { applyNukoBotChainUpdate, type NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { makeNukoBotChatLine } from "./botChatLine.ts";

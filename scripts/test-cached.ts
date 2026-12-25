@@ -10,7 +10,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
+// nuko: cachedTestTasks tells which files each task runs.
+import { cachedTestTasks, matchesTestPath, readRunSummary } from "./lib/cached-tests.ts";
 import { shardedTestFiles } from "./lib/sharded-tests.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
@@ -66,6 +67,7 @@ if (values.shard) {
 const files = [...new Set(candidates)].filter(isSelectable);
 if (files.length === 0) {
   console.error("No test files matched");
+  console.log("Test files: 0 of 0 ran, 0 failed"); // nuko: the last line always counts what ran
   process.exit(values.shard ? 0 : 1);
 }
 console.log(
@@ -78,25 +80,64 @@ const request = JSON.stringify({
   groupSize,
   uncached: values.uncached.map((file) => NodePath.relative(root, NodePath.resolve(file))),
 });
-function runCachedTests(requestFile: string) {
+// nuko: a failure no longer hides the files after it, and the last line counts what ran.
+async function runCachedTests(requestFile: string) {
   const env = { ...process.env, T3_CACHED_TESTS_FILE: requestFile };
+  const filesOf = new Map<string, Array<string>>();
+  cachedTestTasks(requestFile, root, filesOf);
+  const passed = new Map<string, boolean>();
+  const running = new Set<NodeChildProcess.ChildProcess>();
+  let cutOff = false;
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => {
+      cutOff = true;
+      for (const child of running) child.kill(signal);
+    });
+  }
+  const vpRun = (...args: Array<string>) =>
+    new Promise<number | null>((resolve) => {
+      const child = NodeChildProcess.spawn(
+        NodePath.join(root, "node_modules/.bin/vp"),
+        ["run", ...args],
+        { cwd: root, env, stdio: "inherit" },
+      );
+      running.add(child);
+      const done = (code: number | null) => {
+        running.delete(child);
+        resolve(code);
+      };
+      child.once("error", (error) => {
+        console.error(error);
+        done(null);
+      });
+      child.once("close", done);
+    });
   const started = performance.now();
-  const result = NodeChildProcess.spawnSync(
-    NodePath.join(root, "node_modules/.bin/vp"),
-    ["run", "--concurrency-limit", String(concurrency), "test-cache"],
-    {
-      cwd: root,
-      env,
-      stdio: "inherit",
-    },
-  );
-  if (result.error) throw result.error;
+  const status = await vpRun("--concurrency-limit", String(concurrency), "test-cache");
   const cacheRunMs = performance.now() - started;
-  process.exitCode = result.status ?? 1;
+  process.exitCode = status ?? 1;
+  const cacheRoot =
+    process.env.VITE_CACHE_PATH || NodePath.join(root, "node_modules/.vite/task-cache");
+  const summary = readRunSummary(cacheRoot, run);
+  for (const { task_name: task, result } of summary?.tasks ?? []) {
+    const outcome = result.Spawned?.outcome;
+    if (result.CacheHit || outcome?.Success) passed.set(task, true);
+    // nuko: above 128 a signal ended it, as vp does to every running test when another one fails.
+    else if (outcome?.Failed && outcome.Failed.exit_code <= 128) passed.set(task, false);
+  }
+  // nuko: vp before 1.11 can't go on after a failure (--no-bail), so each file left gets its own run.
+  const left = [...filesOf.keys()].filter((task) => !passed.has(task));
+  if (status !== 0 && summary && !cutOff && left.length > 0) {
+    console.log(`vp run stopped early; running the other ${left.length} tasks, each on its own`);
+    const runLeft = async () => {
+      for (let task = left.shift(); task && !cutOff; task = left.shift()) {
+        const code = await vpRun(task);
+        if (code !== null && code <= 128 && !cutOff) passed.set(task, code === 0);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, runLeft));
+  }
   if (verifyHits > 0) {
-    const cacheRoot =
-      process.env.VITE_CACHE_PATH || NodePath.join(root, "node_modules/.vite/task-cache");
-    const summary = readRunSummary(cacheRoot, run);
     if (!summary) {
       console.error(`No task summary from this run in ${cacheRoot}`);
       process.exitCode ||= 1;
@@ -114,22 +155,26 @@ function runCachedTests(requestFile: string) {
       .slice(0, verifyHits)
       .map((entry) => entry.task);
     const verification: Array<{ task: string; exitCode: number; durationMs: number }> = [];
-    if (result.status === 0) {
+    if (status === 0) {
       for (const task of verify) {
+        // nuko: an interrupted run starts no more checks and does not pass.
+        if (cutOff) {
+          process.exitCode ||= 1;
+          break;
+        }
         console.log(`Verifying cached result without cache: ${task.task_name}`);
         const start = performance.now();
-        const audit = NodeChildProcess.spawnSync(
-          NodePath.join(root, "node_modules/.bin/vp"),
-          ["run", "--no-cache", "--remote-cache", "off", task.task_name],
-          { cwd: root, env, stdio: "inherit" },
-        );
-        if (audit.error) throw audit.error;
+        // nuko: a cached pass that fails here counts as failed in the last line.
+        const exitCode = (await vpRun("--no-cache", "--remote-cache", "off", task.task_name)) ?? 1;
         verification.push({
           task: task.task_name,
-          exitCode: audit.status ?? 1,
+          exitCode,
           durationMs: performance.now() - start,
         });
-        if (audit.status !== 0) process.exitCode = audit.status ?? 1;
+        if (exitCode !== 0) {
+          process.exitCode = exitCode;
+          if (!cutOff) passed.set(task.task_name, false);
+        }
       }
     }
     if (process.env.GITHUB_STEP_SUMMARY) {
@@ -146,6 +191,19 @@ function runCachedTests(requestFile: string) {
       );
     }
   }
+  // nuko: a file without a result is named and fails the run.
+  const filesWith = (result: boolean | undefined) =>
+    [...filesOf].flatMap(([task, group]) => (passed.get(task) === result ? group : []));
+  const failed = filesWith(false);
+  const missing = filesWith(undefined);
+  if (failed.length > 0) console.log(["Failed:", ...failed].join("\n  "));
+  if (missing.length > 0) {
+    console.log(["No result:", ...missing].join("\n  "));
+    process.exitCode ||= 1;
+  }
+  console.log(
+    `Test files: ${files.length - missing.length} of ${files.length} ran, ${failed.length} failed`,
+  );
 }
 
 // Hit verification re-reads the request through vite.config.ts, so the directory outlives the first run.
@@ -157,5 +215,5 @@ await Effect.gen(function* () {
     "request.json",
   );
   yield* fs.writeFileString(requestFile, request);
-  runCachedTests(requestFile);
+  yield* Effect.promise(() => runCachedTests(requestFile)); // nuko: it awaits its runs
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);

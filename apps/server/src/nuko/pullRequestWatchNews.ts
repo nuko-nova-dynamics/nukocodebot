@@ -1,6 +1,8 @@
-import type { PullRequestDetail, ThreadPullRequestWatch, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestDetail } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type {
   PullRequestWatchChange,
@@ -27,7 +29,7 @@ const isBaseNews = (change: PullRequestWatchChange) =>
 
 const baseSubject = ({ url }: Watched) => `pull-request-base:${url}`;
 
-export const makePullRequestWatchNews = (sql: SqlClient) => ({
+export const makePullRequestWatchNews = (sql: SqlClient.SqlClient) => ({
   sort: Effect.fn("Nuko.sortPullRequestNews")(function* (
     watched: Watched,
     report: PullRequestWatchReport,

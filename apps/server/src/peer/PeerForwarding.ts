@@ -8,19 +8,19 @@ import {
   nukoEnsureForwardedRequestId,
   nukoForwardRuleBundlePayload,
 } from "../nuko/constitution/propagate.ts"; // nuko:
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   OrchestratorMcpFailure,
-  type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  type PeerLinkError,
-  RuntimeMode,
-} from "@t3tools/contracts";
+  type OrchestratorMcpEnvironmentLinksResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -267,6 +267,7 @@ const make = Effect.gen(function* () {
           };
     // nuko: this server read it into the sender's turn; the other server reads only that.
     delete args.includeOwnerMessage;
+    delete args.ownWork;
     return yield* peers.call({
       environmentId,
       tool: toolName,

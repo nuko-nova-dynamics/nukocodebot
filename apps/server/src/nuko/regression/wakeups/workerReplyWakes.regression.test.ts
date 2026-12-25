@@ -1,20 +1,17 @@
 /**
  * Protected regression tests: when a watched worker's reply or end wakes its Bot, and when it stays quiet.
  */
-import { SqlClient } from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
-import {
-  EventId,
-  MessageId,
-  type NodeId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+import { EventId, MessageId, type NodeId, RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
@@ -202,7 +199,7 @@ it.effect.each([
     worker.pendingBackgroundTasks = [];
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       const routine = yield* record(1, "monitor", "NOTHING TO REPORT");
       // The routine layer took this end; the compaction after it is a separate turn.
       yield* bots.forgetWorkerEnd(worker.id, routine.runId);
@@ -322,7 +319,7 @@ it.effect(
     const { orchestration, leader, worker, record } = setupWorker();
     return Effect.gen(function* () {
       const bots = yield* BotService.BotService;
-      const sql = yield* SqlClient;
+      const sql = yield* SqlClient.SqlClient;
       worker.pendingBackgroundTasks = [];
       yield* TestClock.adjust("1 second");
       const rolledBack = yield* record(1, "monitor", "", false);

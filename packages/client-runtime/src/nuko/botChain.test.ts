@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  type NukoBotNotifications,
-  type NukoQuestionsWaiting,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoQuestionsWaiting } from "@t3tools/contracts/nuko/botChat";
+import type { NukoBotNotifications } from "@t3tools/contracts/nuko/notifications";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 

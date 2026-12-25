@@ -1,12 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  MessageId,
-  type MilestoneEvent,
-  MilestoneId,
-  type OrchestrationV2Run,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type MilestoneEvent, MilestoneId } from "@t3tools/contracts/milestones";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { nukoWorkerHandlesPullRequestNews } from "./workerPullRequestNews.ts";

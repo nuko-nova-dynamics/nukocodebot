@@ -1,4 +1,5 @@
-import type { NukoAskingRun, NukoBotGroupMeta, NukoBotTurn, NukoOwedTo } from "@t3tools/contracts";
+import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat";
+import type { NukoAskingRun, NukoBotTurn, NukoOwedTo } from "@t3tools/contracts/nuko/botTurnNote";
 
 export const nukoCopyBotTurn = (source: {
   readonly nukoBotTurn?: NukoBotTurn | undefined;

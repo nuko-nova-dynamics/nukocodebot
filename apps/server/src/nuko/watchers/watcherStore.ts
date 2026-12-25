@@ -1,4 +1,5 @@
-import { ScheduledTaskId, ScheduledTaskWebhookFilter, ThreadId } from "@t3tools/contracts";
+import { ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskWebhookFilter } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

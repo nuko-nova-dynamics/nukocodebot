@@ -1,7 +1,14 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoProviderName } from "@t3tools/client-runtime/nuko/backup-model";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { nukoBotToolsEmpty, nukoIsBot, type UnifiedSettings } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import { nukoBotToolsEmpty } from "@t3tools/contracts/nuko/botTools";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
 import { useMessages } from "gt-react";
 import type { Dispatch } from "react";
@@ -9,14 +16,6 @@ import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraf
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { nukoDropBotSwitch, nukoHoldBotSwitch } from "../../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
-import {
-  type EnvironmentId,
-  type ModelSelection,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ThreadId,
-  RuntimeMode,
-} from "@t3tools/contracts";
 import type { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { type SetStateAction } from "react";
 import { useNavigate } from "@tanstack/react-router";

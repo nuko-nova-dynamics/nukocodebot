@@ -1,6 +1,6 @@
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { type NukoBotChainUpdate, nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  CommandId,
-  type NukoBotChainUpdate,
   type NukoBotGoal,
   NukoBotGoal as NukoBotGoalSchema,
   NukoBotGoalCadence,
@@ -12,17 +12,17 @@ import {
   NukoBotGoalId,
   NukoBotGoalPriority,
   NukoBotGoalVerifyCommand,
-  nukoToolText,
   nukoBotGoalsInOrder,
-  nukoIsBot,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botGoals";
+import { nukoToolText } from "@t3tools/contracts/nuko/toolText";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";

@@ -1,11 +1,13 @@
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
-  RunId,
   type OrchestrationV2ConversationMessage,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -948,7 +950,7 @@ export const collectLinkedMachine = Effect.fn("DayReview.collectLinkedMachine")(
         item.status === "waiting"
           ? "waiting"
           : (latest?.status ?? (item.status === "idle" ? "completed" : item.status)),
-      settled: item.settled,
+      settled: item.settledAt !== null,
       archived: false,
       pullRequests: [
         ...openPrs,
