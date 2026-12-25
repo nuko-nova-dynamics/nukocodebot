@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { Story, Thread } from "../../../../testkit/story/Story.ts";
+import { Provider, Story, Thread } from "../../../../testkit/story/Story.ts";
 import {
   assertAllRead,
   assertWaits,
@@ -107,6 +107,45 @@ describe("when an unread message cannot be put back in line", () => {
       starts(/And the poster/),
       done,
       assertAllRead("Check the deploy", "And the poster?"),
+    ),
+  );
+});
+
+const firstOneCanJoin = (can: boolean) =>
+  Story.perform(
+    can ? "the first message can join again" : "that the first message joined cannot be saved",
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      can
+        ? sql`DROP TRIGGER first_cannot_join`
+        : sql`
+            CREATE TRIGGER first_cannot_join BEFORE INSERT ON orchestration_v2_projection_runs
+            WHEN NEW.ordinal = 2 AND NEW.status = 'cancelled'
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END
+          `,
+    ),
+  );
+
+// Regression for c596b6fa5e3
+describe("when the owner's first of two messages cannot join the turn", () => {
+  it.effect("c596b6fa5e3 the second waits with it, and both join in order once it can", () =>
+    ownerStory(
+      "first-cannot-join",
+      {},
+      ownerWrites("Check the deploy"),
+      Story.call(Provider.startTurn, { threadId: bot }),
+      ownerWrites("And the poster?"),
+      ownerWrites("And the menu?"),
+      firstOneCanJoin(false),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(bot)),
+      Story.advance("5 seconds"),
+      assertWaits("And the poster?", "And the menu?"),
+      firstOneCanJoin(true),
+      Story.advance("1 minute"),
+      joins(/And the poster/),
+      joins(/And the menu/),
+      done,
+      assertAllRead("Check the deploy", "And the poster?", "And the menu?"),
     ),
   );
 });
