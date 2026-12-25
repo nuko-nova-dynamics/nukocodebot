@@ -145,16 +145,16 @@ export const makeLedger = () => {
       .flatMap((mark) => results.get(mark)?.launchedBy ?? [])
       .flatMap((launcher) => [launcher, ...stoppedBefore(launcher, seen)]);
   };
-  const ownerIsIn = (before: ReadonlyArray<Turn>) =>
-    before.some((turn) => marksOf(turn).some(isFromTheOwner));
-  const isOwed = (turnId: string) => {
+  const isOwed = (turnId: string, seen = new Set<string>()): boolean => {
+    if (seen.has(turnId)) return false;
+    seen.add(turnId);
     const before = withTurnsBefore(turnId);
     return (
-      ownerIsIn(before) ||
+      before.some((turn) => marksOf(turn).some(isFromTheOwner)) ||
       before
         .flatMap(launchersOf)
         .flatMap((launcher) => stoppedBefore(launcher))
-        .some((earlier) => ownerIsIn(withTurnsBefore(earlier)))
+        .some((earlier) => isOwed(earlier, seen))
     );
   };
 
@@ -173,7 +173,7 @@ export const makeLedger = () => {
     if (cut !== undefined && isOwed(cut.id)) {
       return `the cut turn: ${whyOwed(cut).replace("the cut turn: ", "")}`;
     }
-    const launcher = launchersOf(turn).find(isOwed);
+    const launcher = launchersOf(turn).find((earlier) => isOwed(earlier));
     if (launcher === undefined)
       return isOwed(turn.id) ? "it was started again after a restart had stopped his" : "none";
     const { startedWith, joinedBy } = turns.get(launcher)!;
