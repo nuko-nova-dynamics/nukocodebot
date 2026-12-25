@@ -168,9 +168,12 @@ const LIMIT_RESUME_MESSAGE_PREFIX = "limit-resume:";
 const BACKUP_CONTINUATION_MESSAGE_PREFIX = "nuko-backup:";
 const BOT_COMPACTION_COMMAND_TEXT = "/compact";
 const MEMORY_SAVED_REPLY = /^FLUSHED\.?$/u;
+const CLAUDE_CODE_FILLER_AFTER_A_CUT = /^no response requested\.?$/iu;
 
 export const isBotTextWithoutContent = (text: string): boolean =>
-  text.trim() === "" || MEMORY_SAVED_REPLY.test(text.trim());
+  text.trim() === "" ||
+  MEMORY_SAVED_REPLY.test(text.trim()) ||
+  CLAUDE_CODE_FILLER_AFTER_A_CUT.test(text.trim());
 
 /** Category of background or system activity shown in a Bot chat's developer view. */
 export type BotSystemActivityKind =

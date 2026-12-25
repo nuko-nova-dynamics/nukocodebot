@@ -162,3 +162,58 @@ it("renders standby approval action and invokes onApprove", async () => {
   await screen.getByRole("button", { name: "Approve standby" }).click();
   expect(onApprove).toHaveBeenCalledTimes(1);
 });
+
+it("shares one IntersectionObserver and caches the scroll pane across many sent bubbles", async () => {
+  setup();
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const OriginalIO = window.IntersectionObserver;
+  let ioConstructions = 0;
+  class CountingIO extends OriginalIO {
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      super(callback, options);
+      ioConstructions += 1;
+    }
+  }
+  const origGetComputedStyle = window.getComputedStyle.bind(window);
+  let scrollerStyleCalls = 0;
+  const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    if (el instanceof HTMLElement && el.dataset.testid === "batch-scroller") {
+      scrollerStyleCalls += 1;
+    }
+    return origGetComputedStyle(el, pseudo);
+  });
+  window.IntersectionObserver = CountingIO;
+  try {
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      nukoMarkSentMessageRow({ kind: "message", id: `item-batch-${index}` }),
+    ) as Array<TimelineRow>;
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <TimelineRowCtx value={{ threadRef } as never}>
+          <div data-testid="batch-scroller" style={{ height: 240, overflowY: "auto" }}>
+            <div style={{ height: 600 }} />
+            {rows.map((row) => (
+              <div key={row.id} style={{ height: 60 }}>
+                {row.id}
+                {nukoSentMessageSeen(row)}
+              </div>
+            ))}
+            <div style={{ height: 400 }} />
+          </div>
+        </TimelineRowCtx>
+      </AppAtomRegistryProvider>,
+    );
+    expect(ioConstructions).toBe(1);
+    expect(scrollerStyleCalls).toBe(1);
+
+    const scroller = screen.getByTestId("batch-scroller").element() as HTMLElement;
+    scroller.scrollTop = 600;
+    await vi.waitFor(() => expect(reportedItems()).toContain("item-batch-0"));
+    expect(reportedItems()).toContain("item-batch-1");
+    expect(reportedItems()).toContain("item-batch-2");
+    expect(ioConstructions).toBe(1);
+  } finally {
+    window.IntersectionObserver = OriginalIO;
+    styleSpy.mockRestore();
+  }
+});
