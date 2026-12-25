@@ -1,7 +1,8 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { NukoBotChatError } from "@t3tools/contracts/nuko/botChat";
+import type { NukoBotProject } from "@t3tools/contracts/nuko/botProjects";
 import type {
-  ModelSelection,
-  NukoBotChatError,
-  NukoBotProject,
   NukoBotProjectTools,
   NukoBotToolCheck,
   NukoBotTools,
@@ -11,12 +12,12 @@ import type {
   NukoBotToolsPeerReply,
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
+} from "@t3tools/contracts/nuko/botTools";
+import type {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

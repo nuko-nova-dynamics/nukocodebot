@@ -1,4 +1,5 @@
-import type { ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   DayReviewGenerationResult,
   TextGenerationUsage,

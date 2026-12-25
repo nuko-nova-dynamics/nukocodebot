@@ -1,5 +1,5 @@
 import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
-import { nukoBotLatestLine } from "@t3tools/contracts";
+import { nukoBotLatestLine } from "@t3tools/contracts/nuko";
 
 import type { HomeBotRow } from "../../bots/homeBots";
 

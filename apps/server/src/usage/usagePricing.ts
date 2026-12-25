@@ -1,9 +1,9 @@
+import type { UsageModelPriceOverride } from "@t3tools/contracts/settings";
 import type {
   UsageCategoryCost,
   UsageCostSource,
-  UsageModelPriceOverride,
   UsageTokenTotals,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

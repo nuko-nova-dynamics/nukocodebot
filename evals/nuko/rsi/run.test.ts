@@ -1,4 +1,4 @@
-import { DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts";
+import { DEFAULT_RSI_MEMORY_POLICY } from "@t3tools/contracts/nuko/rsi";
 import { describe, expect, it } from "vite-plus/test";
 
 import { compareRsiEvalRows, executeRsiEval } from "./run.ts";

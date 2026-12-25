@@ -1,13 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  MessageId,
-  type ModelSelection,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ScheduledTaskId,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 import { resolveAdaptiveInferencePolicy } from "../inferenceRouter.ts";
 import {

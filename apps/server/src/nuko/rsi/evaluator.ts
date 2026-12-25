@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_BEHAVIOR_POLICY,
   DEFAULT_RSI_DREAM_POLICY,
@@ -9,8 +10,7 @@ import {
   type RsiEvalSuite,
   type RsiMemoryPolicy,
   type RsiMetricBag,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

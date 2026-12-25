@@ -1,4 +1,4 @@
-import type { NukoApprovalRule } from "@t3tools/contracts";
+import type { NukoApprovalRule } from "@t3tools/contracts/nuko/approvalRules";
 
 import type { NukoRuleAction } from "../../../apps/server/src/nuko/approvalRules.ts";
 

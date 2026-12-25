@@ -1,5 +1,5 @@
 import { nukoBotRoster } from "./botRoster.ts";
-import { nukoChief } from "@t3tools/contracts";
+import { nukoChief } from "@t3tools/contracts/nuko";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

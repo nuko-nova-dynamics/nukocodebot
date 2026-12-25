@@ -1,8 +1,8 @@
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import type {
-  AuthSessionId,
   OrchestrationV2Command,
   OrchestrationV2CreationSource,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 

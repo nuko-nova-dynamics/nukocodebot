@@ -1,11 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { type NukoBotToolsNeedYou, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotToolsNeedYou } from "@t3tools/contracts/nuko/botTools";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import { nukoFollowBotToolsNeedYou } from "./needYouFollower.ts";
 

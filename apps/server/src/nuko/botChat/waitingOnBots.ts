@@ -1,12 +1,12 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoWaitingOnBot } from "@t3tools/contracts/nuko/botChat";
 import type {
-  NukoWaitingOnBot,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 const UNFINISHED_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "queued",
@@ -27,7 +27,7 @@ interface CandidateBotRunRow {
 const compareBinary = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 
 const readWaitingOnBots = Effect.fn("Nuko.readWaitingOnBots")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   asker: ThreadId,
 ) {
   const candidates = yield* sql<CandidateBotRunRow>`
@@ -123,7 +123,7 @@ const runSignature = (run: OrchestrationV2Run, asker: ThreadId) =>
   ].join("\0");
 
 export const nukoWaitingOnBots = <E>(
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   events: Stream.Stream<OrchestrationV2DomainEvent, E>,
   asker: ThreadId,
 ) =>

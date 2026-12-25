@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure SHA-256 fingerprinting for HTTP and file change watchers.
 import * as NodeCrypto from "node:crypto";
 
-import type { McpServerConfig, ScheduledTaskWebhookFilter } from "@t3tools/contracts";
+import type { McpServerConfig } from "@t3tools/contracts/agentTools";
+import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

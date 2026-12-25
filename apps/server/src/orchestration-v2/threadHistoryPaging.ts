@@ -1,18 +1,16 @@
+import { NonNegativeInt, type ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
   isProviderNativeSubagentThread,
-  NonNegativeInt,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   botChatRunIds,
   botFinalAnswerOnlyRunIds, // nuko:
   isBotChatReplyInput,
   isBotSystemMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/bots";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 import {
   htmlRenderFromToolItem,

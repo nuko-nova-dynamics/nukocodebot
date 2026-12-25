@@ -1,23 +1,21 @@
+import { EventId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  EventId,
   idleCompactionOf,
-  nukoIsBot,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 
@@ -134,7 +132,7 @@ export const nukoShellRestingSince = (
     ? null
     : since;
 
-export const nukoRestingSinceColumn = (sql: SqlClient, alias: string) => {
+export const nukoRestingSinceColumn = (sql: SqlClient.SqlClient, alias: string) => {
   const run = sql.literal(alias);
   const since = sql`json_extract(${run}.payload_json, '$.nukoRestingSince')`;
   return sql`CASE WHEN ${since} IS NOT NULL

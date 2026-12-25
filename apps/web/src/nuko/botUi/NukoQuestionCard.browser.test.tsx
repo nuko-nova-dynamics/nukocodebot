@@ -4,6 +4,7 @@ import {
   clearNukoAnswerChoice,
   getNukoAnswerChoice,
 } from "@t3tools/client-runtime/nuko/composer-typing";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
@@ -11,8 +12,7 @@ import {
   type NukoQuestionAnswerInput,
   type NukoQuestionAnswerResult,
   type NukoQuestionDismissInput,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

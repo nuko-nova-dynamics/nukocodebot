@@ -2,7 +2,7 @@ import { routinesForBot } from "@t3tools/client-runtime/nuko/routines";
 import type { BotAvatarStatus } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { BotWorkersBoard } from "@t3tools/client-runtime/state/thread-grouping";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";

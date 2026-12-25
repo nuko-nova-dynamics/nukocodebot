@@ -4,7 +4,7 @@ import {
   type NukoMenuBarBotState,
   nukoMenuBarOpenBotAction,
   nukoMenuBarOverallState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/menuBar";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Electron from "electron";
 import * as Effect from "effect/Effect";

@@ -6,7 +6,8 @@ import {
   type ThreadGroup,
   visibleWorkers,
 } from "@t3tools/client-runtime/state/thread-grouping";
-import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { part, plural, useGT } from "gt-react";
 import { BellOffIcon, ChevronRightIcon } from "lucide-react";
 import { memo } from "react";

@@ -1,6 +1,6 @@
+import { type AuthSessionId, type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot, nukoReportsUpTo } from "@t3tools/contracts/nuko";
 import {
-  type AuthSessionId,
-  type EnvironmentId,
   NukoBotChatError,
   type NukoBotChatState,
   NukoBotDraft,
@@ -18,10 +18,7 @@ import {
   type NukoProposalDecideInput,
   type NukoQuestionDismissInput,
   type NukoSidebarLayout,
-  ThreadId,
-  nukoIsBot,
-  nukoReportsUpTo,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
