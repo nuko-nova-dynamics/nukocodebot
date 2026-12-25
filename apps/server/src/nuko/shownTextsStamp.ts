@@ -128,7 +128,9 @@ export const makeNukoStampTexts = (sql: SqlClient.SqlClient, projections: Projec
   const isBot = Effect.fnUntraced(function* (threadId: ThreadId) {
     const known = bots.get(threadId);
     if (known !== undefined) return known;
-    const bot = nukoIsBot(yield* projections.findThread(threadId), true);
+    const thread = yield* projections.findThread(threadId);
+    if (thread === null) return false;
+    const bot = nukoIsBot(thread, true);
     if (bots.size >= 2_000) bots.clear();
     bots.set(threadId, bot);
     return bot;

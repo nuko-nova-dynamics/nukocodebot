@@ -1,0 +1,31 @@
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { Story, Thread } from "../../../../testkit/story/Story.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import { answers, ownerStarts } from "./ownerChat.testkit.ts";
+
+const guide = Thread.ref("bot-guide");
+const ANSWER = "The hall is free.";
+
+// Regression for #483
+it.effect("#483 decides the texts of a Bot that is saved together with its first message", () =>
+  Story.make({ name: "a new Bot's texts", openEnded: true })(
+    Story.when(Thread.create(guide, { title: "Guide", bot: true, nukoSetup: "Help plan it." })),
+    Story.turnStarts(guide),
+    ...answers(guide, "Hi, I'm ready."),
+    ...ownerStarts(guide, "Is the hall free?"),
+    ...answers(guide, ANSWER),
+    Story.perform(
+      "the answer carries what the server decided",
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { turnItems } = yield* store.getThreadRecords(guide, ["turnItems"]);
+        const decided = turnItems.flatMap((item) =>
+          item.type === "assistant_message" && item.text === ANSWER ? [item.nukoShows] : [],
+        );
+        assert.deepStrictEqual(decided, ["answer"]);
+      }),
+    ),
+  ),
+);
