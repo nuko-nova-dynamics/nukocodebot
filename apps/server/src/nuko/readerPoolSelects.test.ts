@@ -40,12 +40,6 @@ import {
   listRoutineOwners,
   readAwayState,
 } from "./routines/routineStore.ts";
-import {
-  ensureRsiTables,
-  getRsiBudget,
-  listKnownRsiBotIds,
-  setImprovementApprovalQuestionId,
-} from "./rsi/store.ts";
 import { ensureCopyTables } from "./standby/copyStore.ts";
 import { ensureHandBackTables, readHandBackHistory } from "./standby/handBack.ts";
 import { selectIncomingStandbyOwner } from "./standby/StandbyService.ts";
@@ -137,7 +131,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
         yield* ensureCheckBacksTable(sql);
         yield* ensureWatcherTable(sql);
         yield* ensureUserDeliveryOutboxTable(sql);
-        yield* ensureRsiTables(sql);
         yield* sql`
           CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads (
             thread_id TEXT PRIMARY KEY,
@@ -242,8 +235,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           dueCbs,
           watchers,
           hasOutbox,
-          budget,
-          knownBots,
           handBacks,
           chief,
           staleNotices,
@@ -281,8 +272,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           listDueOrStartingCheckBacks(sql, nowIso),
           listWatchers(sql),
           hasOutboxDeliveryForMessage(sql, botId, nowIso),
-          getRsiBudget(sql, botId),
-          listKnownRsiBotIds(sql),
           readHandBackHistory(sql, botId),
           chiefBot(sql),
           listNoticesNoLongerInReview(sql),
@@ -323,8 +312,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
         assert.deepStrictEqual(dueCbs, []);
         assert.deepStrictEqual(watchers, []);
         assert.isFalse(hasOutbox);
-        assert.strictEqual(budget.botThreadId, botId);
-        assert.deepStrictEqual(knownBots, []);
         assert.deepStrictEqual(handBacks, []);
         assert.isNull(chief);
         assert.deepStrictEqual(staleNotices, []);
@@ -466,28 +453,5 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           assert.isTrue(seenFreshBlocker);
         }),
       ),
-  );
-
-  it.live("setImprovementApprovalQuestionId writes both branches on the writer pool", () =>
-    withWalFileDb((sql) =>
-      Effect.gen(function* () {
-        yield* ensureRsiTables(sql);
-        const botId = ThreadId.make("bot-rsi-writer");
-        const nowIso = "2026-12-25T10:00:00.000Z";
-        yield* sql`
-          INSERT INTO nuko_rsi_improvements (
-            id, bot_thread_id, domain, stage, risk_tier, title, hypothesis,
-            target_artifact, change_summary, change_payload_json, created_at, updated_at
-          ) VALUES (
-            'imp-1', ${botId}, 'behavior', 'verified', 'medium', 'Test improvement', 'Hypothesis',
-            'behavior', 'Summary', '{}', ${nowIso}, ${nowIso}
-          )
-        `;
-        const attached = yield* setImprovementApprovalQuestionId(sql, botId, "imp-1", "q-1", 1);
-        assert.isTrue(attached);
-        const cleared = yield* setImprovementApprovalQuestionId(sql, botId, "imp-1", null);
-        assert.isTrue(cleared);
-      }),
-    ),
   );
 });
