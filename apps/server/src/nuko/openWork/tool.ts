@@ -105,7 +105,13 @@ export const NukoBotOrderName = Tool.make("t3_bot_order_name", {
   ],
   description:
     "Name the order of {{owner}} you are handling, once, for {{their}} status card: what {{they}} asked for, in {{their}} words, at most 45 characters, nothing technical.",
-  parameters: Schema.Struct({ name: TrimmedNonEmptyString.check(Schema.isMaxLength(60)) }),
+  parameters: Schema.Struct({
+    name: TrimmedNonEmptyString.check(Schema.isMaxLength(60)),
+    worker: Schema.optional(TrimmedNonEmptyString).annotate({
+      description:
+        "Only if a launch's `filedUnder` is the wrong order: that worker's threadId. Moves it to what {{owner}} wrote in this turn, and `name` names that.",
+    }),
+  }),
   success: Schema.Struct({ named: Schema.Boolean }),
 })
   .annotate(Tool.Title, "Name an order")
@@ -116,8 +122,8 @@ export const NukoBotOrderName = Tool.make("t3_bot_order_name", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
 export const nukoBotOrderNameHandler = McpToolAccess.actsAsCaller(
-  ({ name }: { readonly name: string }) =>
-    nameOrderOfTurn(name).pipe(
+  ({ name, worker }: { readonly name: string; readonly worker?: string | undefined }) =>
+    nameOrderOfTurn(name, worker).pipe(
       Effect.map((named) => ({ named })),
       Effect.tapError((cause) => Effect.logWarning("Could not name an order.", { cause })),
       Effect.mapError(

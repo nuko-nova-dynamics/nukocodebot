@@ -236,12 +236,17 @@ it.effect.each([
   ).pipe(provideSql),
 );
 
-it.effect("the launch asks for a name until the order has one, also in a later turn", () =>
+it.effect("a launch tells its order and asks for a name, and a wrong order can be corrected", () =>
   ordered((sql, w, service) =>
     Effect.gen(function* () {
       yield* firstWorkerIsOver(w, service);
       nextTurn(w, "news");
       yield* launchStep2(w, service);
+      const typed = { createdBy: "user", creationSource: "web" };
+      const ordering = { ...typed, id: "message-order", text: "Fix the login test" };
+      const news: Array<object> = [
+        { id: "message-news", createdBy: "agent", creationSource: "mcp", senderThreadId: worker },
+      ];
       const inTurn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
@@ -251,26 +256,32 @@ it.effect("the launch asks for a name until the order has one, also in a later t
             nukoCallerRun: { id: laterRun, enteredAt: START + MINUTE },
           } as unknown as McpInvocationContext.McpInvocationScope),
           Effect.provideService(ThreadManagementService.ThreadManagementService, {
-            getThreadRecords: () =>
+            getThreadRecords: (_: ThreadId, __: unknown, of: { messageRunIds: Array<RunId> }) =>
               Effect.succeed({
                 runs: [{ userMessageId: "message-news" }],
-                messages: [
-                  {
-                    id: "message-news",
-                    createdBy: "agent",
-                    creationSource: "mcp",
-                    senderThreadId: worker,
-                  },
-                ],
+                messages: of.messageRunIds[0] === botRun ? [ordering] : news,
               }),
           } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
         );
       const launched = inTurn(nukoCardAfterLaunch({}, { environmentId: "", threadId: step2 }));
 
-      assert.isDefined((yield* launched).orderUnnamed);
+      const first = yield* launched;
+      assert.strictEqual(first.filedUnder, "Fix the login test");
+      assert.isDefined(first.orderUnnamed);
       assert.isTrue(yield* inTurn(nameOrderOfTurn("Login keeps failing")));
       assert.strictEqual(yield* namedOrder(sql, bot, botRun), "Login keeps failing");
-      assert.deepStrictEqual(yield* launched, {});
+      assert.deepStrictEqual(yield* launched, { filedUnder: "Login keeps failing" });
+
+      const linked = ThreadId.make("thread-linked");
+      yield* inTurn(nukoCardAfterLaunch({}, { environmentId: "remote", threadId: linked }));
+      assert.strictEqual((yield* orderOf(sql, linked))?.order, botRun);
+
+      assert.isFalse(yield* inTurn(nameOrderOfTurn("Add a dark mode", step2)));
+      news.push({ ...typed, id: "message-owner", text: "Add a dark mode too" });
+      assert.isTrue(yield* inTurn(nameOrderOfTurn("Add a dark mode", step2)));
+      assert.strictEqual((yield* orderOf(sql, step2))?.order, laterRun);
+      assert.deepStrictEqual(yield* launched, { filedUnder: "Add a dark mode" });
+      assert.strictEqual((yield* orderOf(sql, worker))?.order, botRun);
     }),
   ).pipe(provideSql),
 );

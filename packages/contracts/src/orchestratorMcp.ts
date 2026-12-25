@@ -311,6 +311,7 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
+  filedUnder: Schema.optional(Schema.String), // nuko:
   orderUnnamed: Schema.optional(Schema.String), // nuko:
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),

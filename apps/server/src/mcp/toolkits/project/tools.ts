@@ -247,6 +247,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       modelSelection: ModelSelection,
       executedModel: Schema.optional(Schema.NullOr(Schema.String)),
       launchedAs: Schema.optional(Schema.String),
+      filedUnder: Schema.optional(Schema.String), // nuko:
       orderUnnamed: Schema.optional(Schema.String), // nuko:
       runId: Schema.NullOr(RunId),
       status: Schema.NullOr(OrchestrationV2RunStatus),

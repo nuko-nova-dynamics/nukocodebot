@@ -30,6 +30,7 @@ export const NukoBoxLaunchPending = Schema.Struct({
   box: Schema.String,
   requestId: Schema.String,
   message: Schema.String,
+  filedUnder: Schema.optional(Schema.String),
   orderUnnamed: Schema.optional(Schema.String),
 });
 export type NukoBoxLaunchPending = typeof NukoBoxLaunchPending.Type;

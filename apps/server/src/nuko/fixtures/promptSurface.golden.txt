@@ -2794,6 +2794,10 @@ Check the login screen.
     "properties": {
       "name": {
         "type": "string"
+      },
+      "worker": {
+        "type": "string",
+        "description": "Only if a launch's `filedUnder` is the wrong order: that worker's threadId. Moves it to what Alex wrote in this turn, and `name` names that."
       }
     },
     "required": [

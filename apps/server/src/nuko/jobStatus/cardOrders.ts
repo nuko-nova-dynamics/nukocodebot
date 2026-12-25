@@ -125,6 +125,27 @@ export const orderOfTurn = Effect.fn("NukoCardOrders.orderOfTurn")(function* <E>
   return ownerJoined ? { order: runId as string, byOwner: true } : null;
 });
 
+export const ownerOrderInTurn = Effect.fn("NukoCardOrders.ownerOrderInTurn")(function* <E>(
+  records: TurnRecords<E>,
+  botThreadId: ThreadId,
+  latest: RunId,
+) {
+  const { runId, starter, ownerJoined } = yield* turnStart(records, botThreadId, latest);
+  return ownerJoined && starter?.scheduledTaskId === undefined ? (runId as string) : null;
+});
+
+export const fileUnderOrder = (
+  sql: SqlClient,
+  botThreadId: ThreadId,
+  threadId: string,
+  order: string,
+) =>
+  sql`
+    UPDATE nuko_card_orders SET order_id = ${order}, next_order_id = NULL, own_work = 0
+    WHERE bot_thread_id = ${botThreadId} AND thread_id = ${threadId} AND ordered_at IS NOT NULL
+    RETURNING thread_id
+  `.pipe(Effect.map((moved) => moved.length > 0));
+
 interface Worker {
   readonly botThreadId: ThreadId;
   readonly environmentId: string;
@@ -158,6 +179,24 @@ export const recordCardOrder = Effect.fn("NukoCardOrders.record")(function* (
     WHERE bot_thread_id = ${botThreadId} AND environment_id = ${environmentId}
       AND thread_id = ${threadId} AND own_work = 0 AND order_id IS NOT ${from.order}
   `;
+});
+
+export const recordLaunch = Effect.fn("NukoCardOrders.recordLaunch")(function* (
+  sql: SqlClient,
+  { botThreadId, environmentId, threadId }: Worker,
+  order: string,
+  at: string,
+) {
+  yield* sql`
+    INSERT OR IGNORE INTO nuko_card_orders (
+      bot_thread_id, environment_id, thread_id, order_id, ordered_at
+    ) VALUES (${botThreadId}, ${environmentId}, ${threadId}, ${order}, ${at})
+  `;
+  const [kept] = yield* sql<{ readonly order_id: string | null }>`
+    SELECT order_id FROM nuko_card_orders WHERE bot_thread_id = ${botThreadId}
+      AND environment_id = ${environmentId} AND thread_id = ${threadId}
+  `;
+  return kept?.order_id ?? null;
 });
 
 export const markOwnWork = Effect.fn("NukoCardOrders.markOwnWork")(

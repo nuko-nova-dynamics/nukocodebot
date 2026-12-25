@@ -330,6 +330,7 @@ const launchesThread = McpToolAccess.startsThreads(
         const services =
           yield* Effect.context<Effect.Services<ReturnType<typeof notifyWhenLaunchEnds>>>();
         const pending = yield* nukoBoxLaunch(
+          // nuko:
           { ...input, box: nukoBox },
           linkOrigin,
           callerId === undefined
@@ -339,7 +340,7 @@ const launchesThread = McpToolAccess.startsThreads(
                   Effect.provideContext(services),
                 ),
         );
-        return { ...pending, ...(yield* nukoCardAfterLaunch(input, null)) };
+        return { ...pending, ...(yield* nukoCardAfterLaunch(input, null)) }; // nuko:
       }
       const context = yield* readCaller();
       const { caller } = context;
