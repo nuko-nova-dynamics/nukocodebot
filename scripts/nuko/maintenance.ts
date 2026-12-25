@@ -636,7 +636,11 @@ export function agentStep(
   return { launch: true };
 }
 
-export function recordFailure(root: string, kind: "catch-up" | "update", result: Result) {
+export function recordFailure(
+  root: string,
+  kind: "catch-up" | "update" | "github-checks",
+  result: Result,
+) {
   const pending = NodePath.join(root, "maintenance-failures");
   NodeFS.mkdirSync(pending, { mode: 0o700, recursive: true });
   atomicJson(NodePath.join(pending, `${result.id}.json`), { ...result, kind });

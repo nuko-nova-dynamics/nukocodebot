@@ -72,6 +72,11 @@ export const NukoOwedTo = Schema.Struct({
 });
 export type NukoOwedTo = typeof NukoOwedTo.Type;
 
+export const NukoShows = Schema.Literals(["answer", "also", "bot", "kept"]);
+export type NukoShows = typeof NukoShows.Type;
+
+export const nukoTextFields = { nukoShows: Schema.optional(NukoShows) };
+
 export const nukoRunVisibilityFields = {
   nukoVisibility: Schema.optional(Schema.Literals(["private", "owner_final_only", "owner"])),
   nukoOwnerJoinedItemId: Schema.optional(TurnItemId),
