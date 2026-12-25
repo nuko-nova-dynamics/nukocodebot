@@ -5985,6 +5985,33 @@ function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   }
 }
 
+// nuko: Claude's first words or tool call for what it was given. The CLI announces a call before it
+// runs it. Thinking and an empty text block change nothing yet, and a "<synthetic>" reply is the
+// CLI's own, such as an API error.
+function nukoClaudeStartsAnswer(message: SDKMessage): boolean {
+  const answers = (block: { readonly type: string; readonly text?: unknown }) =>
+    block.type === "text"
+      ? block.text !== ""
+      : block.type !== "thinking" && block.type !== "redacted_thinking";
+  if (message.type === "stream_event") {
+    const { event } = message;
+    return (
+      message.parent_tool_use_id == null &&
+      ((event.type === "content_block_start" && answers(event.content_block)) ||
+        (event.type === "content_block_delta" &&
+          event.delta.type === "text_delta" &&
+          event.delta.text !== ""))
+    );
+  }
+  return (
+    message.type === "assistant" &&
+    message.parent_tool_use_id == null &&
+    message.error == null &&
+    message.message.model !== "<synthetic>" &&
+    message.message.content.some(answers)
+  );
+}
+
 function claudeFrameToolUseIds(message: SDKMessage): ReadonlyArray<string> {
   const ids: Array<string> = [];
   const parent = Reflect.get(message, "parent_tool_use_id");
@@ -6556,6 +6583,12 @@ interface ActiveClaudeTurnContext {
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
       readonly appContextBefore: ReadonlyMap<string, string> | undefined;
     }
+  >;
+  // nuko: steers Claude started but has written nothing for yet. A turn cut off here never
+  // answered them, so they wait to be sent again.
+  readonly nukoUnansweredSteers: Map<
+    string,
+    { readonly messageId: MessageId; readonly requeuedIfUnread: boolean; readonly direct: boolean }
   >;
   // Claude may settle a turn with a result that echoes only a steer's uuid.
   readonly steerUuids: Set<string>;
@@ -12315,6 +12348,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const steer = context.pendingSteers.get(uuid);
             if (steer === undefined) continue;
             context.pendingSteers.delete(uuid);
+            // nuko: an older CLI names a steer only in the result, after its answer.
+            if (message.type !== "result") context.nukoUnansweredSteers.set(uuid, steer);
             // Claude now answers this steer, and that answer's result ends the turn.
             absorbHeldResult(context);
             // Move the steer right before the reply that echoes it: to the end when the reply has
@@ -12434,6 +12469,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               true, // nuko: terminal cleanup without a confirmed read
             );
           }
+          // nuko: these go back in line, but only when Claude itself ended the turn: a process cut
+          // off by T3 could have run a tool T3 never saw. A person who stops their own thread's turn
+          // has seen that the message was read.
+          for (const steer of input.context.nukoUnansweredSteers.values()) {
+            if (
+              input.status === "completed" ||
+              input.providerEnded !== true ||
+              (input.status === "interrupted" && steer.direct && !steer.requeuedIfUnread)
+            )
+              continue;
+            yield* emitSteerStatus(input.context, steer.messageId, "pending");
+          }
+          input.context.nukoUnansweredSteers.clear();
           if (input.context.compaction?.status === "running") {
             const reason = input.result?.subtype === "success" ? input.result.result.trim() : "";
             yield* emitProviderEvent({
@@ -14032,6 +14080,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly result?: SDKResultMessage | undefined;
         }) {
           if ((yield* Ref.get(activeTurn)) !== input.context) return;
+          input.context.nukoUnansweredSteers.clear(); // nuko:
           yield* finalizeActiveTurn({
             context: input.context,
             status: "failed",
@@ -14065,6 +14114,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           for (const [, { messageId }] of context.pendingSteers)
             yield* nukoDropPendingSteerCommit(turn.threadId, messageId);
           context.pendingSteers.clear();
+          context.nukoUnansweredSteers.clear(); // nuko:
           const stoppedByUser = Effect.gen(function* () {
             if (!(yield* Ref.get(interruptedTurns)).has(context.providerTurnId)) return false;
             const completedAt = yield* DateTime.now;
@@ -16258,12 +16308,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
             // Claude answers a steer it has not read yet as the next native turn, which echoes
-            // the steer. A result without echoes cannot prove that turn will come.
+            // the steer. A result without echoes cannot prove that turn will come, unless this
+            // process named a prompt before: the result of a turn Claude opened by itself names none.
             if (
               status === "completed" &&
               terminalFailure === null &&
               context.pendingSteers.size > 0 &&
-              claudeEchoedPromptUuids(message).length > 0
+              (claudeEchoedPromptUuids(message).length > 0 ||
+                liveQuery.promptEchoMode !== "unknown") // nuko:
             ) {
               context.heldResult = message;
               // Claude ended its native turn on this reply; the run continues only for the steer.
@@ -16443,7 +16495,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             context.pendingSteers.size > 0 &&
             liveQuery?.query === input.query
           ) {
+            // nuko: a resumed turn sent no prompt, so a steer can be the first one this process names.
+            const named = claudePromptLifecycle(message);
+            if (
+              liveQuery.promptEchoMode === "unknown" &&
+              named !== null &&
+              context.pendingSteers.has(named.uuid)
+            ) {
+              liveQuery.promptEchoMode = "acknowledged";
+            }
             yield* markSteersAccepted(context, message);
+          }
+          // nuko:
+          if (
+            context !== null &&
+            context.nukoUnansweredSteers.size > 0 &&
+            liveQuery?.query === input.query &&
+            nukoClaudeStartsAnswer(message)
+          ) {
+            context.nukoUnansweredSteers.clear();
           }
           if (
             context?.promptUuid === null &&
@@ -18515,6 +18585,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               nukoOpenerPending: false,
               heldRootFrames: [],
               pendingSteers: new Map(),
+              nukoUnansweredSteers: new Map(), // nuko:
               steerUuids: new Set(),
               steerBackgroundMoves: new Map(),
               unresolvedToolUseBatches: new Map(),
@@ -19960,6 +20031,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (
                 entry.messages.some(
                   (message) =>
+                    isClaudeTurnStartMessage(message) || // nuko: closing now would cut that turn
                     message.type === "user" ||
                     message.type === "assistant" ||
                     message.type === "result",

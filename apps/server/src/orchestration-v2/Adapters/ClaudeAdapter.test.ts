@@ -5023,6 +5023,136 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // nuko: a finished background command, then Claude's own turn about it, which names no prompt.
+  const startClaudesOwnTurn = Effect.fn("ClaudeAdapter.test.startClaudesOwnTurn")(function* (
+    h: ClaudeHarness,
+    namesPrompts = true,
+  ) {
+    yield* h.startTurn("Run the build.");
+    yield* h.claude.emitAndWait(wakeTaskStarted);
+    yield* h.claude.emitAndWait(
+      F.result({
+        result: "Building.",
+        ...(namesPrompts ? { userMessageUuid: h.claude.promptUuid(0) } : {}),
+      }),
+    );
+    yield* h.awaitTerminal(1);
+    yield* h.claude.emitAndWait(wakeNotification);
+    yield* h.claude.emitAndWait(F.init());
+    yield* h.awaitContinuation(1);
+  });
+  const lastSteerStatus = (h: ClaudeHarness) => h.harness.eventsOf("steer.updated").at(-1)?.status;
+
+  // nuko:
+  it.effect.each([
+    { arrives: "in the second the turn ends", namesPrompts: true },
+    { arrives: "while the closing turn still answers", namesPrompts: true },
+    { arrives: "in the second a process's first named turn ends", namesPrompts: false },
+  ] as const)(
+    "answers a message that comes $arrives in that same run",
+    ({ arrives, namesPrompts }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h, namesPrompts);
+        const wake = yield* h.startWakeTurn();
+        const closes = h.claude.emitAndWait(F.assistantText("Waiting for the review."));
+        if (arrives !== "while the closing turn still answers") yield* closes;
+        yield* h.steerTurn(wake, "The review approved it.", { creationSource: "server" });
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "queued"));
+        if (arrives === "while the closing turn still answers") yield* closes;
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Waiting for the review.", origin: { kind: "task-notification" } }),
+        );
+        yield* h.harness.awaitMatchingEvent(() => lastSteerStatus(h) !== undefined);
+        assert.lengthOf(h.harness.terminals(), 1);
+        assert.equal(lastSteerStatus(h), "pending");
+
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.claude.emitAndWait(F.assistantText("Pushing it.", { userMessageUuids: [uuid] }));
+        yield* h.claude.emitAndWait(F.result({ result: "Pushing it.", userMessageUuid: uuid }));
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+        assert.include(h.harness.assistantText(), "Pushing it.");
+        assert.equal(lastSteerStatus(h), "completed");
+        assert.lengthOf(h.continuationRequests, 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko:
+  it.effect("counts a turn Claude just began by itself as work until it ends", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* startClaudesOwnTurn(h);
+      assert.isTrue(yield* h.hasPendingBackgroundWork);
+      yield* h.startWakeTurn();
+      yield* h.claude.emitAndWait(F.assistantText("Build passed."));
+      yield* h.claude.emitAndWait(
+        F.result({ result: "Build passed.", origin: { kind: "task-notification" } }),
+      );
+      assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  // nuko:
+  it.effect.each(
+    (["process exits", "answer fails", "Bot is stopped"] as const).flatMap((cut) => [
+      { cut, calledATool: false, status: "pending" as const },
+      { cut, calledATool: true, status: "completed" as const },
+    ]),
+  )(
+    "a message Claude started is $status when the $cut (calledATool=$calledATool)",
+    ({ cut, calledATool, status }) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        yield* startClaudesOwnTurn(h);
+        const wake = yield* h.startWakeTurn();
+        yield* h.steerTurn(wake, "The review approved it.", { requeuedIfUnread: true });
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Waiting.", origin: { kind: "task-notification" } }),
+        );
+        const uuid = h.claude.promptUuid(1);
+        yield* h.claude.emitAndWait(F.commandLifecycle(uuid, "started"));
+        yield* h.claude.emitAndWait(F.init());
+        const starts = (index: number, content_block: Record<string, unknown>) =>
+          h.claude.emitAndWait(
+            F.streamDelta({ type: "content_block_start", index, content_block }),
+          );
+        yield* h.claude.emitAndWait(
+          F.streamDelta({ type: "message_start", message: { id: "msg_push", usage: {} } }),
+        );
+        yield* starts(0, { type: "thinking", thinking: "", signature: "" });
+        yield* starts(1, { type: "text", text: "" });
+        if (calledATool)
+          yield* starts(2, { type: "tool_use", id: "toolu-push", name: "Bash", input: {} });
+        if (cut === "process exits") {
+          yield* h.claude.endStream;
+        } else if (cut === "answer fails") {
+          yield* h.claude.emitAndWait(F.assistantError("server_error"));
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "API Error: 500",
+              isError: true,
+              apiErrorStatus: 500,
+              terminalReason: "api_error",
+              userMessageUuid: uuid,
+            }),
+          );
+        } else {
+          yield* h.runtime.interruptTurn({
+            providerThread: h.lastProviderThread(),
+            providerTurnId: h.lastProviderTurn().id,
+          });
+        }
+        assert.equal(
+          (yield* h.awaitTerminal(2)).status,
+          cut === "Bot is stopped" ? "interrupted" : "failed",
+        );
+        assert.equal(lastSteerStatus(h), status);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "places a post-stream assistant steer echo before its streamed reply, after an intervening peer reply",
     () =>
