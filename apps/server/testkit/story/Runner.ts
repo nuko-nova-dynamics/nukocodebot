@@ -557,6 +557,7 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
+  // nuko: a `Drive` gives each step it plays its own limit
   const failsAfter = (limit: "5 seconds" | "30 seconds", what: string) =>
     TestClock.withLive(Effect.sleep(limit)).pipe(
       Effect.andThen(

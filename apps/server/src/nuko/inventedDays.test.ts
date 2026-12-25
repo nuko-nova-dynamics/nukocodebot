@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { compareDays, savedDaysIn, whyNotComparable } from "./compare.ts";
-import { makeLedger } from "./owed.ts";
-import { shorten } from "./shorten.ts";
+import { compareDays, savedDaysIn, whyNotComparable } from "../../testkit/days/compare.ts";
+import { makeLedger } from "../../testkit/days/owed.ts";
+import { shorten } from "../../testkit/days/shorten.ts";
 
 const BOT = "thread:bot-1";
 const OTHER = "thread:bot-2";
