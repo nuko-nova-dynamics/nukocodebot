@@ -4,6 +4,7 @@ import {
   redactHeaders,
   redactQuery,
   renderWebhookPrompt,
+  webhookExpressionResolver,
 } from "../../scheduledTasks/webhookTemplate.ts";
 
 const VALUE = "opaque-value";
@@ -24,6 +25,25 @@ describe("a login value in a webhook's query or headers", () => {
       );
       assert.notInclude(prompt, VALUE);
       assert.include(prompt, "project=docs");
+    },
+  );
+
+  it.each(["{{query}}", "{{headers}}", "{{request}}"])(
+    "never makes two deliveries look like one to a duplicate key or a filter: %s",
+    (template) => {
+      const keyFor = (id: string) => {
+        const request = {
+          method: "POST",
+          path: "/hook",
+          query: `passengerId=${id}`,
+          headers: { "x-passenger": id },
+          bodyText: "",
+        };
+        const value = webhookExpressionResolver(request)(template.slice(2, -2));
+        assert.include(JSON.stringify(value), id);
+        return renderWebhookPrompt(template, request, "", true).prompt;
+      };
+      assert.notStrictEqual(keyFor("123"), keyFor("456"));
     },
   );
 

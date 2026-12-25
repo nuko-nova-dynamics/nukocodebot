@@ -14,21 +14,26 @@ export interface RenderedWebhookPrompt {
   readonly missing: ReadonlyArray<string>;
 }
 
-// nuko: exported, so a routine's wake withholds the same names; pass, pwd and cookie in any name.
-export const CREDENTIAL_NAME =
-  /^(authorization|proxy-authorization|x-t3-relay-.*)$|token|secret|signature|key|pass|pwd|cookie|auth|credential|hmac|jwt|assertion/i;
+const CREDENTIAL_NAME =
+  /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|key|password|auth|credential|hmac|jwt|assertion/i;
 const REDACTED = "[redacted]";
+// nuko: what the log, a prompt and a routine's wake withhold. Filters and duplicate keys keep the
+// list above: hiding a harmless name like "passengerId" there would skip a delivery.
+export const NUKO_WITHHELD_NAME = new RegExp(`${CREDENTIAL_NAME.source}|pass|pwd|cookie`, "i");
 
-export function redactHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+export function redactHeaders(
+  headers: Readonly<Record<string, string>>,
+  withheld = NUKO_WITHHELD_NAME, // nuko:
+): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [
       name,
-      CREDENTIAL_NAME.test(name) ? REDACTED : value,
+      withheld.test(name) ? REDACTED : value, // nuko:
     ]),
   );
 }
 
-export function redactQuery(query: string): string {
+export function redactQuery(query: string, withheld = NUKO_WITHHELD_NAME /* nuko: */): string {
   if (query === "") return query;
   return query
     .split("&")
@@ -40,7 +45,7 @@ export function redactQuery(query: string): string {
       try {
         decoded = decodeURIComponent(name.replaceAll("+", " "));
       } catch {}
-      return CREDENTIAL_NAME.test(decoded) ? `${name}=${REDACTED}` : part;
+      return withheld.test(decoded) ? `${name}=${REDACTED}` : part; // nuko:
     })
     .join("&");
 }
@@ -136,11 +141,11 @@ function stringify(value: unknown): string | undefined {
   return JSON.stringify(value, null, 2);
 }
 
-function formatWebhookRequest(request: WebhookRequest): string {
-  const headerLines = Object.entries(redactHeaders(request.headers)).map(
+function formatWebhookRequest(request: WebhookRequest, withheld: RegExp /* nuko: */): string {
+  const headerLines = Object.entries(redactHeaders(request.headers, withheld)).map(
     ([name, value]) => `${name}: ${value}`,
   );
-  const query = redactQuery(request.query);
+  const query = redactQuery(request.query, withheld); // nuko:
   return [
     `${request.method} ${request.path}${query ? `?${query}` : ""}`,
     ...headerLines,
@@ -155,6 +160,7 @@ function formatWebhookRequest(request: WebhookRequest): string {
  */
 export function webhookExpressionResolver(
   request: WebhookRequest,
+  withheld = CREDENTIAL_NAME, // nuko:
 ): (expression: string) => unknown {
   let body: { parsed: unknown } | undefined;
   const parsedBody = () => (body ??= { parsed: parseBody(request) }).parsed;
@@ -163,7 +169,7 @@ export function webhookExpressionResolver(
     const [root, ...segments] = expression.split(".");
     switch (root) {
       case "request":
-        return segments.length === 0 ? formatWebhookRequest(request) : undefined;
+        return segments.length === 0 ? formatWebhookRequest(request, withheld) : undefined; // nuko:
       case "body":
         if (segments.length === 0) return request.bodyText;
         // Form field names are flat, so a dotted or `[]` name is one field, as in `query`.
@@ -171,13 +177,13 @@ export function webhookExpressionResolver(
           return parseParams(request.bodyText).get(segments.join(".")) ?? undefined;
         return lookup(parsedBody(), segments);
       case "headers": {
-        if (segments.length === 0) return redactHeaders(request.headers);
+        if (segments.length === 0) return redactHeaders(request.headers, withheld); // nuko:
         const name = segments.join(".").toLowerCase();
         return Object.hasOwn(request.headers, name) ? request.headers[name] : undefined;
       }
       case "query": {
         if (segments.length === 0) {
-          return paramsObject(parseParams(redactQuery(request.query)));
+          return paramsObject(parseParams(redactQuery(request.query, withheld))); // nuko:
         }
         return parseParams(request.query).get(segments.join(".")) ?? undefined;
       }
@@ -194,7 +200,7 @@ export function renderWebhookPrompt(
   raw = false,
 ): RenderedWebhookPrompt {
   const missing: string[] = [];
-  const resolve = webhookExpressionResolver(request);
+  const resolve = webhookExpressionResolver(request, raw ? undefined : NUKO_WITHHELD_NAME); // nuko:
 
   const tag = `webhook-data-${frameId}`;
   let framed = false;
