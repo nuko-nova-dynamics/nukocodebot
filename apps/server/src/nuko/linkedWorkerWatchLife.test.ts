@@ -5,7 +5,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { PeerLink } from "@t3tools/contracts/peerLink";
+import { PeerLinkError, type PeerLink } from "@t3tools/contracts/peerLink";
 import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -21,6 +21,7 @@ import * as ServerConfig from "../config.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { awakeBoxWasRead, managedBoxes } from "./boxes/registry.ts";
 import { boxStore } from "./boxes/store.ts";
@@ -29,6 +30,7 @@ import * as LinkedWorkers from "./linkedWorkerWatches.ts";
 import { botThreadId, run, target, worker } from "./linkedWorkerWatches.testkit.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { swapNukoOwner } from "./owner.ts";
+import { makeNukoPeerRouteCache } from "./peerRouteCache.ts";
 import { TEST_OWNER } from "./testOwner.ts";
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
@@ -57,14 +59,16 @@ const diskTheTestClockWaitsFor = () => {
   });
 };
 
-const world = () => {
+const world = (options?: { readonly useRouteCache?: boolean }) => {
   const peer = {
     wire: "up" as "up" | "forgotten" | "asleep" | "deleted",
     runs: ["running"],
     asks: false,
     settled: false,
     reads: [] as Array<{ countsAsUse: boolean }>,
+    probes: 0,
   };
+  const routeCache = options?.useRouteCache ? makeNukoPeerRouteCache() : undefined;
   const link: PeerLink = {
     environmentId: target.environmentId,
     label: "Laptop",
@@ -114,10 +118,33 @@ const world = () => {
   };
   const failure = (code: "invalid_request" | "thread_not_found", message: string) =>
     Effect.fail(new OrchestratorMcpFailure({ code, message }));
+  const routeLinks: Pick<PeerLinks.PeerLinks["Service"], "resolve" | "generation"> = {
+    generation: () => Effect.succeedSome("gen-1"),
+    resolve: () =>
+      Effect.gen(function* () {
+        peer.probes += 1;
+        if (peer.wire === "asleep") {
+          yield* Effect.sleep("10 seconds");
+          return yield* new PeerLinkError({ reason: "unreachable", message: "No answer." });
+        }
+        return {
+          link,
+          url: link.urls[0]!,
+          token: "tok-1",
+          generation: "gen-1",
+          capabilities: descriptorOf(target.environmentId, "Laptop").capabilities,
+        };
+      }),
+  };
   const call = (input: { readonly tool: string }) =>
     Effect.gen(function* () {
       if (peer.wire === "forgotten")
         return yield* failure("invalid_request", "This environment is not linked to remote.");
+      if (routeCache !== undefined && peer.wire !== "deleted") {
+        yield* routeCache
+          .resolve(routeLinks, target.environmentId)
+          .pipe(Effect.mapError((err) => PeerMcpClient.transportFailure.unreachable(err.message)));
+      }
       if (peer.wire === "asleep")
         return yield* PeerMcpClient.transportFailure.unreachable("No answer.");
       if (peer.wire === "deleted") return yield* failure("thread_not_found", "No such thread.");
@@ -458,9 +485,9 @@ it.effect(
 );
 
 it.effect(
-  "delivers a waiting worker result within 5 s when a peer returns after 10 minutes offline",
+  "delivers a waiting worker result within 5 s when a peer returns after 10 minutes offline, even during a 3 s probe",
   () => {
-    const w = world();
+    const w = world({ useRouteCache: true });
     return Effect.gen(function* () {
       yield* w.start;
       yield* w.server(
@@ -468,9 +495,24 @@ it.effect(
           yield* w.launched;
           w.peer.wire = "asleep";
           yield* TestClock.adjust("10 minutes");
+          expect(w.peer.probes).toBeGreaterThanOrEqual(110);
+          while (w.peer.probes % 4 !== 3) {
+            yield* TestClock.adjust("5 seconds");
+          }
+          const beforeSlowProbe = w.peer.probes;
+          let steppedMs = 0;
+          while (w.peer.probes === beforeSlowProbe && steppedMs < 10_000) {
+            yield* TestClock.adjust("100 millis");
+            steppedMs += 100;
+          }
+          expect(w.peer.probes).toBe(beforeSlowProbe + 1);
+          expect(w.peer.probes % 4).toBe(0);
           w.peer.runs = ["completed"];
           w.peer.wire = "up";
-          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust("2900 millis");
+          expect(w.peer.probes).toBe(beforeSlowProbe + 1);
+          expect(w.heard()).toEqual([]);
+          yield* TestClock.adjust("2100 millis");
           expect(w.heard()).toEqual([ENDED]);
         }),
       );

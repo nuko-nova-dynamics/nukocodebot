@@ -16,6 +16,7 @@ import { nukoIsBoxLaunchPending } from "@t3tools/contracts/nuko/boxes";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
@@ -1082,11 +1083,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                                     ? undefined
                                     : { since: watch.unreachableSince, delay: 2500 }),
                               );
-                              const delay =
+                              const transient =
                                 failure.code !== "invalid_request" &&
-                                failure.code !== "capability_denied"
-                                  ? Math.min(next.delay, 5_000)
-                                  : next.delay;
+                                failure.code !== "capability_denied";
+                              const delay = transient ? Math.min(next.delay, 5_000) : next.delay;
                               if (watch.unreachableSince === undefined) {
                                 yield* bots.changeLinkedWatch(botThreadId, watch, (current) => ({
                                   ...current,
@@ -1096,7 +1096,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                               retries.set(retryKey, {
                                 since: next.since,
                                 delay,
-                                next: now + delay,
+                                next: transient ? now : now + delay,
                               });
                               return;
                             }
@@ -1174,13 +1174,24 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           { concurrency: 4, discard: true },
         );
       });
-      yield* Effect.forever(
-        Effect.sleep(LINKED_WORKER_WATCH_INTERVAL).pipe(
-          Effect.andThen(environment.getEnvironmentId),
-          Effect.flatMap(launches.refresh),
-          Effect.andThen(follow((watch) => watch.endedRunId === undefined)),
+      const watchIntervalMs = Duration.toMillis(LINKED_WORKER_WATCH_INTERVAL);
+      yield* Effect.sleep(LINKED_WORKER_WATCH_INTERVAL).pipe(
+        Effect.andThen(
+          Effect.forever(
+            Effect.gen(function* () {
+              yield* environment.getEnvironmentId.pipe(Effect.flatMap(launches.refresh));
+              const startedAt = yield* Clock.currentTimeMillis;
+              yield* follow((watch) => watch.endedRunId === undefined);
+              const elapsed = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
+              const waitMs = elapsed < watchIntervalMs ? watchIntervalMs - elapsed : 0;
+              if (waitMs > 0) {
+                yield* Effect.sleep(Duration.millis(waitMs));
+              }
+            }),
+          ),
         ),
-      ).pipe(Effect.forkScoped);
+        Effect.forkScoped,
+      );
       // Relay sync runs on its own schedule so a stalled peer never delays worker watches.
       const relayRefresh = Effect.gen(function* () {
         const watches = yield* bots.linkedWatches;

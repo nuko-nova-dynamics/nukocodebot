@@ -230,6 +230,7 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
           }
 
           const startEpoch = currentEpoch(environmentId);
+          const probeStartedAt = now;
           const flight: ResolveFlight = {
             generation,
             bypassCache,
@@ -292,8 +293,12 @@ export const makeNukoPeerRouteCache = (): NukoPeerRouteCache => {
                   const prev = unreachable.get(environmentId);
                   const failures =
                     prev !== undefined && prev.generation === generation ? prev.failures + 1 : 1;
+                  const probeElapsed = finishedAt - probeStartedAt;
                   unreachable.set(environmentId, {
-                    failedAt: finishedAt,
+                    failedAt:
+                      probeElapsed >= 0 && probeElapsed < NUKO_PEER_WAITING_RETRY_MS
+                        ? probeStartedAt
+                        : finishedAt,
                     failures,
                     generation,
                     error: err,
