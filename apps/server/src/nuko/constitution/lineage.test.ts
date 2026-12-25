@@ -700,6 +700,27 @@ describe("Nuko constitution authority and lineage", () => {
       const read = verifyPeerTaskGrantHeader(encoded, { bearerToken: "token", binding });
       expect(read?.grantedBy).toBe("owner");
     });
+
+    it("sends a hold found in quoted words to a linked worker, but never an order", () => {
+      const binding = {
+        senderEnvironmentId: EnvironmentId.make("env-a"),
+        senderThreadId: botId,
+        tool: "t3_thread_send" as const,
+        clientRequestId: "req",
+        issuedAtMs: 1_000,
+      };
+      const sent = (mergeWithheld: boolean) =>
+        verifyPeerTaskGrantHeader(
+          signPeerTaskGrantHeader(
+            { ...payload.taskGrant!, mergeWithheld, wordsSinceMs: 500 },
+            binding,
+            "token",
+          ),
+          { bearerToken: "token", binding },
+        );
+      expect(sent(true)?.mergeWithheld).toBe(true);
+      expect(sent(false)).toBeUndefined();
+    });
   });
 
   it.effect(

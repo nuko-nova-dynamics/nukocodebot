@@ -953,7 +953,8 @@ export const signPeerTaskGrantHeader = (
   bearerToken: string,
 ): string | undefined => {
   if (bearerToken.trim() === "" || !isValidTaskGrant(taskGrant)) return undefined;
-  const { earlierHolds: _unknown, wordsSinceMs: _unknownToOlderPeers, ...sent } = taskGrant;
+  const { earlierHolds: _unknown, wordsSinceMs, ...sent } = taskGrant;
+  if (wordsSinceMs !== undefined && !sent.mergeWithheld) return undefined;
   const normalized = normalizeTaskGrant(sent, NUKO_LEGACY_OWNER_VALUE);
   const signature = hmacHex(peerKey(bearerToken), peerGrantBody(normalized, binding));
   const encoded = Buffer.from(
