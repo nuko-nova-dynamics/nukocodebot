@@ -222,15 +222,17 @@ describe.each([
 
 // Regression for #0
 describe("an agent's 'stop and send'", () => {
-  it.effect("#0 joins a turn the owner waits on, without stopping it", () =>
+  it.effect.each([0, 21])("#0 joins a turn the owner waits on, with %s in line", (waiting) =>
     story(
-      "agent-restart",
-      {},
+      `agent-restart-${waiting}`,
+      { openEnded: waiting > 0 },
       ownerWorks,
+      Array.from({ length: waiting }, (_, index) =>
+        messagesBot(other, bot, `QUEUED ${index}`, QUEUE, false),
+      ),
       threadSend("Do this instead", "restart"),
       joins(/Do this instead/),
-      done,
-      assertAllRead(DEPLOY),
+      waiting > 0 ? [] : [done, assertAllRead(DEPLOY)],
     ),
   );
 });

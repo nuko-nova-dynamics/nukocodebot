@@ -4217,6 +4217,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     beforeRunId: Schema.NullOr(RunId),
+    nukoBy: NukoQueueActor, // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("queued-run.cancel"),

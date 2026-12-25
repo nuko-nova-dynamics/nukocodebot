@@ -179,3 +179,24 @@ describe("the owner's message", () => {
       ),
   );
 });
+
+// Regression for #0
+describe("a turn that another Bot stops after it read the owner's message", () => {
+  it.effect("#0 says once that there is no answer, also when the next turn starts at once", () =>
+    story(
+      "read-then-stopped",
+      {},
+      ownerWorks,
+      ownerWrites(POSTER),
+      joinsUnread(poster),
+      otherBotStops,
+      theTurnStops,
+      starts(poster),
+      done,
+      assertAllRead(DEPLOY, POSTER),
+      assertToldInChat(1),
+      crashes,
+      assertToldInChat(1),
+    ),
+  );
+});

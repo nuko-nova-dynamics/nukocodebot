@@ -220,7 +220,7 @@ export const layerExecutor: Layer.Layer<
     });
     // nuko: on a Bot the core decides for, it says when the owner still waits.
     const showOpenOwnerMessages = (threadId: ThreadId, runId: RunId) =>
-      (threads.nukoTellWhoWaits?.(threadId) ?? Effect.succeed(false)).pipe(
+      (threads.nukoTellWhoWaits?.(threadId, runId) ?? Effect.succeed(false)).pipe(
         Effect.flatMap((told) =>
           told
             ? Effect.void

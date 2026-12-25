@@ -55,6 +55,7 @@ export interface StoryOptions extends Pick<
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
   | "wrapProjectionStore"
+  | "serverSettingsLayer" // nuko:
 > {
   readonly name?: string;
   /** The story may end with unanswered provider calls and failed outbox effects. */

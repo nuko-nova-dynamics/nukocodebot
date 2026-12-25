@@ -12,6 +12,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { ProviderEventBuilder } from "../../../../testkit/story/ProviderEvents.ts";
 import type { Step } from "../../../../testkit/story/Step.ts";
@@ -74,6 +75,20 @@ export const story = (name: string, options: Options, ...steps: ReadonlyArray<Ne
     linkedTurnEnds(other, "OTHER_DONE"),
     Story.turnStarts(other, /OTHER_DONE/),
     steps,
+  );
+
+export const MORE_THAN_THE_CORE_CAN_READ = 5_000_000_000;
+export const setTries = (tries: number) =>
+  Story.perform(
+    `the first waiting message was tried ${tries} times`,
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.nukoTries', ${tries})
+        WHERE status = 'queued' AND ordinal = 2
+      `,
+    ),
   );
 
 export const later = Story.advance("1 second");

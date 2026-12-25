@@ -9,25 +9,26 @@ import {
   bot,
   done,
   joins,
+  MORE_THAN_THE_CORE_CAN_READ,
   ownerStory,
   ownerWorks,
   ownerWrites,
+  setTries,
   starts,
 } from "./coreOwner.testkit.ts";
 
-const setTries = (tries: number) =>
+const moveOrdinals = (by: number) =>
   Story.perform(
-    `the first waiting message was tried ${tries} times`,
+    `the numbers of the turns move by ${by}`,
     Effect.flatMap(
       SqlClient.SqlClient,
       (sql) => sql`
         UPDATE orchestration_v2_projection_runs
-        SET payload_json = json_set(payload_json, '$.nukoTries', ${tries})
-        WHERE status = 'queued' AND ordinal = 2
+        SET ordinal = ordinal + ${by},
+            payload_json = json_set(payload_json, '$.ordinal', ordinal + ${by})
       `,
     ),
   );
-const MORE_THAN_THE_CORE_CAN_READ = 5_000_000_000;
 
 // Regression for #0
 describe("when the core cannot decide", () => {
@@ -52,6 +53,23 @@ describe("when the core cannot decide", () => {
       Story.projection(bot, ({ runs }) =>
         assert.isFalse(runs.some(({ status }) => status === "failed")),
       ),
+    ),
+  );
+
+  it.effect("#0 a message to an idle Bot waits too, and starts once it can", () =>
+    ownerStory(
+      "core-fails-idle",
+      {},
+      ownerWorks,
+      done,
+      moveOrdinals(MORE_THAN_THE_CORE_CAN_READ),
+      ownerWrites("And the poster?"),
+      assertWaits("And the poster?"),
+      moveOrdinals(-MORE_THAN_THE_CORE_CAN_READ),
+      Story.advance("1 minute"),
+      starts(/And the poster/),
+      done,
+      assertAllRead("Check the deploy", "And the poster?"),
     ),
   );
 });

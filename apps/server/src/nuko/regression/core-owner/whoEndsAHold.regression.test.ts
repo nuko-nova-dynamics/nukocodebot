@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type OrchestrationV2Command,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -12,6 +16,7 @@ import {
   crashes,
   done,
   fails,
+  joins,
   joinsUnread,
   later,
   other,
@@ -84,6 +89,127 @@ describe("what the owner's Stop holds", () => {
         ownerWrites("Go on"),
         starts(poster),
       ),
+  );
+});
+
+const queueCommand = (
+  label: string,
+  build: (
+    line: ReadonlyArray<OrchestrationV2Run>,
+  ) => { readonly refused: boolean } & Pick<
+    Extract<OrchestrationV2Command, { readonly type: "queued-run.reorder" }>,
+    "runId" | "beforeRunId"
+  >,
+) =>
+  Story.perform(
+    label,
+    Effect.gen(function* () {
+      const { dispatch, getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+      const { runs } = yield* getThreadProjection(bot);
+      const { refused, ...move } = build(runs.filter(({ status }) => status === "queued"));
+      const moves = dispatch({
+        ...move,
+        type: "queued-run.reorder",
+        commandId: CommandId.make(`command:agent:${label}`),
+        threadId: bot,
+        nukoBy: "agent",
+      });
+      if (refused) yield* Effect.flip(moves);
+      else yield* moves;
+    }),
+  );
+const ownerResumes = Story.perform(
+  "the owner resumes the queue, always with the same command",
+  Effect.gen(function* () {
+    const { dispatch } = yield* Orchestrator.OrchestratorV2;
+    yield* dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("command:owner:resumes"),
+      threadId: bot,
+    });
+  }),
+);
+
+// Regression for #0
+describe("what the owner's Stop holds, while another Bot's turn runs", () => {
+  it.effect("#0 is free again when the owner's next word joins that turn", () =>
+    story(
+      "next-word-joins",
+      {},
+      ownerWorks,
+      Story.when(Thread.queue(bot, POSTER)),
+      ownerStops,
+      theTurnStops,
+      later,
+      messagesBot(other, bot, "TWO", QUEUE, false),
+      starts(two),
+      later,
+      ownerWrites("Go on"),
+      joins(/Go on/),
+      done,
+      starts(poster),
+      done,
+      assertWaits(),
+    ),
+  );
+});
+
+// Regression for #0
+describe("a retry of the owner's resume", () => {
+  it.effect("#0 does not undo a newer Stop", () =>
+    ownerStory(
+      "late-retry",
+      { openEnded: true },
+      ownerWorks,
+      ownerWrites(POSTER),
+      joinsUnread(poster),
+      ownerStops,
+      theTurnStops,
+      later,
+      ownerResumes,
+      starts(poster),
+      later,
+      ownerWrites("And the header?"),
+      joinsUnread(/And the header/),
+      ownerStops,
+      theTurnStops,
+      later,
+      ownerResumes,
+      Story.advance("1 hour"),
+      assertOneHeld(),
+    ),
+  );
+});
+
+// Regression for #0
+describe("an agent that reorders the line", () => {
+  it.effect("#0 moves nothing of the owner's, and nothing past it", () =>
+    story(
+      "agent-reorders",
+      { openEnded: true },
+      othersTurnRuns,
+      Story.when(Thread.queue(bot, POSTER)),
+      messagesBot(other, bot, "TWO", QUEUE, false),
+      messagesBot(other, bot, "THREE", QUEUE, false),
+      queueCommand("moves TWO first", ([owners, second]) => ({
+        refused: true,
+        runId: second!.id,
+        beforeRunId: owners!.id,
+      })),
+      queueCommand("moves the owner's last", ([owners]) => ({
+        refused: true,
+        runId: owners!.id,
+        beforeRunId: null,
+      })),
+      queueCommand("moves THREE before TWO", ([, second, third]) => ({
+        refused: false,
+        runId: third!.id,
+        beforeRunId: second!.id,
+      })),
+      assertWaits(POSTER, "TWO", "THREE"),
+      done,
+      starts(poster),
+    ),
   );
 });
 
