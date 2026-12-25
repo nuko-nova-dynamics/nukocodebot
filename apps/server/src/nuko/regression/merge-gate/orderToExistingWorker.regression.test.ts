@@ -563,11 +563,44 @@ describe("an order handed to a worker the Bot already has", () => {
           yield* world.endTurn;
           const { ownerSaid = [] } = yield* world.checkWith(checkout);
           const listed = ownerSaid.map(({ text: said }) => said);
-          assert.strictEqual(listed.includes(hold), state === "not lifted", state);
+          assert.include(listed, hold, state);
           const checked = yield* world.check(checkout);
           assert.strictEqual(checked.autoMerge, state === "lifted", state);
         }),
       ),
+    ),
+  );
+
+  // Regression for #521
+  it.effect("#521 keeps every older hold the Bot quotes, not only the newest", () =>
+    play((world) =>
+      Effect.gen(function* () {
+        const mine = "Don't merge the menu changes.";
+        const other = "Don't merge the checkout changes.";
+        yield* world.says("owner", harbor, "turn-1", mine, pm(1));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-2", other, pm(2));
+        yield* world.endTurn;
+        yield* world.says("owner", harbor, "turn-3", ORDER, pm(3));
+        yield* world.messages(checkout, "Menu", pm(3, 1));
+        yield* opens(pm(3, 2), pm(3, 1));
+        yield* world.endTurn;
+        yield* world.says("report", harbor, "turn-4", "The build passed.", pm(4));
+        const text = `The owner wrote before: "${mine}" and "${other}"`;
+        yield* world.messages(checkout, "Menu", pm(4, 1), false, { text });
+        yield* world.endTurn;
+        const { ownerSaid = [] } = yield* world.checkWith(checkout);
+        assert.includeMembers(
+          ownerSaid.map(({ text: said }) => said ?? ""),
+          [mine, other],
+        );
+        const checked = yield* world.check(checkout, undefined, (said) =>
+          said === other
+            ? { means: "otherJob", job: "https://github.com/acme/web/pull/87" }
+            : { means: said === mine ? "holds" : "nothing" },
+        );
+        assert.strictEqual(verdict(checked), "waits: withheld");
+      }),
     ),
   );
 

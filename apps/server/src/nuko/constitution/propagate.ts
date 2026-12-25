@@ -92,6 +92,17 @@ export const grantOfOwnerWords = (
         ...grant,
         grantedAtMs: DateTime.toEpochMillis(order.createdAt),
         wordsSinceMs: Math.min(...sentAtMs),
+        earlierHolds: messages
+          .filter((message) => message !== order && holdsMerge(message))
+          .flatMap(({ runId, createdAt }) =>
+            runId === null
+              ? []
+              : {
+                  originBotThreadId: botThreadId,
+                  originRunId: runId,
+                  grantedAtMs: DateTime.toEpochMillis(createdAt),
+                },
+          ),
       };
 };
 

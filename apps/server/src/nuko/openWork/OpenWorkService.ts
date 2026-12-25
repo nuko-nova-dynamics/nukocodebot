@@ -881,7 +881,7 @@ const make = Effect.gen(function* () {
         cameFromJson,
         onlyPassesOnAHold: derivedGrant?.mergeWithheld === true,
         isHandedOver,
-        isByWords: derivedGrant?.wordsSinceMs !== undefined,
+        wordsSinceMs: derivedGrant?.wordsSinceMs,
         orderedRunId: derivedGrant?.originRunId,
         ...(reconcileGrant === undefined ? {} : { reconcileGrant }),
         ...(derivedGrant === undefined
@@ -1964,17 +1964,7 @@ const make = Effect.gen(function* () {
       const starts = [
         ...ours.map((job) => ms(job.started_at)),
         ...origins.map(({ startedAtMs }) => startedAtMs),
-        ...ours
-          .flatMap((job) => [job.job_grant_json, job.later_job_grant_json])
-          .flatMap((raw) => parseStoredGrant(raw) ?? [])
-          .map((order) => order.wordsSinceMs ?? order.grantedAtMs),
-        ...ours.flatMap((job) => {
-          const first = parseStoredGrant(job.merge_grant_json);
-          return [
-            ...holdsOfGrant(first).map(({ grantedAtMs }) => grantedAtMs),
-            ...(first?.wordsSinceMs === undefined ? [] : [first.wordsSinceMs]),
-          ];
-        }),
+        ...ours.flatMap((job) => job.words_since_ms ?? []),
       ];
       if (starts.length === 0 && input.orderedAtMs !== undefined) starts.push(input.orderedAtMs);
       const startMs = Math.min(...starts);
