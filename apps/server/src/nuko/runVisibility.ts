@@ -125,9 +125,12 @@ export const makeNukoRunVisibility = (
 
     const runs = new Map<RunId, OrchestrationV2Run>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
+    const created = new Set<ThreadId>();
     for (const event of events) {
       if (event.type === "message.updated") messages.set(event.payload.id, event.payload);
-      if (event.type === "thread.created") bots.set(event.threadId, nukoIsBot(event.payload, true));
+      if (event.type !== "thread.created") continue;
+      created.add(event.threadId);
+      bots.set(event.threadId, nukoIsBot(event.payload, true));
     }
 
     const isBot = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -140,7 +143,7 @@ export const makeNukoRunVisibility = (
     });
     const readRun = Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId) {
       const known = runs.get(runId);
-      if (known !== undefined) return known;
+      if (known !== undefined || created.has(threadId)) return known;
       const stored = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       return stored.runs.find((run) => run.id === runId);
     });

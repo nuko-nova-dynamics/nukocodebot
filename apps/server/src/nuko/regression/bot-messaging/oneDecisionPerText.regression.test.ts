@@ -424,7 +424,7 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       { owner: "Any news?" },
       { end: "completed" },
     ],
-    { "Checking the inbox first.": null },
+    { "Checking the inbox first.": "kept" },
   );
 
   decides(

@@ -108,6 +108,7 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
   let asker: Asker = "nobody";
   let settled: Text | undefined;
   let newest: Text | undefined;
+  let newestOfAll: Text | undefined;
   let thenSaved: Text | undefined;
   let overtaken: Text | undefined;
   let final: Text | undefined;
@@ -214,6 +215,7 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
     const saved = asker === "bot" ? undefined : thenSaved;
     newest = thenSaved = undefined;
     if (isBotTextWithoutContent(item.text)) continue;
+    newestOfAll = item;
     if (!isFinished(item)) {
       if (latest !== undefined && isFinished(latest.text)) beforeHalf = latest;
       if (final === undefined) follows(item);
@@ -245,10 +247,12 @@ export function nukoDecideTexts(turn: NukoTurn): ReadonlyMap<TurnItemId, NukoSho
   if (half !== undefined && asker !== "bot") {
     show(answerSoFar() ?? overtaken ?? savedBeforeHalf ?? finishedBefore);
     if (!onlyFinalAnswer || half.phase !== "commentary") show(half, "also");
+    decide(newestOfAll, "kept");
     return decided;
   }
   const quoted =
     opening.kind !== "setup" && !(turn.end === "cut" && answer?.phase === "commentary");
   show(answer, quoted ? "answer" : "also");
+  decide(newestOfAll, "kept");
   return decided;
 }
