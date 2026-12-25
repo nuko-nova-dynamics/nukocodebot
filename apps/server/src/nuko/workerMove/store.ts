@@ -192,7 +192,6 @@ export const guardWorkerMoveDispatch = Effect.fn("Nuko.guardWorkerMoveDispatch")
           if (row?.state === "idle" && command.type === "message.dispatch") {
             const existingRun =
               yield* sql`SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
-                NodeSqliteClient.readOnly,
                 Effect.mapError(() =>
                   refuse(command, "Could not read the continued worker's history."),
                 ),

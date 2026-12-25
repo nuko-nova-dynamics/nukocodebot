@@ -1,4 +1,3 @@
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { nukoBotRoster } from "../botRoster.ts";
 import { CommandId, type EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MilestoneEvent } from "@t3tools/contracts/milestones";
@@ -1311,9 +1310,7 @@ const make = Effect.gen(function* () {
 
   const linkedRead: OpenWork["Service"]["linkedRead"] = Effect.fn("OpenWork.linkedRead")(
     function* (input) {
-      const row = yield* store
-        .byKey(input.botThreadId, input.environmentId, input.threadId)
-        .pipe(NodeSqliteClient.readOnly);
+      const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
       if (row === undefined || row.run_id !== input.runId) return;
       if (row.state !== "running" && row.state !== "needsInput") return;
       const at = yield* nowIso;

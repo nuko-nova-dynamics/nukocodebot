@@ -1601,7 +1601,7 @@ export const setImprovementApprovalQuestionId = Effect.fn(
     RETURNING id
   `;
   return rows.length > 0;
-}, NodeSqliteClient.readOnly);
+});
 
 export const setImprovementRollbackQuestionId = Effect.fn(
   "NukoRsi.setImprovementRollbackQuestionId",

@@ -11,7 +11,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
-import { hasHeldWorkerEnd, loadSweepAuxLocks } from "./autoSettle/dbGuards.ts";
+import { hasFreshSettleBlocker, loadSweepAuxLocks } from "./autoSettle/dbGuards.ts";
 import { listNoticesNoLongerInReview } from "./botChat/chiefNotice.ts";
 import { ensureRuleCopies, makeRuleCopies } from "./botChat/ruleCopies.ts";
 import {
@@ -40,7 +40,12 @@ import {
   listRoutineOwners,
   readAwayState,
 } from "./routines/routineStore.ts";
-import { ensureRsiTables, getRsiBudget, listKnownRsiBotIds } from "./rsi/store.ts";
+import {
+  ensureRsiTables,
+  getRsiBudget,
+  listKnownRsiBotIds,
+  setImprovementApprovalQuestionId,
+} from "./rsi/store.ts";
 import { ensureCopyTables } from "./standby/copyStore.ts";
 import { ensureHandBackTables, readHandBackHistory } from "./standby/handBack.ts";
 import { selectIncomingStandbyOwner } from "./standby/StandbyService.ts";
@@ -190,38 +195,12 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           VALUES (${workerId}, 'run-1', 1, ${nowIso}, 'prov-1', 1)
         `;
 
-        const writerEnteredBefore = yield* Deferred.make<void>();
-        const releaseBefore = yield* Deferred.make<void>();
-        const blockedReadStarted = yield* Deferred.make<void>();
-        const holderBefore = yield* Effect.forkChild(
-          sql.withTransaction(
-            Effect.gen(function* () {
-              yield* sql`UPDATE nuko_boxes SET size = 4 WHERE id = 'box-1'`;
-              yield* Deferred.succeed(writerEnteredBefore, undefined);
-              yield* Deferred.await(releaseBefore);
-            }),
-          ),
+        const blockedRows = yield* assertSerializedBehindWriter(
+          sql,
+          sql`UPDATE nuko_boxes SET size = 4 WHERE id = 'box-1'`.pipe(Effect.asVoid),
+          sql<{ id: string }>`SELECT id FROM nuko_boxes WHERE id = 'box-1'`,
         );
-        yield* Deferred.await(writerEnteredBefore);
-        let blockedReadDone = false;
-        const blockedRead = yield* Effect.forkChild(
-          Deferred.succeed(blockedReadStarted, undefined).pipe(
-            Effect.andThen(sql<{ id: string }>`SELECT id FROM nuko_boxes WHERE id = 'box-1'`),
-            Effect.tap(() =>
-              Effect.sync(() => {
-                blockedReadDone = true;
-              }),
-            ),
-          ),
-        );
-        yield* Deferred.await(blockedReadStarted);
-        yield* sql`SELECT 1 AS ok`.pipe(NodeSqliteClient.readOnly);
-        yield* sql`SELECT 1 AS ok`.pipe(NodeSqliteClient.readOnly);
-        assert.isFalse(blockedReadDone);
-        yield* Deferred.succeed(releaseBefore, undefined);
-        const blockedRows = yield* Fiber.join(blockedRead);
         assert.strictEqual(blockedRows[0]?.id, "box-1");
-        yield* Fiber.join(holderBefore);
 
         const writerEnteredAfter = yield* Deferred.make<void>();
         const releaseAfter = yield* Deferred.make<void>();
@@ -259,7 +238,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           isRoutine,
           away,
           controlRules,
-          heldFlag,
           auxLocks,
           dueCbs,
           watchers,
@@ -299,7 +277,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
           isRoutineRunThread(sql, workerId),
           readAwayState(sql, nowIso),
           readActiveControlRules(sql, botId),
-          hasHeldWorkerEnd(sql, workerId),
           loadSweepAuxLocks(sql),
           listDueOrStartingCheckBacks(sql, nowIso),
           listWatchers(sql),
@@ -342,7 +319,6 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
         assert.isFalse(isRoutine);
         assert.strictEqual(away.lastUserActivityAt, nowIso);
         assert.deepStrictEqual(controlRules, []);
-        assert.isTrue(heldFlag);
         assert.isTrue(auxLocks.hasHeldEnd(workerId));
         assert.deepStrictEqual(dueCbs, []);
         assert.deepStrictEqual(watchers, []);
@@ -469,7 +445,49 @@ describe("Nuko reader-pool SELECTs under a held writer lock", () => {
             }),
           );
           assert.strictEqual(seenStandby[0]?.session_id, "sess-1");
+
+          const seenFreshBlocker = yield* assertSerializedBehindWriter(
+            sql,
+            sql`
+              INSERT INTO nuko_bot_questions
+                (question_id, bot_thread_id, created_at, question, options_json, status, source_json)
+              VALUES (
+                'q-settle-block-1',
+                ${botId},
+                ${nowIso},
+                'Need owner approval?',
+                '[]',
+                'open',
+                ${JSON.stringify({ environmentId: "env-1", threadId: workerId, requestId: "req-1" })}
+              )
+            `.pipe(Effect.asVoid),
+            hasFreshSettleBlocker(sql, botId, workerId, { includeLaunchClaims: false }),
+          );
+          assert.isTrue(seenFreshBlocker);
         }),
       ),
+  );
+
+  it.live("setImprovementApprovalQuestionId writes both branches on the writer pool", () =>
+    withWalFileDb((sql) =>
+      Effect.gen(function* () {
+        yield* ensureRsiTables(sql);
+        const botId = ThreadId.make("bot-rsi-writer");
+        const nowIso = "2026-12-25T10:00:00.000Z";
+        yield* sql`
+          INSERT INTO nuko_rsi_improvements (
+            id, bot_thread_id, domain, stage, risk_tier, title, hypothesis,
+            target_artifact, change_summary, change_payload_json, created_at, updated_at
+          ) VALUES (
+            'imp-1', ${botId}, 'behavior', 'verified', 'medium', 'Test improvement', 'Hypothesis',
+            'behavior', 'Summary', '{}', ${nowIso}, ${nowIso}
+          )
+        `;
+        const attached = yield* setImprovementApprovalQuestionId(sql, botId, "imp-1", "q-1", 1);
+        assert.isTrue(attached);
+        const cleared = yield* setImprovementApprovalQuestionId(sql, botId, "imp-1", null);
+        assert.isTrue(cleared);
+      }),
+    ),
   );
 });

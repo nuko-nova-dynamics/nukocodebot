@@ -25,7 +25,6 @@ const failClosedHasRow = (
   query: Effect.Effect<ReadonlyArray<unknown>, SqlError.SqlError>,
 ): Effect.Effect<boolean> =>
   query.pipe(
-    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows.length > 0),
     Effect.catchCause((cause) => Effect.succeed(!isMissingTableError(cause))),
   );
