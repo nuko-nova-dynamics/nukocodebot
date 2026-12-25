@@ -30,7 +30,11 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
-import { nukoAlertTextOf, nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
+import {
+  nukoAlertTextOf,
+  nukoLoadRunAlertReplies,
+  nukoLoadRunHumanReplies,
+} from "../../notifications/messagedKind.ts";
 import { makeNukoStoreOldTexts } from "../../oldTexts.ts";
 import { makeNukoRunVisibility } from "../../runVisibility.ts";
 
@@ -482,7 +486,7 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
     {
       cut: "Alex stopped it",
       ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
-      shows: "also",
+      shows: "answer",
       alerts: [],
     },
     {
@@ -507,7 +511,7 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
         ...ends,
       ]);
       const store = yield* ProjectionStore.ProjectionStoreV2;
-      const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+      const replies = yield* nukoLoadRunAlertReplies(store, bot, runId);
       assert.deepStrictEqual([...new Set(replies.map(nukoAlertTextOf))], alerts);
       assert.deepStrictEqual(yield* values(bot, runId), {
         "The hall is free.": shows,
@@ -521,14 +525,14 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       cut: "Alex stopped it",
       wrote: [{ text: "The hall is free." }],
       ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
-      stored: { "The hall is free.": "also", "It would co": "also" },
+      stored: { "The hall is free.": "answer", "It would co": "also" },
       alerts: [],
     },
     {
       cut: "Alex stopped it after a labelled answer",
       wrote: [{ text: "The hall is free.", phase: "final_answer" }],
       ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
-      stored: { "The hall is free.": "also", "It would co": "also" },
+      stored: { "The hall is free.": "answer", "It would co": "also" },
       alerts: [],
     },
     {
@@ -549,8 +553,31 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
       cut: "Alex stopped it, with a note saved after it",
       wrote: [{ text: "The hall is free." }],
       ends: [{ saves: "note" }, { stop: "Stopped by user" }, { end: "interrupted" }],
-      stored: { "The hall is free.": "also", "It would co": "also" },
+      stored: { "The hall is free.": "answer", "It would co": "also" },
       alerts: [],
+    },
+    {
+      cut: "Alex wrote meanwhile and stopped it",
+      wrote: [
+        { text: "The hall is free." },
+        { text: "It would co", streaming: true },
+        { owner: "And the price?" },
+      ],
+      ends: [{ stop: "Stopped by user" }, { end: "interrupted" }],
+      stored: { "The hall is free.": "answer", "It would co": "also" },
+      alerts: [],
+    },
+    {
+      cut: "Alex wrote meanwhile and a worker stopped it",
+      wrote: [
+        { text: "The hall is free." },
+        { saves: "note" },
+        { text: "It would co", streaming: true },
+        { owner: "And the price?" },
+      ],
+      ends: [{ stop: "Stopped by user", by: "a worker" }, { end: "interrupted" }],
+      stored: { "The hall is free.": "answer", "It would co": "also" },
+      alerts: ["The hall is free."],
     },
     {
       cut: "it failed before any answer",
@@ -580,10 +607,47 @@ it.layer(layerTest)("#483 one decision per text", (it) => {
           ...ends,
         ]);
         const store = yield* ProjectionStore.ProjectionStoreV2;
-        const replies = yield* nukoLoadRunHumanReplies(store, bot, runId);
+        const replies = yield* nukoLoadRunAlertReplies(store, bot, runId);
         assert.deepStrictEqual([...new Set(replies.map(nukoAlertTextOf))], alerts);
         assert.deepStrictEqual(yield* values(bot, runId), stored);
       }),
+  );
+
+  it.effect.each([
+    {
+      turn: "an error cuts after more work",
+      steps: [
+        { text: "The hall is free." },
+        { tool: "mail" },
+        { text: "It would co", cut: true },
+        { end: "failed" },
+      ],
+      alerts: ["The hall is free."],
+    },
+    {
+      turn: "ends although its last text never finished",
+      steps: [
+        { text: "Asking the hall.", phase: "commentary" },
+        { tool: "mail" },
+        { text: "It would co", streaming: true },
+        { end: "completed" },
+      ],
+      alerts: ["Asking the hall."],
+    },
+  ] satisfies ReadonlyArray<{
+    readonly turn: string;
+    readonly steps: ReadonlyArray<Step>;
+    readonly alerts: ReadonlyArray<string>;
+  }>)("#483 still alerts in a turn of Alex's that $turn", ({ turn, steps, alerts }) =>
+    Effect.gen(function* () {
+      const bot = yield* newBot(turn);
+      const runId = yield* startRun(bot, "owner");
+      yield* play(bot, runId, steps);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const replies = yield* nukoLoadRunAlertReplies(store, bot, runId);
+      assert.deepStrictEqual([...new Set(replies.map(nukoAlertTextOf))], alerts);
+      assert.deepStrictEqual((yield* values(bot, runId))["It would co"], "also");
+    }),
   );
 
   it.effect("#483 alerts the newest answer when the turn's last decision was not stored", () =>

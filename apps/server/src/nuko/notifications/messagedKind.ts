@@ -25,6 +25,7 @@ import { nukoByOrdinal, nukoDecideTexts, nukoIsOwnersInput } from "../shownTexts
 import { NUKO_INPUTS, nukoOpeningOf, nukoRunItems, nukoTurnEnd } from "../shownTextsStamp.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { nukoIsOwnersOwnStop } from "../ownerRunsNext.ts";
 import { holdsSecretValue, quotesHoldSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
@@ -334,34 +335,44 @@ const shownTexts = (
   });
 };
 
-export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
+const loadRunReplies = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
   threadId: ThreadId,
   runId: RunId,
   startedBy?: OrchestrationV2ConversationMessage | undefined,
 ) {
+  const none = { replies: [] as ReadonlyArray<ShownText>, endedByOwnersStop: false };
   const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
   const run = runs.find((stored) => stored.id === runId);
-  if (run?.nukoVisibility === "private") return [];
+  if (run?.nukoVisibility === "private") return none;
   const end = run === undefined ? "completed" : nukoTurnEnd(run.status);
+  const endedByOwnersStop = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+    (run?.status === "interrupted" || run?.status === "cancelled") &&
+    items.some(
+      (item) =>
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        nukoIsOwnersOwnStop(item),
+    );
   if (end !== "running") {
     const written = yield* nukoRunItems(projectionStore, threadId, runId, undefined, [
       "assistant_message",
+      "run_interrupt_request",
       ...NUKO_INPUTS,
     ]);
     const newest = nukoByOrdinal(written).findLast((item) => item.type === "assistant_message");
     if (newest?.type === "assistant_message" && newest.nukoShows !== undefined)
-      return shownTexts(written);
+      return { replies: shownTexts(written), endedByOwnersStop: endedByOwnersStop(written) };
   }
   const { shows, fromBefore } = yield* nukoRunChat(projectionStore, threadId, runId, startedBy);
-  if (!shows && !fromBefore) return [];
+  if (!shows && !fromBefore) return none;
   const items = yield* nukoRunItems(projectionStore, threadId, runId);
   if (!items.some((item) => item.type === "assistant_message")) {
     const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
       messageRunIds: [runId],
       messageRoles: ["assistant"],
     });
-    return messages
+    const replies = messages
       .filter(
         (message) =>
           (shows || items.some(nukoIsOwnersInput)) && !isBotTextWithoutContent(message.text),
@@ -369,14 +380,23 @@ export const nukoLoadRunHumanReplies = Effect.fnUntraced(function* (
       .map(({ id, text, createdAt }) => ({ id, text, at: DateTime.toEpochMillis(createdAt) }))
       .toSorted((left, right) => left.at - right.at)
       .slice(-1);
+    return { replies, endedByOwnersStop: endedByOwnersStop(items) };
   }
   const decided = nukoDecideTexts({
     items,
     opening: nukoOpeningOf(run, items, shows),
     end: end === "running" ? "cut" : end,
   });
-  return shownTexts(items, decided);
+  return { replies: shownTexts(items, decided), endedByOwnersStop: endedByOwnersStop(items) };
 });
+
+export const nukoLoadRunHumanReplies = (...of: Parameters<typeof loadRunReplies>) =>
+  loadRunReplies(...of).pipe(Effect.map(({ replies }) => replies));
+
+export const nukoLoadRunAlertReplies = (...of: Parameters<typeof loadRunReplies>) =>
+  loadRunReplies(...of).pipe(
+    Effect.map(({ replies, endedByOwnersStop }) => (endedByOwnersStop ? [] : replies)),
+  );
 
 const latestShownText = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -384,7 +404,7 @@ const latestShownText = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const replies = yield* nukoLoadRunHumanReplies(projectionStore, threadId, runId, startedBy);
+  const replies = yield* nukoLoadRunAlertReplies(projectionStore, threadId, runId, startedBy);
   const chatTurn = replies.length > 0;
   const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
     turnItemRunId: runId,
