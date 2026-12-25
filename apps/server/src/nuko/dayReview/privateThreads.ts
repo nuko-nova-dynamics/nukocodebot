@@ -1,4 +1,3 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -7,7 +6,8 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { nukoCardOfMessage } from "../botChat/answerMessage.ts";
-import { isClaimForgotten, readActiveControlRules } from "../memory/controlRules.ts";
+import { isClaimForgotten, readEveryActiveControlRule } from "../memory/controlRules.ts";
+import { continuesRunOf, ownerMessageIsDecided } from "../memory/offTheRecord/decided.ts";
 import { isKeptPrivate } from "../memory/privateText.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
 import type { HiddenBy } from "./types.ts";
@@ -29,9 +29,10 @@ export interface SaidMessage {
   readonly byOwner: boolean;
   readonly fromAgent: boolean;
   readonly turnEnd?: number | undefined;
+  readonly keptOut?: boolean | undefined;
 }
 
-export const readMessage = (payload: string): SaidMessage | null => {
+export const readMessage = (payload: string, decided = 1): SaidMessage | null => {
   const message = Option.getOrNull(decodeMessage(payload));
   if (message === null) return null;
   const { id, text, createdAt, createdBy, scheduledTaskId } = message;
@@ -40,6 +41,7 @@ export const readMessage = (payload: string): SaidMessage | null => {
     text,
     at: DateTime.toEpochMillis(createdAt),
     byOwner: nukoIsOwnerMessage(message),
+    keptOut: decided !== 1,
     fromAgent:
       scheduledTaskId === undefined &&
       (createdBy === "agent" ||
@@ -83,13 +85,7 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
   windowStart: string,
 ) {
   const since = DateTime.formatIso(DateTime.makeUnsafe(Date.parse(windowStart) - LOOKBACK_MS));
-  const bots = yield* sql<{ readonly thread_id: string }>`
-    SELECT thread_id FROM orchestration_v2_projection_threads
-    WHERE json_extract(payload_json, '$.botConfig') IS NOT NULL
-  `;
-  const rules = (yield* Effect.forEach(bots, ({ thread_id }) =>
-    readActiveControlRules(sql, ThreadId.make(thread_id)),
-  )).flat();
+  const rules = yield* readEveryActiveControlRule(sql);
   const withheld = new Set(
     rules.flatMap(({ excludedMessageIds }) =>
       excludedMessageIds.map((id) => nukoCardOfMessage(id) ?? id),
@@ -97,33 +93,43 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
   );
   const isWithheld = ({ id }: SaidMessage) => withheld.has(nukoCardOfMessage(id) ?? id);
   const isPrivate = (said: SaidMessage) =>
-    said.byOwner && (isKeptPrivate(said.text) || isWithheld(said));
+    said.byOwner && (said.keptOut === true || isKeptPrivate(said.text) || isWithheld(said));
 
-  const messages = yield* sql<{ readonly run_id: string | null; readonly payload_json: string }>`
-    SELECT run_id, payload_json FROM orchestration_v2_projection_messages
-    WHERE role = 'user' AND created_at > ${since}
-      AND json_extract(payload_json, '$.createdBy') = 'user'
-  `;
-  const runs = yield* sql<{
-    readonly run_id: string;
-    readonly status: string;
+  const messages = yield* sql<{
+    readonly run_id: string | null;
+    readonly payload_json: string;
+    readonly decided: number;
+    readonly status: string | null;
     readonly completed_at: string | null;
-    readonly continues: string | null;
   }>`
-    SELECT run_id, status, completed_at, COALESCE(
-      json_extract(payload_json, '$.restartContinuationOfRunId'),
-      json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
-      json_extract(payload_json, '$.manualContinuationOfRunId')) AS continues
+    SELECT m.run_id, m.payload_json, ${ownerMessageIsDecided(sql, "m")} AS decided,
+      turn.status, turn.completed_at
+    FROM orchestration_v2_projection_messages m
+    LEFT JOIN orchestration_v2_projection_runs turn ON turn.run_id = m.run_id
+    WHERE m.role = 'user' AND m.created_at > ${since}
+      AND json_extract(m.payload_json, '$.createdBy') = 'user'
+  `;
+  const continues = sql.literal(continuesRunOf("payload_json"));
+  const continuations = yield* sql<{
+    readonly run_id: string;
+    readonly status: string | null;
+    readonly completed_at: string | null;
+    readonly continues: string;
+  }>`
+    SELECT run_id, status, completed_at, ${continues} AS continues
     FROM orchestration_v2_projection_runs
-    WHERE completed_at IS NULL OR completed_at > ${since}
+    WHERE json_valid(payload_json) AND ${continues} IS NOT NULL
   `;
   const ends = new Map(
-    runs.map(({ run_id, status, completed_at }) => [
+    [...messages, ...continuations].map(({ run_id, status, completed_at }) => [
       run_id,
-      UNFINISHED.has(status) ? Infinity : Date.parse(completed_at ?? "") || 0,
+      UNFINISHED.has(status ?? "") ? Infinity : Date.parse(completed_at ?? "") || 0,
     ]),
   );
-  const continuedBy = Map.groupBy(runs, ({ continues }) => continues);
+  const continuedBy = Map.groupBy<string | null, (typeof continuations)[number]>(
+    continuations,
+    ({ continues }) => continues,
+  );
   const endOf = (runId: string | null, seen = new Set<string | null>()): number =>
     runId === null || seen.has(runId)
       ? 0
@@ -133,8 +139,8 @@ const readPrivate = Effect.fn("DayReview.readPrivate")(function* (
         );
   const secrets: Array<string> = [];
   const turns: Array<{ readonly from: number; readonly to: number }> = [];
-  for (const { run_id, payload_json } of messages) {
-    const said = readMessage(payload_json);
+  for (const { run_id, payload_json, decided } of messages) {
+    const said = readMessage(payload_json, decided);
     if (said === null || !isPrivate(said)) continue;
     secrets.push(said.text);
     turns.push({ from: said.at, to: Math.max(said.at, endOf(run_id)) });
@@ -168,7 +174,9 @@ const judge = (known: Effect.Success<ReturnType<typeof readPrivate>>): PrivateTh
   hiddenBy: ({ createdAt, said, texts }) => {
     const read = said?.filter((one) => one !== null) ?? [];
     if (said === null || read.length < said.length) return "unread";
-    if (read.some(({ byOwner, text }) => byOwner && isKeptPrivate(text))) return "own_words";
+    const saysItPrivately = ({ byOwner, keptOut, text }: SaidMessage) =>
+      byOwner && (keptOut === true || isKeptPrivate(text));
+    if (read.some(saysItPrivately)) return "own_words";
     const received = read.filter(({ fromAgent }) => fromAgent).map(({ at }) => at);
     if (received.some((at) => at < known.chatsReadSince)) return "unread";
     if ([createdAt, ...received].some((at) => known.inPrivateTurn(at))) return "private_time";

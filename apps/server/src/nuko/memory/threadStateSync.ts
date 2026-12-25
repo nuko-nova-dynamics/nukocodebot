@@ -32,7 +32,8 @@ import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
-import { detectIncognitoDirective } from "./controlRules.ts";
+import { detectIncognitoDirective, isOffTheRecord } from "./controlRules.ts";
+import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
 import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
@@ -136,6 +137,7 @@ export interface SyncRunMessage {
 export interface SyncCompletedRun {
   readonly ordinal: number;
   readonly completedAt: string;
+  readonly offTheRecord?: boolean | undefined;
   readonly userMessages: ReadonlyArray<string>;
   readonly finalAssistantMessage: string;
 }
@@ -282,8 +284,10 @@ export function extractRunStateChange(input: {
   readonly machineLabel?: string | undefined;
   readonly completedAt: string;
   readonly userMessages: ReadonlyArray<string>;
+  readonly offTheRecord?: boolean | undefined;
   readonly finalAssistantMessage: string;
 }): string | null {
+  if (input.offTheRecord === true) return null;
   if (input.userMessages.some((msg) => detectIncognitoDirective(msg))) return null;
   const rawAssistant = stripInjectedMemoryBlocks(input.finalAssistantMessage).trim();
   if (rawAssistant === "" || holdsSecret(rawAssistant)) return null;
@@ -582,9 +586,17 @@ const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
     ),
   );
 
+const mayBeOffTheRecordThere = (item: OrchestratorMcpThreadTimelineItem) =>
+  botDecidesOffTheRecord() &&
+  item.type === "user_message" &&
+  item.createdBy === "user" &&
+  item.senderThreadId === undefined &&
+  item.nukoOffTheRecord !== false;
+
 const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
-  sql<{ readonly role: string; readonly text: string }>`
+  sql<{ readonly id: string; readonly role: string; readonly text: string }>`
     SELECT
+      message_id AS id,
       role,
       COALESCE(json_extract(payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages
@@ -596,10 +608,20 @@ const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runI
     ORDER BY created_at ASC, rowid ASC
   `.pipe(
     Effect.map(
-      (rows): ReadonlyArray<{ readonly role: string; readonly text: string }> | null => rows,
+      (
+        rows,
+      ): ReadonlyArray<{
+        readonly id: string;
+        readonly role: string;
+        readonly text: string;
+      }> | null => rows,
     ),
     Effect.orElseSucceed(
-      (): ReadonlyArray<{ readonly role: string; readonly text: string }> | null => null,
+      (): ReadonlyArray<{
+        readonly id: string;
+        readonly role: string;
+        readonly text: string;
+      }> | null => null,
     ),
   );
 
@@ -777,6 +799,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
                 machineLabel: input.machineLabel,
                 completedAt: run.completedAt,
                 userMessages: run.userMessages,
+                offTheRecord: run.offTheRecord,
                 finalAssistantMessage: run.finalAssistantMessage,
               });
         if (fact !== null) {
@@ -969,6 +992,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           userMessages: msgs
             .filter((m) => m.role === "user" && m.text.trim() !== "")
             .map((m) => m.text),
+          offTheRecord: msgs.some(({ id }) => isOffTheRecord(id)),
           finalAssistantMessage: finalAssistant,
         });
       }
@@ -1546,6 +1570,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           ordinal: run.ordinal,
           completedAt: run.completedAt!,
           userMessages,
+          offTheRecord: runItems.some(mayBeOffTheRecordThere),
           finalAssistantMessage: fullText,
         });
       }

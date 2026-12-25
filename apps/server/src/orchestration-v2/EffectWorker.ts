@@ -1,6 +1,7 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { nukoShowOpenOwnerMessages } from "../nuko/openOwnerMessages.ts"; // nuko:
+import { nukoLearnTurn } from "../nuko/memory/offTheRecord/learnTurn.ts"; // nuko:
 import { makeNukoQuietNotices } from "../nuko/wakeNews.ts"; // nuko:
 import { nukoLookAgain, nukoResumeIsDue } from "../nuko/botChat/unfinishedTurn.ts"; // nuko:
 import type { MessageId } from "@t3tools/contracts/baseSchemas"; // nuko:
@@ -892,6 +893,17 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "nuko.learn-turn": // nuko:
+            return nukoLearnTurn(nukoSql, effect.threadId, effect.request.runId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "nuko.lost-work": // nuko:
             return nukoTellParentOfLostWork(
               threads,

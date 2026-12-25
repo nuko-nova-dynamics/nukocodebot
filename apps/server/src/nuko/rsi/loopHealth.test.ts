@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -28,6 +28,9 @@ import {
 import * as RsiService from "./RsiService.ts";
 import { encodeRsiJson, listWeaknesses, upsertWeakness } from "./store.ts";
 import { recordTurnTelemetryAndDetectWeaknesses } from "./telemetry.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const BOT = ThreadId.make("bot:worker");
 const CHIEF = ThreadId.make("bot:chief");

@@ -63,6 +63,7 @@ import {
   listActiveControlRules,
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
+import { ownerMessageIsDecided } from "./offTheRecord/decided.ts";
 import {
   formatRecallPromotionCandidatesForDream,
   listRecallPromotionCandidates,
@@ -532,7 +533,7 @@ export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
  * querying user and final-per-run assistant rows separately so tool-heavy turns cannot crowd out
  * owner messages. Counts owner messages from the retained window.
  */
-const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
+export const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   window: DreamWindow,
@@ -550,6 +551,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
       AND created_at <= ${window.until}
       AND json_extract(payload_json, '$.createdBy') = 'user'
       AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
+      AND ${ownerMessageIsDecided(sql, "orchestration_v2_projection_messages")}
     ORDER BY created_at DESC, message_id DESC
     LIMIT ${DREAM_MAX_EXCHANGES * 4}
   `.pipe(Effect.orElseSucceed(() => []));
@@ -580,6 +582,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
             AND role = 'user'
             AND json_extract(payload_json, '$.createdBy') = 'user'
             AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
+            AND ${ownerMessageIsDecided(sql, "orchestration_v2_projection_messages")}
         `.pipe(Effect.orElseSucceed(() => []));
   const cardMessageIds = userRows.map((row) => row.message_id).filter(nukoIsQuestionAnswerMessage);
   const legacyAnswers = yield* readLegacyTypedAnswers(

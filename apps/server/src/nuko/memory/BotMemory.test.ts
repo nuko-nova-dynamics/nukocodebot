@@ -54,6 +54,9 @@ import { formatMemoryWithScope, parseScopedMemory } from "./scope.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
 import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
+import { swapBotDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 

@@ -16,7 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { afterEach, describe, expect, it } from "@effect/vitest";
+import { beforeEach, afterEach, describe, expect, it } from "@effect/vitest";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
@@ -45,6 +45,9 @@ import { makeTurnMemory, nukoPrepareTurnPrompt } from "../memory/turnMemory.ts";
 import { nukoCodexRuleEntries, nukoWithSessionRules } from "../sessionRules.ts";
 import { standbyReplyPrompt } from "../standby/replyPrompt.ts";
 import { nukoWorkerReplyPreviewLine } from "../workerOwnerNote.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const botId = ThreadId.make("bot-eff-pr2");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };

@@ -183,6 +183,7 @@ import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // 
 import { nukoActiveRunActivity } from "../nuko/workerStallWatch.ts"; // nuko:
 import { nukoDeliveryNote, nukoSendChoice } from "../nuko/sendChoice.ts"; // nuko:
 import * as SqlClient from "effect/sql/SqlClient"; // nuko:
+import { offTheRecordForPeer } from "../nuko/memory/offTheRecord/toldToPeers.ts"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import {
   callerThread,
@@ -1575,6 +1576,7 @@ function timelineItem(input: {
   readonly textOffset?: number;
   readonly pastedTextSources: string;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  readonly nukoOffTheRecord: ReadonlyMap<string, boolean>; // nuko:
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
   const itemText = nukoMcpPluginTurnItemText(item) ?? turnItemText(item); // nuko:
@@ -1613,6 +1615,10 @@ function timelineItem(input: {
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    // nuko: another machine's review leaves out what this one keeps out of memory
+    ...(messageId !== null && input.nukoOffTheRecord.has(messageId)
+      ? { nukoOffTheRecord: input.nukoOffTheRecord.get(messageId) }
+      : {}),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
@@ -4520,6 +4526,11 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
+      const nukoOffTheRecord = yield* offTheRecordForPeer(
+        sql,
+        scope.client?.linked === true,
+        [...messageIdsByThread.values()].flat(),
+      ); // nuko:
       const firstPage =
         input.afterPosition === undefined &&
         input.itemId === undefined &&
@@ -4573,6 +4584,7 @@ const make = Effect.gen(function* () {
           row,
           maxChars,
           messagesByThreadId,
+          nukoOffTheRecord, // nuko:
           pastedTextSources:
             exactActivity && row.item.type === "user_message"
               ? ContextHandoffService.pastedTextSources(row.item, attachmentsDir)

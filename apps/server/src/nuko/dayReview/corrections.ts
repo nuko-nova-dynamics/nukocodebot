@@ -18,6 +18,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "../memory/controlRules.ts";
+import { messageIsDecided } from "../memory/offTheRecord/decided.ts";
 import { isPrivateText } from "../memory/privateText.ts";
 import { holdsSecret } from "../memory/secrets.ts";
 import { ownerWords } from "../owner.ts";
@@ -194,7 +195,7 @@ const isPrivate = (rules: Rules, messageId: string | undefined, text: string) =>
 const notRemoved = (sql: SqlClient.SqlClient) => sql`NOT EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs r
   WHERE r.run_id = m.run_id AND r.status = 'rolled_back'
-)`;
+) AND ${messageIsDecided(sql, "m")}`;
 
 const usableWords = Effect.fn("Corrections.usableWords")(function* (
   sql: SqlClient.SqlClient,

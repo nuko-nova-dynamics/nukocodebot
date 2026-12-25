@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
 import { CodexProviderCapabilities } from "../../src/orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type { Calls } from "./Calls.ts";
 import { makeProviderSession, makeProviderThread } from "../PersistenceFixtures.ts";
+import { noteOffTheRecordOffered } from "../../src/nuko/memory/offTheRecord/offered.ts"; // nuko:
 
 export interface StoryProviderConfig {
   readonly driver?: string;
@@ -240,6 +241,7 @@ export const make = (input: {
             }
           : {}),
         startTurn: Effect.fn("Story.StubAdapter.startTurn")(function* (turn) {
+          noteOffTheRecordOffered(turn.threadId); // nuko: a provider lists the tools before its turn
           const startedAt = yield* DateTime.now;
           yield* calls.suspend("startTurn", {
             ...base,

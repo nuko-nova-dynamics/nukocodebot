@@ -16,8 +16,10 @@ import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import {
   isMessageSuppressedByControlRules,
+  isOffTheRecord,
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
+import { messageIsDecided } from "./offTheRecord/decided.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
 export const HISTORY_SEARCH_MAX_CHARS = 2_000;
@@ -206,7 +208,7 @@ const buildHistorySnippet = (
 
 const parseTriggerMessages = (
   raw: string | null,
-): ReadonlyArray<{ readonly id: string; readonly text: string }> => {
+): ReadonlyArray<{ readonly id: string; readonly text: string; readonly waits: boolean }> => {
   if (raw === null) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -217,6 +219,7 @@ const parseTriggerMessages = (
                 {
                   id: item.id,
                   text: "text" in item && typeof item.text === "string" ? item.text : "",
+                  waits: "waits" in item && item.waits === 1,
                 },
               ]
             : [],
@@ -382,7 +385,8 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
       SELECT json_group_array(json_object(
         'id', trigger_msg.message_id,
         'text', CASE WHEN json_valid(trigger_msg.payload_json)
-          THEN json_extract(trigger_msg.payload_json, '$.text') END
+          THEN json_extract(trigger_msg.payload_json, '$.text') END,
+        'waits', json_valid(trigger_msg.payload_json) AND NOT ${messageIsDecided(sql, "trigger_msg")}
       ))
       FROM orchestration_v2_projection_messages AS trigger_msg
       WHERE trigger_msg.thread_id = messages.thread_id
@@ -398,6 +402,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     AND ${nonPlaceholderMessageCondition(sql, "messages")}
     AND messages.message_id NOT LIKE 'async-answer:%'
     AND ${roleClause}
+    AND ${messageIsDecided(sql, "messages")}
     AND NOT EXISTS (
       SELECT 1 FROM orchestration_v2_projection_runs AS runs
       WHERE runs.run_id = messages.run_id AND runs.status = 'rolled_back'
@@ -444,10 +449,15 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           : plainSearchText(row.text);
       if (text === undefined) continue;
       const redacted = maskSecretsIn(text).text;
+      const askedBy = parseTriggerMessages(row.triggerMessageIdsJson);
+      const isPrivate =
+        isOffTheRecord(row.messageId) ||
+        askedBy.some(({ id, waits }) => waits || isOffTheRecord(id));
+      if (isPrivate) continue;
       if (
         activeControlRules.length > 0 &&
         (isMessageSuppressedByControlRules(activeControlRules, row.messageId, redacted) ||
-          parseTriggerMessages(row.triggerMessageIdsJson).some((trigger) =>
+          askedBy.some((trigger) =>
             isMessageSuppressedByControlRules(
               activeControlRules,
               trigger.id,

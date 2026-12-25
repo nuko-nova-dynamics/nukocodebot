@@ -23,6 +23,9 @@ import {
   type Reading,
   withHoldStore,
 } from "./mergeHold.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 

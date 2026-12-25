@@ -22,6 +22,9 @@ import {
   nukoPrepareTurnPrompt,
   nukoSettleSteerCommit,
 } from "./turnMemory.ts";
+import { swapBotDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const botId = ThreadId.make("bot-incognito-correction");
 const botConfig: ThreadBotConfig = { enabled: true, muteChildren: false };

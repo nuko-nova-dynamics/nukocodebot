@@ -11,6 +11,7 @@ import { TEST_OWNER } from "../testOwner.ts";
 import {
   addMemoryControlRule,
   attachMemoryControlStore,
+  keepOffTheRecord,
   resetMemoryControlStoreForTest,
 } from "./controlRules.ts";
 import { nukoPrepareTurnPrompt } from "./turnMemory.ts";
@@ -235,12 +236,15 @@ it.layer(Layer.fresh(SqlitePersistence.layerMemory))("earlier owner words in a B
         );
       };
       assert.include((yield* ask(DETAILS)).text, ASSIGN);
+      resetMemoryControlStoreForTest();
       yield* sql`CREATE TEMP TABLE nuko_memory_control_rules (unreadable INTEGER)`;
       const blocked = yield* ask(DETAILS);
       assert.notInclude(blocked.text, ASSIGN);
       assert.notInclude(blocked.fullText, ASSIGN);
       yield* sql`DROP TABLE temp.nuko_memory_control_rules`;
-      const privateTurn = yield* ask("Go incognito. " + DETAILS);
+      yield* attachMemoryControlStore(sql);
+      yield* keepOffTheRecord({ threadId: botThreadId, id: "assign", sentAtMs: 0 }, sql);
+      const privateTurn = yield* ask(DETAILS);
       assert.notInclude(privateTurn.text, ASSIGN);
       assert.notInclude(privateTurn.fullText, ASSIGN);
     }).pipe(Effect.ensuring(Effect.sync(resetMemoryControlStoreForTest))),

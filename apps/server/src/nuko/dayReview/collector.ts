@@ -19,6 +19,8 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { nukoIsOwnerMessage } from "../ownerMessage.ts";
+import { ownerMessageIsDecided } from "../memory/offTheRecord/decided.ts";
+import { botDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
 import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import {
   LOOKBACK_MS,
@@ -349,14 +351,19 @@ export const collectLocalThreads = Effect.fn("DayReview.collectLocalThreads")(fu
   );
   const saidIn = new Map<string, Array<SaidMessage | null>>();
   for (const chunk of chunked(reviewedIds)) {
-    const rows = yield* sql<{ readonly thread_id: string; readonly payload_json: string }>`
-      SELECT thread_id, payload_json FROM orchestration_v2_projection_messages m
+    const rows = yield* sql<{
+      readonly thread_id: string;
+      readonly payload_json: string;
+      readonly decided: number;
+    }>`
+      SELECT thread_id, payload_json, ${ownerMessageIsDecided(sql, "m")} AS decided
+      FROM orchestration_v2_projection_messages m
       WHERE ${sql.in("thread_id", chunk)} AND role = 'user' AND ${notRemoved(sql)}
     `.pipe(Effect.option);
     if (Option.isNone(rows)) continue;
     for (const id of chunk) saidIn.set(id, []);
-    for (const { thread_id, payload_json } of rows.value)
-      saidIn.get(thread_id)?.push(readMessage(payload_json));
+    for (const { thread_id, payload_json, decided } of rows.value)
+      saidIn.get(thread_id)?.push(readMessage(payload_json, decided));
   }
   const userMessages = new Map<
     string,
@@ -681,6 +688,7 @@ const saidIn = (items: ReadonlyArray<LinkedItem>) =>
       text: entry.text ?? "",
       at: Date.parse(entry.updatedAt),
       byOwner: isOwnersOwn(entry),
+      keptOut: botDecidesOffTheRecord() && isOwnersOwn(entry) && entry.nukoOffTheRecord !== false,
       fromAgent: entry.createdBy === "agent" || entry.senderThreadId !== undefined,
     }));
 

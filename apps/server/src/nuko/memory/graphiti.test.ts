@@ -14,6 +14,9 @@ import { graphitiFixture } from "./graphiti.testkit.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
 import { swapNukoOwner } from "../owner.ts";
 import { TEST_OWNER } from "../testOwner.ts";
+import { swapBotDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 

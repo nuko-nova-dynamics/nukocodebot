@@ -9412,6 +9412,102 @@ Check the login screen.
   }
 }
 
+=== tool t3_bot_off_the_record ===
+{
+  "name": "t3_bot_off_the_record",
+  "description": "Keeps messages from Alex, and your answers to them, out of memory; otherwise they are remembered when your turn ends. Call it first whenever Alex may want that, in any words or language, also for part of a message or an earlier one. `covers`: \"hour\" from that message on, unless Alex limits it to one thing (\"just this one\") or you can't tell if they meant it, then \"message\". Not for words only mentioned or quoted: an incognito window, an unsaved file, \"I don't remember\".",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "messages": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "First few words of each, copied exactly."
+      },
+      "covers": {
+        "type": "string",
+        "enum": [
+          "hour",
+          "message"
+        ]
+      }
+    },
+    "required": [
+      "messages",
+      "covers"
+    ]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "keptOut": {
+        "type": "array"
+      },
+      "until": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "notFound": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "savedThisTurn": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "stillKnown": {
+        "anyOf": [
+          {
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "next": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "keptOut"
+    ]
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  }
+}
+
 === tool t3_thread_move ===
 {
   "name": "t3_thread_move",

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -34,6 +34,9 @@ import { makeNukoBotProgress } from "../../botProgress.ts";
 import { nukoGuardPrivateSend } from "../../notifications/listOnlySend.ts";
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../../notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "../../nukoChatRunIds.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");

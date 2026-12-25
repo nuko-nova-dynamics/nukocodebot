@@ -16,6 +16,7 @@
     "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
     "approval-rules": "node --env-file-if-exists=../.env nuko/approval-rules/run.ts",
     "bot-asks": "node --env-file-if-exists=../.env nuko/bot-asks/run.ts",
+    "off-the-record": "node nuko/off-the-record/run.ts",
     "rsi-verifier": "node --env-file-if-exists=../.env nuko/rsi-verifier/run.ts"
   },
   "dependencies": {

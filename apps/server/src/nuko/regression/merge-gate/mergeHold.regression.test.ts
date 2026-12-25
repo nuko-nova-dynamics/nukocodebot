@@ -8,6 +8,9 @@ import { provideSql } from "../../openWork/OpenWorkService.testkit.ts";
 import { swapNukoOwner } from "../../owner.ts";
 import { TEST_OWNER } from "../../testOwner.ts";
 import { checkout, harbor, makeHoldWorld, menu, pm, withHoldStore } from "./mergeHold.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 beforeEach(() => swapNukoOwner(TEST_OWNER));
 

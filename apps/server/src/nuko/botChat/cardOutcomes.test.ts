@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NukoBotQuestionAnswer } from "@t3tools/contracts/nuko/botChat";
 import * as Effect from "effect/Effect";
@@ -12,6 +12,9 @@ import { NukoBotChat } from "./BotChatService.ts";
 import { mergeQuestions, mergeQuestionsNotFalling, recordCardOutcomes } from "./cardOutcomes.ts";
 import { earlierAnswersText } from "./earlierAnswers.ts";
 import { chatLayer, draft } from "./questionCards.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const BOT = ThreadId.make("bot:site");
 const CHIEF = { botThreadId: ThreadId.make("bot:chief"), name: "Nico" };

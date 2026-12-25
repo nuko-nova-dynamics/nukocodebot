@@ -12,6 +12,7 @@ import {
   isMessageSuppressedByControlRules,
   loadActiveControlRulesReadOnly,
 } from "./memory/controlRules.ts";
+import { messageIsDecided } from "./memory/offTheRecord/decided.ts";
 import { nearDuplicate } from "./memory/hygiene.ts";
 import { holdsSecret } from "./memory/secrets.ts";
 import { ownerWords } from "./owner.ts";
@@ -24,7 +25,13 @@ const decodeMessage = Schema.decodeUnknownEffect(
 
 const decodeAsked = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.NullOr(Schema.String) })),
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        text: Schema.NullOr(Schema.String),
+        waits: Schema.Number,
+      }),
+    ),
   ),
 );
 
@@ -72,7 +79,8 @@ const askedInTurn = (sql: SqlClient.SqlClient) => sql`(
       WHERE json_extract(r.payload_json, '$.nukoMixedOriginWake') = 1
     ) THEN NULL ELSE (
       SELECT json_group_array(json_object(
-        'id', a.message_id, 'text', json_extract(a.payload_json, '$.text')))
+        'id', a.message_id, 'text', json_extract(a.payload_json, '$.text'),
+        'waits', NOT ${messageIsDecided(sql, "a")}))
       FROM orchestration_v2_projection_messages a
       WHERE a.role = 'user' AND a.run_id IN (SELECT run_id FROM turn)
     ) END
@@ -128,7 +136,8 @@ export const deferredToOwnerNote = Effect.fn("Nuko.deferredToOwnerNote")(
       const someSourceIsUnknown = asked === null;
       if (someSourceIsUnknown) continue;
       const askedWith = yield* decodeAsked(asked);
-      if (askedWith.some((question) => isPrivate(question.id, question.text ?? ""))) continue;
+      if (askedWith.some(({ id, text, waits }) => waits === 1 || isPrivate(id, text ?? "")))
+        continue;
       for (const item of deferredLines(text, owner.name)) {
         const couldRunASkill = hasClaudeSkillMention(item);
         if (couldRunASkill) continue;
