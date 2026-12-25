@@ -1368,12 +1368,30 @@ export function makeTurnMemory(
       }
     }
     const rsiOpt = yield* Effect.serviceOption(RsiService);
-    const activePolicy =
-      options.policy ??
-      (Option.isSome(rsiOpt) ? yield* rsiOpt.value.getActiveMemoryPolicy(threadId) : undefined);
-    const skipTrivial = activePolicy?.skipTrivialQueries ?? true;
+    let loadedPolicy: RsiMemoryPolicy | undefined = options.policy;
+    let policyLoaded = options.policy !== undefined || Option.isNone(rsiOpt);
+    const loadActivePolicy = (): Effect.Effect<RsiMemoryPolicy | undefined> => {
+      if (policyLoaded || Option.isNone(rsiOpt)) return Effect.succeed(loadedPolicy);
+      return rsiOpt.value.getActiveMemoryPolicy(threadId).pipe(
+        Effect.tap((policy) =>
+          Effect.sync(() => {
+            loadedPolicy = policy;
+            policyLoaded = true;
+          }),
+        ),
+      );
+    };
+    const needsObservePolicy =
+      typedByOwner(message) &&
+      !isServerPreCompactionFlushMessage(message) &&
+      !CONTROL_SLASH_COMMAND.test(message.text.trim()) &&
+      observers.length > 0 &&
+      isTrivialObserveMessage(message.text);
+    const observeSkipTrivial = needsObservePolicy
+      ? ((yield* loadActivePolicy())?.skipTrivialQueries ?? true)
+      : true;
 
-    yield* observe(threadId, message, history, skipTrivial, session?.tellOffTheRecord);
+    yield* observe(threadId, message, history, observeSkipTrivial, session?.tellOffTheRecord);
 
     const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
     const knowledgeSql = session?.sql ?? options.sql ?? Option.getOrUndefined(sqlOpt);
@@ -1401,12 +1419,14 @@ export function makeTurnMemory(
       return prompt;
     }
     const searched = words.slice(0, TURN_QUERY_CHARS).toWellFormed();
-    if (
-      !/[\p{L}\p{N}]/u.test(searched) ||
-      isAttachmentOnlyBootstrapPrompt(query) ||
-      (skipTrivial && isTrivialTurnQuery(searched))
-    ) {
+    if (!/[\p{L}\p{N}]/u.test(searched) || isAttachmentOnlyBootstrapPrompt(query)) {
       return prompt;
+    }
+    if (isTrivialTurnQuery(searched)) {
+      const trivialPolicy = yield* loadActivePolicy();
+      if (trivialPolicy?.skipTrivialQueries ?? true) {
+        return prompt;
+      }
     }
 
     const prefEval =
@@ -1432,26 +1452,6 @@ export function makeTurnMemory(
               requireActiveKnowledge: true,
             })
         : undefined);
-    const maybeRunLane2 = (
-      lane1Accepted: ReadonlyArray<{
-        readonly text: string;
-        readonly confidence?: number | undefined;
-        readonly precomputedRelevance?: number | undefined;
-      }>,
-    ) =>
-      knowledgeSql !== undefined ||
-      resolvedQueryCausalGraph !== undefined ||
-      options.activeRecallSynthesizer !== undefined
-        ? runActiveRecallLane2({
-            botThreadId: threadId,
-            query,
-            sql: knowledgeSql,
-            allowedProjectIds,
-            lane1Matches: lane1Accepted,
-            queryCausalGraph: resolvedQueryCausalGraph,
-            synthesizer: options.activeRecallSynthesizer,
-          }).pipe(Effect.map((r) => r.block))
-        : Effect.succeed<string | null>(null);
     let pendingFullPrompt:
       | {
           readonly prompt: string;
@@ -1477,65 +1477,7 @@ export function makeTurnMemory(
       return withExtras(base);
     };
 
-    const controlCheckNowMs = yield* Clock.currentTimeMillis;
-    const activeControlRules = yield* loadActiveControlRulesReadOnly(knowledgeSql, threadId, {
-      modes: ["forget", "withhold"],
-      nowMs: controlCheckNowMs,
-    }).pipe(Effect.orElseSucceed(() => []));
     const outboundContext = detectOutboundCommunicationContext(query);
-
-    const tier0Matches: Array<TurnRecallMatch> = [];
-    if (knowledgeSql !== undefined) {
-      const localEntries = yield* searchKnowledgeScored(knowledgeSql, {
-        botThreadId: threadId,
-        allowedProjectIds,
-        query: searched,
-        includeStale: false,
-        activeOnly: true,
-        limit: TIER0_KNOWLEDGE_LIMIT,
-      }).pipe(Effect.orElseSucceed(() => []));
-      let tier0Rank = 0;
-      for (const { entry, score: bm25Score } of localEntries) {
-        if (entry.status !== "active") continue;
-        if (entry.effectiveConfidence < TIER0_KNOWLEDGE_MIN_CONFIDENCE) continue;
-        if (bm25Score < TIER0_KNOWLEDGE_MIN_BM25_SCORE) continue;
-        if (holdsSecret(entry.topic) || holdsSecret(entry.claim)) continue;
-        if (
-          activeControlRules.length > 0 &&
-          isClaimSuppressedByControlRules(
-            activeControlRules,
-            entry.claim,
-            undefined,
-            controlCheckNowMs,
-          )
-        ) {
-          continue;
-        }
-        if (
-          outboundContext.isOutbound &&
-          evaluateContextualIntegrity(entry.claim, undefined, outboundContext.target).decision ===
-            "block"
-        ) {
-          continue;
-        }
-        if (evaluateMemoryScope(entry.claim, searched).status === "out_of_scope") continue;
-        const observedAtMs = Date.parse(entry.verifiedAt ?? entry.createdAt);
-        tier0Matches.push({
-          engine: "knowledge",
-          memory: entry.scope === "shared" ? "shared" : "own",
-          ...(entry.scope === "shared" ? {} : { bot: threadId }),
-          text: entry.claim,
-          confidence: entry.effectiveConfidence,
-          ...(Number.isFinite(observedAtMs)
-            ? { reportedAt: observedAtMs, observedAt: observedAtMs }
-            : {}),
-          engineRank: tier0Rank,
-          precomputedRelevance: Math.min(1, bm25Score),
-        });
-        tier0Rank += 1;
-      }
-    }
-
     const ownerAsked = typedByOwner(message);
     const isWake =
       !ownerAsked &&
@@ -1544,7 +1486,7 @@ export function makeTurnMemory(
       (message.notification !== undefined || message.scheduledTaskId !== undefined);
     const asked = engines.filter((engine) => ownerAsked || engine.ownerTurnsOnly !== true);
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
-    const nowMs = yield* Clock.currentTimeMillis;
+    const recallStartNowMs = yield* Clock.currentTimeMillis;
     const isInteractiveCacheable =
       !isWake && session?.key !== undefined && !isExplicitRecallRequest(query);
     const normalizedCacheQuery = searched.toLowerCase().replace(/\s+/gu, " ").trim();
@@ -1556,28 +1498,122 @@ export function makeTurnMemory(
     const cacheTtlMs = isWake ? WAKE_CACHE_TTL_MS : INTERACTIVE_CACHE_TTL_MS;
     const generation = turnRecallGeneration(threadId);
     const cachedEntry = cacheKey === undefined ? undefined : wakeCache.get(cacheKey);
-    const recalls =
-      asked.length === 0
-        ? []
-        : cachedEntry !== undefined &&
-            cachedEntry.generation === generation &&
-            cachedEntry.expiresAt > nowMs
-          ? cachedEntry.recalls
-          : yield* Effect.forEach(
-              asked,
-              (engine) => recallWithBreaker(engine, scope, searched, nowMs),
-              { concurrency: "unbounded" },
-            );
+    const useCachedRecalls =
+      asked.length > 0 &&
+      cachedEntry !== undefined &&
+      cachedEntry.generation === generation &&
+      cachedEntry.expiresAt > recallStartNowMs;
+
+    const [activePolicy, activeControlRules, localEntries, recalls] = yield* Effect.all(
+      [
+        loadActivePolicy(),
+        loadActiveControlRulesReadOnly(knowledgeSql, threadId, {
+          modes: ["forget", "withhold"],
+          nowMs: recallStartNowMs,
+        }).pipe(Effect.orElseSucceed(() => [])),
+        knowledgeSql !== undefined
+          ? searchKnowledgeScored(knowledgeSql, {
+              botThreadId: threadId,
+              allowedProjectIds,
+              query: searched,
+              includeStale: false,
+              activeOnly: true,
+              limit: TIER0_KNOWLEDGE_LIMIT,
+            }).pipe(Effect.orElseSucceed(() => []))
+          : Effect.succeed([]),
+        asked.length === 0
+          ? Effect.succeed([])
+          : useCachedRecalls
+            ? Effect.succeed(cachedEntry.recalls)
+            : Effect.forEach(
+                asked,
+                (engine) => recallWithBreaker(engine, scope, searched, recallStartNowMs),
+                { concurrency: "unbounded" },
+              ),
+      ],
+      { concurrency: "unbounded" },
+    );
+
     const settledNowMs = yield* Clock.currentTimeMillis;
+    const postRecallGeneration = turnRecallGeneration(threadId);
+    const effectiveControlRules =
+      postRecallGeneration === generation
+        ? activeControlRules
+        : yield* loadActiveControlRulesReadOnly(knowledgeSql, threadId, {
+            modes: ["forget", "withhold"],
+            nowMs: settledNowMs,
+          }).pipe(Effect.orElseSucceed(() => []));
+
+    const maybeRunLane2 = (
+      lane1Accepted: ReadonlyArray<{
+        readonly text: string;
+        readonly confidence?: number | undefined;
+        readonly precomputedRelevance?: number | undefined;
+      }>,
+    ) =>
+      knowledgeSql !== undefined ||
+      resolvedQueryCausalGraph !== undefined ||
+      options.activeRecallSynthesizer !== undefined
+        ? runActiveRecallLane2({
+            botThreadId: threadId,
+            query,
+            sql: knowledgeSql,
+            allowedProjectIds,
+            ...(turnRecallGeneration(threadId) === postRecallGeneration
+              ? { activeControlRules: effectiveControlRules }
+              : {}),
+            lane1Matches: lane1Accepted,
+            queryCausalGraph: resolvedQueryCausalGraph,
+            synthesizer: options.activeRecallSynthesizer,
+          }).pipe(Effect.map((r) => r.block))
+        : Effect.succeed<string | null>(null);
+
+    const tier0Matches: Array<TurnRecallMatch> = [];
+    let tier0Rank = 0;
+    for (const { entry, score: bm25Score } of localEntries) {
+      if (entry.status !== "active") continue;
+      if (entry.effectiveConfidence < TIER0_KNOWLEDGE_MIN_CONFIDENCE) continue;
+      if (bm25Score < TIER0_KNOWLEDGE_MIN_BM25_SCORE) continue;
+      if (holdsSecret(entry.topic) || holdsSecret(entry.claim)) continue;
+      if (
+        effectiveControlRules.length > 0 &&
+        isClaimSuppressedByControlRules(effectiveControlRules, entry.claim, undefined, settledNowMs)
+      ) {
+        continue;
+      }
+      if (
+        outboundContext.isOutbound &&
+        evaluateContextualIntegrity(entry.claim, undefined, outboundContext.target).decision ===
+          "block"
+      ) {
+        continue;
+      }
+      if (evaluateMemoryScope(entry.claim, searched).status === "out_of_scope") continue;
+      const observedAtMs = Date.parse(entry.verifiedAt ?? entry.createdAt);
+      tier0Matches.push({
+        engine: "knowledge",
+        memory: entry.scope === "shared" ? "shared" : "own",
+        ...(entry.scope === "shared" ? {} : { bot: threadId }),
+        text: entry.claim,
+        confidence: entry.effectiveConfidence,
+        ...(Number.isFinite(observedAtMs)
+          ? { reportedAt: observedAtMs, observedAt: observedAtMs }
+          : {}),
+        engineRank: tier0Rank,
+        precomputedRelevance: Math.min(1, bm25Score),
+      });
+      tier0Rank += 1;
+    }
+
     const freshRecalls = recalls.map((recall) => ({
       ...recall,
       groups: recall.groups.map((group) =>
         group
           .filter(
             (match) =>
-              (activeControlRules.length === 0 ||
+              (effectiveControlRules.length === 0 ||
                 !isClaimSuppressedByControlRules(
-                  activeControlRules,
+                  effectiveControlRules,
                   match.text,
                   match.scope,
                   settledNowMs,
@@ -1894,27 +1930,34 @@ export function makeTurnMemory(
                 : { precomputedRelevance: m.precomputedRelevance }),
             }))
           : undefined;
-        yield* background(
-          rsiOpt.value
-            .recordRecallStats({
-              botThreadId: threadId,
-              threadId,
-              injectedChars: captured.injectedChars,
-              staleFiltered: captured.staleFiltered,
-              duplicatesFiltered: captured.duplicatesFiltered,
-              ...(replayCandidates !== undefined
-                ? {
-                    replay: {
-                      query: searched,
-                      candidates: replayCandidates,
-                      selectedCount: regularMemorySelectedCount,
-                      maxAllowedChars: activePolicy.promptBudgetChars,
-                    },
-                  }
-                : {}),
-            })
-            .pipe(Effect.ignore),
-        );
+        if (
+          captured.injectedChars > 0 ||
+          captured.staleFiltered > 0 ||
+          captured.duplicatesFiltered > 0 ||
+          replayCandidates !== undefined
+        ) {
+          yield* background(
+            rsiOpt.value
+              .recordRecallStats({
+                botThreadId: threadId,
+                threadId,
+                injectedChars: captured.injectedChars,
+                staleFiltered: captured.staleFiltered,
+                duplicatesFiltered: captured.duplicatesFiltered,
+                ...(replayCandidates !== undefined
+                  ? {
+                      replay: {
+                        query: searched,
+                        candidates: replayCandidates,
+                        selectedCount: regularMemorySelectedCount,
+                        maxAllowedChars: activePolicy.promptBudgetChars,
+                      },
+                    }
+                  : {}),
+              })
+              .pipe(Effect.ignore),
+          );
+        }
         const dupFiltered = captured.sessionDuplicatesFiltered ?? 0;
         const dupChars = captured.sessionDuplicatesChars ?? 0;
         if (dupFiltered > 0 && dupChars > 0) {
@@ -2048,17 +2091,19 @@ export function makeTurnMemory(
       };
       callerStatsCallback?.(stats);
       if (Option.isSome(rsiOpt)) {
-        yield* background(
-          rsiOpt.value
-            .recordRecallStats({
-              botThreadId: threadId,
-              threadId,
-              injectedChars: stats.injectedChars,
-              staleFiltered: stats.staleFiltered,
-              duplicatesFiltered: stats.duplicatesFiltered,
-            })
-            .pipe(Effect.ignore),
-        );
+        if (stats.injectedChars > 0 || stats.staleFiltered > 0 || stats.duplicatesFiltered > 0) {
+          yield* background(
+            rsiOpt.value
+              .recordRecallStats({
+                botThreadId: threadId,
+                threadId,
+                injectedChars: stats.injectedChars,
+                staleFiltered: stats.staleFiltered,
+                duplicatesFiltered: stats.duplicatesFiltered,
+              })
+              .pipe(Effect.ignore),
+          );
+        }
         if (sessionDuplicatesFiltered > 0 && sessionDuplicatesChars > 0) {
           yield* background(
             rsiOpt.value

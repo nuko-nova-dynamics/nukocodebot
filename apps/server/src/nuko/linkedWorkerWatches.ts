@@ -11,7 +11,9 @@ import type {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BotThreadWatch, BotWatch } from "@t3tools/contracts/bots";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import { nukoIsBoxLaunchPending } from "@t3tools/contracts/nuko/boxes";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -20,10 +22,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
@@ -649,6 +653,16 @@ const unreadableKey = (watch: ThreadWatch & { readonly addedAt: string }, botThr
 
 /** How often owed answers to linked threads are tried again. */
 const LINKED_REPLY_RETRY_EVERY = "30 seconds";
+const BOT_SHELL_CACHE_TTL_MS = 30_000;
+const ROSTER_INVALIDATING_EVENTS = new Set([
+  "thread.created",
+  "thread.archived",
+  "thread.unarchived",
+  "thread.deleted",
+  "thread.metadata-updated",
+  "thread.runtime-mode-updated",
+  "thread.interaction-mode-updated",
+]);
 
 const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerForwarding, E, R>) =>
   Layer.effect(
@@ -672,6 +686,74 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         bots,
         threads,
       });
+      const botShellCache = new Map<
+        ThreadId,
+        { readonly shell: OrchestrationV2ThreadShell; readonly loadedAtMs: number }
+      >();
+      let botShellGeneration = 0;
+      const invalidateBotShell = (threadId: ThreadId) => {
+        botShellGeneration++;
+        botShellCache.delete(threadId);
+      };
+      const getBotShell = (threadId: ThreadId, nowMs: number) => {
+        const cached = botShellCache.get(threadId);
+        if (
+          cached !== undefined &&
+          nowMs >= cached.loadedAtMs &&
+          nowMs - cached.loadedAtMs < BOT_SHELL_CACHE_TTL_MS
+        ) {
+          return Effect.succeed<OrchestrationV2ThreadShell | null>(cached.shell);
+        }
+        const generation = botShellGeneration;
+        return threads.getThreadShell(threadId).pipe(
+          Effect.tap((shell) =>
+            Effect.sync(() => {
+              if (generation !== botShellGeneration) return;
+              if (
+                shell !== null &&
+                shell.deletedAt === null &&
+                shell.archivedAt === null &&
+                nukoIsBot(shell)
+              ) {
+                botShellCache.set(threadId, { shell, loadedAtMs: nowMs });
+              } else {
+                botShellCache.delete(threadId);
+              }
+            }),
+          ),
+        );
+      };
+      const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+      if (Option.isSome(orchestratorOpt)) {
+        yield* orchestratorOpt.value.streamReactorEvents("lifecycle").pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              switch (event.type) {
+                case "thread.created":
+                case "thread.archived":
+                case "thread.unarchived":
+                case "thread.deleted":
+                case "thread.metadata-updated":
+                case "thread.runtime-mode-updated":
+                case "thread.interaction-mode-updated":
+                case "thread.model-selection-updated":
+                case "thread.provider-switched": {
+                  const threadId = event.payload.id;
+                  invalidateBotShell(threadId);
+                  if (ROSTER_INVALIDATING_EVENTS.has(event.type)) {
+                    botRelay.noteBotLifecycle(threadId, event.payload.botConfig?.enabled === true);
+                  }
+                  break;
+                }
+                default:
+                  break;
+              }
+            }),
+          ),
+          Effect.ignoreCause,
+          Effect.forkScoped,
+        );
+      }
       const authorizeRelayWorker = Effect.fn("Nuko.authorizeRelayWorker")(
         function* (peerEnvironmentId: EnvironmentId, workerThreadId: ThreadId) {
           if (links.disabled !== undefined) return;
@@ -800,6 +882,8 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           roster?: ReadonlyArray<RelayBotEntry>,
         ) {
           if (authorizedSenders.size === 0 || links.disabled !== undefined) return;
+          if (!(yield* botRelay.shouldSyncPeer(peerEnvironmentId, authorizedSenders, roster)))
+            return;
           const link = yield* links.get(peerEnvironmentId).pipe(Effect.orElseSucceed(Option.none));
           if (Option.isNone(link)) return;
           const currentTime = yield* DateTime.now;
@@ -827,6 +911,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       ) {
         const environmentId = yield* environment.getEnvironmentId;
         const watches = yield* bots.linkedWatches;
+        const now = yield* Clock.currentTimeMillis;
         const liveLinked = [...watches].flatMap(([botThreadId, targets]) =>
           targets.flatMap((target) =>
             target.environmentId !== undefined && "threadId" in target
@@ -840,10 +925,15 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         );
         for (const key of retries.keys()) if (!retryKeys.has(key)) retries.delete(key);
         for (const key of failing) if (!retryKeys.has(key)) failing.delete(key);
+        for (const [id, entry] of botShellCache) {
+          if (now < entry.loadedAtMs || now - entry.loadedAtMs >= BOT_SHELL_CACHE_TTL_MS) {
+            botShellCache.delete(id);
+          }
+        }
         const ownerName = (botThreadId: ThreadId, watch: BotWatch & ThreadWatch) => {
           const owner = nukoLinkedWorkerOwner(watches, botThreadId, watch);
           if (owner === undefined) return Effect.undefined;
-          return threads.getThreadShell(owner).pipe(
+          return getBotShell(owner, now).pipe(
             Effect.map((shell) => shell?.title ?? "The Bot that launched it"),
             Effect.orElseSucceed(() => "The Bot that launched it"),
           );
@@ -859,25 +949,31 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
           watches,
           ([botThreadId, targets]) =>
             Effect.gen(function* () {
-              const linked = targets.filter(
-                (target): target is BotThreadWatch & ThreadWatch =>
-                  target.environmentId !== undefined &&
-                  "threadId" in target &&
-                  due({ ...target, environmentId: target.environmentId }),
-              );
-              if (linked.length === 0 || (yield* bots.pruneInactiveLinkedWatches(botThreadId)))
+              const ready = targets.filter((target): target is BotThreadWatch & ThreadWatch => {
+                if (target.environmentId === undefined || !("threadId" in target)) return false;
+                const watch = { ...target, environmentId: target.environmentId };
+                if (!due(watch)) return false;
+                const retry = retries.get(watchRetryKey(watch, botThreadId));
+                return retry === undefined || now >= retry.next;
+              });
+              if (ready.length === 0) return;
+              const bot = yield* getBotShell(botThreadId, now);
+              if (
+                bot === null ||
+                bot.deletedAt !== null ||
+                bot.archivedAt !== null ||
+                !nukoIsBot(bot)
+              ) {
+                yield* bots.pruneInactiveLinkedWatches(botThreadId);
                 return;
-              const bot = yield* threads.getThreadShell(botThreadId);
-              if (bot === null) return;
+              }
               const scope = linkedWorkerScope(environmentId, botThreadId, bot.providerInstanceId);
               yield* Effect.forEach(
-                linked,
+                ready,
                 (watch) =>
                   Effect.gen(function* () {
-                    const now = yield* Clock.currentTimeMillis;
                     const retryKey = watchRetryKey(watch, botThreadId);
                     const retry = retries.get(retryKey);
-                    if (retry !== undefined && now < retry.next) return;
                     const status = yield* bots.workerReplyStatus(
                       botThreadId,
                       watch.environmentId,
@@ -931,6 +1027,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                             observed,
                             pending,
                           );
+                          invalidateBotShell(botThreadId);
                         }).pipe(
                           Effect.provideService(ThreadManagement.ThreadManagementService, threads),
                           Effect.provideService(SecureRandom.SecureRandom, random),
@@ -1121,9 +1218,10 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               ? bots.isBot(scope.thread.threadId).pipe(
                   Effect.flatMap((fromBot) =>
                     fromBot
-                      ? botRelay.recordWatched([
-                          [environmentId, (result as { readonly threadId: ThreadId }).threadId],
-                        ])
+                      ? botRelay.noteWatched(
+                          environmentId,
+                          (result as { readonly threadId: ThreadId }).threadId,
+                        )
                       : Effect.void,
                   ),
                   Effect.asVoid,
