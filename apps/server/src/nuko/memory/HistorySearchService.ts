@@ -16,8 +16,11 @@ import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import {
   isMessageSuppressedByControlRules,
+  isOffTheRecord,
   loadActiveControlRulesReadOnly,
 } from "./controlRules.ts";
+import { messageIsDecided } from "./offTheRecord/decided.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
 export const HISTORY_SEARCH_MAX_CHARS = 2_000;
@@ -206,7 +209,7 @@ const buildHistorySnippet = (
 
 const parseTriggerMessages = (
   raw: string | null,
-): ReadonlyArray<{ readonly id: string; readonly text: string }> => {
+): ReadonlyArray<{ readonly id: string; readonly text: string; readonly waits: boolean }> => {
   if (raw === null) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -217,6 +220,7 @@ const parseTriggerMessages = (
                 {
                   id: item.id,
                   text: "text" in item && typeof item.text === "string" ? item.text : "",
+                  waits: "waits" in item && item.waits === 1,
                 },
               ]
             : [],
@@ -361,32 +365,19 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
 
   // A reply is withheld with the owner message it answers (an incognito or forgotten turn).
   // Every user message in the run counts, so a steer sent while incognito also withholds the reply,
-  // and so do those of the runs it continues, so a reply after a restart or Resume is withheld too.
-  const continuedRunExpr = sql`
-    COALESCE(
-      json_extract(continued.payload_json, '$.restartContinuationOfRunId'),
-      json_extract(continued.payload_json, '$.usageLimitContinuationOfRunId'),
-      json_extract(continued.payload_json, '$.manualContinuationOfRunId')
-    )
-  `;
+  // and so do those of the other runs of its turn, so a reply after a restart, a Resume or a stop is
+  // withheld too.
   const triggerMessageIdsExpr = sql`
     CASE WHEN messages.role = 'assistant' AND messages.run_id IS NOT NULL THEN (
-      WITH RECURSIVE turn_runs(run_id) AS (
-        SELECT messages.run_id
-        UNION
-        SELECT ${continuedRunExpr}
-        FROM orchestration_v2_projection_runs AS continued
-        INNER JOIN turn_runs ON continued.run_id = turn_runs.run_id
-        WHERE ${continuedRunExpr} IS NOT NULL
-      )
       SELECT json_group_array(json_object(
         'id', trigger_msg.message_id,
         'text', CASE WHEN json_valid(trigger_msg.payload_json)
-          THEN json_extract(trigger_msg.payload_json, '$.text') END
+          THEN json_extract(trigger_msg.payload_json, '$.text') END,
+        'waits', json_valid(trigger_msg.payload_json) AND ${keepsItsAnswerOut(sql, "trigger_msg")}
       ))
       FROM orchestration_v2_projection_messages AS trigger_msg
       WHERE trigger_msg.thread_id = messages.thread_id
-        AND trigger_msg.run_id IN (SELECT run_id FROM turn_runs)
+        AND trigger_msg.run_id IN ${runsOfTheTurn(sql, sql.literal("messages.run_id"))}
         AND trigger_msg.role = 'user'
     ) END
   `;
@@ -398,6 +389,7 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     AND ${nonPlaceholderMessageCondition(sql, "messages")}
     AND messages.message_id NOT LIKE 'async-answer:%'
     AND ${roleClause}
+    AND ${messageIsDecided(sql, "messages")}
     AND NOT EXISTS (
       SELECT 1 FROM orchestration_v2_projection_runs AS runs
       WHERE runs.run_id = messages.run_id AND runs.status = 'rolled_back'
@@ -444,10 +436,15 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           : plainSearchText(row.text);
       if (text === undefined) continue;
       const redacted = maskSecretsIn(text).text;
+      const askedBy = parseTriggerMessages(row.triggerMessageIdsJson);
+      const isPrivate =
+        isOffTheRecord(row.messageId) ||
+        askedBy.some(({ id, waits }) => waits || isOffTheRecord(id));
+      if (isPrivate) continue;
       if (
         activeControlRules.length > 0 &&
         (isMessageSuppressedByControlRules(activeControlRules, row.messageId, redacted) ||
-          parseTriggerMessages(row.triggerMessageIdsJson).some((trigger) =>
+          askedBy.some((trigger) =>
             isMessageSuppressedByControlRules(
               activeControlRules,
               trigger.id,

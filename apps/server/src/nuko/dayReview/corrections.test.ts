@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -31,6 +31,9 @@ import {
   withOwnCorrections,
 } from "./corrections.ts";
 import { DAY_REVIEW_SECTION_MAX_CHARS } from "./dayReview.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
 const NOW = Date.UTC(2026, 11, 17, 10, 15);

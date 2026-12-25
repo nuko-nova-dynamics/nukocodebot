@@ -11,6 +11,9 @@ import {
   resetMemoryControlStoreForTest,
 } from "../../memory/controlRules.ts";
 import { swapNukoOwner } from "../../owner.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const bot = Thread.ref("bot-guide");
 const ASKS = "Off the record: which gift should I buy?";

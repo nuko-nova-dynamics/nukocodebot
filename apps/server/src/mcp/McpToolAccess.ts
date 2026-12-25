@@ -503,6 +503,7 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.botOrMemoryRoutine, // nuko:
   McpInvocationContext.botOrMemoryReader, // nuko:
   McpInvocationContext.hiddenFromNonScriptBots, // nuko:
+  McpInvocationContext.hiddenUnlessItMayKeepOffTheRecord, // nuko:
   McpInvocationContext.memoryRoutineOnly, // nuko:
   McpInvocationContext.hiddenFromAll, // nuko:
 ]);

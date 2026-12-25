@@ -678,6 +678,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   subagentId: Schema.optional(NodeId),
   runId: Schema.NullOr(RunId),
   messageId: Schema.NullOr(MessageId),
+  /** nuko: on the owner's messages: whether it stays out of every memory. Missing from older peers. */
+  nukoOffTheRecord: Schema.optional(Schema.Boolean),
   createdBy: Schema.NullOr(OrchestrationV2Actor),
   creationSource: Schema.NullOr(OrchestrationV2CreationSource),
   senderThreadId: Schema.optional(ThreadId),

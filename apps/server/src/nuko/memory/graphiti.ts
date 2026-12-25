@@ -593,6 +593,28 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     return deleted;
   });
 
+  const unlearn = Effect.fn("Graphiti.unlearn")(function* (
+    bot: ThreadId,
+    messageIds: ReadonlyArray<string>,
+  ) {
+    const group = botGroup(bot);
+    const results = yield* Effect.forEach(
+      messageIds,
+      Effect.fnUntraced(function* (id) {
+        const waiting = yield* send.cancel(group, id);
+        if (waiting === "queued") return true;
+        return yield* call("v1/episodes/delete", { group, id }, WRITE_TIMEOUT_MS).pipe(
+          Effect.map((body) => waiting !== "sending" && waiting !== "kept" && isDeleted(body)),
+          Effect.orElseSucceed(() => false),
+        );
+      }),
+      { concurrency: 4 },
+    );
+    return results.every(Boolean)
+      ? ({ removed: true } as ForgetResult)
+      : ({ removed: false, reason: "it did not confirm every delete" } as ForgetResult);
+  });
+
   /** Ends the facts that say nearly what `text` says, as of now; Graphiti keeps them, dated. */
   const retire = Effect.fn("Graphiti.retire")(function* (
     bot: ThreadId,
@@ -905,6 +927,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     observe,
     save,
     forget,
+    unlearn,
     retire,
     list,
     search,

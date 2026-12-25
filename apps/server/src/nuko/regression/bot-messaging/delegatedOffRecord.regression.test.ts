@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { beforeEach, assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -20,6 +20,9 @@ import { searchBotHistory } from "../../memory/HistorySearchService.ts";
 import { nukoLoadRunHumanReplies } from "../../notifications/messagedKind.ts";
 import { NukoPush } from "../../push/service.ts";
 import { answers, createsBots, ownerStarts } from "./ownerChat.testkit.ts";
+import { swapBotDecidesOffTheRecord } from "../../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const OFF_RECORD = "Off the record: is the disk full?";
 const FINDING = "The backup disk is 81% full.";

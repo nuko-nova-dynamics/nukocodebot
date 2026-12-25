@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { mayDecideOffTheRecord } from "../nuko/memory/offTheRecord/offered.ts"; // nuko:
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -301,6 +302,13 @@ export const botOrMemoryRoutine = (): boolean => {
 
 export const botOrMemoryReader = (): boolean =>
   hiddenFromNonBotsExceptHeartbeats() || botOrMemoryRoutine();
+
+/** nuko: `McpSchema.EnabledWhen` for the tool that keeps messages out of memory. */
+export const hiddenUnlessItMayKeepOffTheRecord = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return thread !== undefined && mayDecideOffTheRecord(thread);
+};
 
 /**
  * nuko: `McpSchema.EnabledWhen` for NukoScript's Bot tool: listed only to a Bot whose programs are

@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { beforeEach, assert, describe, it } from "@effect/vitest";
 import { ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -71,6 +71,9 @@ import type {
   DayReviewRecord,
   DayReviewThread,
 } from "./types.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const decodeDayReviewOutput = Schema.decodeUnknownResult(TextGenerationOperations.DayReviewOutput);
 const SINCE = "2026-12-09T08:00:00.000Z";

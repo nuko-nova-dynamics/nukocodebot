@@ -198,6 +198,13 @@ export const NukoBotKnowledge = Tool.make("t3_bot_knowledge", {
 
 const mapErr = (error: { readonly message: string }) => mcpFailure(error.message);
 
+const refuseOffTheRecord = (botThreadId: ThreadId) =>
+  isIncognitoActiveForTurn(botThreadId, "")
+    ? mcpFailure(
+        "Incognito is on for this Bot, so nothing is recorded until it ends. Tell the owner instead.",
+      )
+    : Effect.void;
+
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 const extractServerAttestedVerdict = (
@@ -721,11 +728,7 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
       if (targetScope === "shared") {
         yield* nukoGuardDreamSharedWrite(callerId);
       }
-      if (isIncognitoActiveForTurn(callerId, "")) {
-        return yield* mcpFailure(
-          "Incognito is on for this Bot, so nothing is recorded until it ends. Tell the owner instead.",
-        );
-      }
+      yield* refuseOffTheRecord(callerId);
       // The same write-time provenance as a memory save: a routine or externally tainted turn
       // records only private knowledge, which can never be promoted.
       const invocation = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
@@ -896,6 +899,7 @@ export const nukoBotKnowledgeAction = Effect.fn("Nuko.botKnowledge")(function* (
       if (input.knowledgeId === undefined) {
         return yield* mcpFailure("verify requires knowledgeId.");
       }
+      if (input.evidence !== undefined) yield* refuseOffTheRecord(callerId);
       const entry = yield* rsi.knowledge
         .verify({
           botThreadId: callerId,

@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { beforeEach, assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -8,6 +8,9 @@ import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { addMemoryControlRule, resetMemoryControlStoreForTest } from "../memory/controlRules.ts";
 import { collectLocalThreads } from "./collector.ts";
 import { countHidden, makePrivateThreads } from "./privateThreads.ts";
+import { swapBotDecidesOffTheRecord } from "../memory/offTheRecord/switch.ts";
+
+beforeEach(() => swapBotDecidesOffTheRecord(false));
 
 const at = (hour: number, minute = 0) =>
   `2026-12-09T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`;

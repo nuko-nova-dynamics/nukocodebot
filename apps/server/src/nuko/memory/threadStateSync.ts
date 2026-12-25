@@ -33,7 +33,9 @@ import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import { clipMemoryText } from "./hygiene.ts";
-import { detectIncognitoDirective } from "./controlRules.ts";
+import { detectIncognitoDirective, isOffTheRecord } from "./controlRules.ts";
+import { botDecidesOffTheRecord } from "./offTheRecord/switch.ts";
+import { keepsItsAnswerOut, runsOfTheTurn } from "./offTheRecord/turnRuns.ts";
 import { stripInjectedMemoryBlocks } from "./provenance.ts";
 import { formatMemoryWithScope } from "./scope.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
@@ -137,6 +139,7 @@ export interface SyncRunMessage {
 export interface SyncCompletedRun {
   readonly ordinal: number;
   readonly completedAt: string;
+  readonly offTheRecord?: boolean | undefined;
   readonly userMessages: ReadonlyArray<string>;
   readonly finalAssistantMessage: string;
 }
@@ -283,8 +286,10 @@ export function extractRunStateChange(input: {
   readonly machineLabel?: string | undefined;
   readonly completedAt: string;
   readonly userMessages: ReadonlyArray<string>;
+  readonly offTheRecord?: boolean | undefined;
   readonly finalAssistantMessage: string;
 }): string | null {
+  if (input.offTheRecord === true) return null;
   if (input.userMessages.some((msg) => detectIncognitoDirective(msg))) return null;
   const rawAssistant = stripInjectedMemoryBlocks(input.finalAssistantMessage).trim();
   if (rawAssistant === "" || holdsSecret(rawAssistant)) return null;
@@ -588,25 +593,39 @@ const loadOpenWorkRows = (sql: SqlClient.SqlClient, sinceIso: string) =>
     ),
   );
 
-const readLocalRunMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
-  sql<{ readonly role: string; readonly text: string }>`
+const mayBeOffTheRecordThere = (item: OrchestratorMcpThreadTimelineItem) =>
+  botDecidesOffTheRecord() &&
+  item.type === "user_message" &&
+  item.createdBy === "user" &&
+  item.senderThreadId === undefined &&
+  item.nukoOffTheRecord !== false;
+
+interface LocalRunMessage {
+  readonly id: string;
+  readonly run_id: string;
+  readonly role: string;
+  readonly text: string;
+  readonly keeps_answer_out: number;
+}
+
+const readLocalTurnMessages = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: string) =>
+  sql<LocalRunMessage>`
     SELECT
+      message_id AS id,
+      run_id,
       role,
+      ${keepsItsAnswerOut(sql, "orchestration_v2_projection_messages")} AS keeps_answer_out,
       COALESCE(json_extract(payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages
     WHERE thread_id = ${threadId}
-      AND run_id = ${runId}
+      AND run_id IN ${runsOfTheTurn(sql, sql`${runId}`)}
       AND streaming = 0
       AND json_valid(payload_json)
       AND role IN ('user', 'assistant')
     ORDER BY created_at ASC, rowid ASC
   `.pipe(
-    Effect.map(
-      (rows): ReadonlyArray<{ readonly role: string; readonly text: string }> | null => rows,
-    ),
-    Effect.orElseSucceed(
-      (): ReadonlyArray<{ readonly role: string; readonly text: string }> | null => null,
-    ),
+    Effect.map((rows): ReadonlyArray<LocalRunMessage> | null => rows),
+    Effect.orElseSucceed((): ReadonlyArray<LocalRunMessage> | null => null),
   );
 
 /**
@@ -783,6 +802,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
                 machineLabel: input.machineLabel,
                 completedAt: run.completedAt,
                 userMessages: run.userMessages,
+                offTheRecord: run.offTheRecord,
                 finalAssistantMessage: run.finalAssistantMessage,
               });
         if (fact !== null) {
@@ -961,12 +981,13 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
       const runs: SyncCompletedRun[] = [];
       let allLocalRunsInspected = true;
       for (const runRow of orderedUnsynced) {
-        const msgs = yield* readLocalRunMessages(deps.sql, threadId, runRow.run_id);
-        if (msgs === null) {
+        const turn = yield* readLocalTurnMessages(deps.sql, threadId, runRow.run_id);
+        if (turn === null) {
           allLocalRunsInspected = false;
           hasMoreLocal = true;
           break;
         }
+        const msgs = turn.filter(({ run_id }) => run_id === runRow.run_id);
         const finalAssistant =
           msgs.findLast((m) => m.role === "assistant" && m.text.trim() !== "")?.text ?? "";
         runs.push({
@@ -975,6 +996,9 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           userMessages: msgs
             .filter((m) => m.role === "user" && m.text.trim() !== "")
             .map((m) => m.text),
+          offTheRecord: turn.some(
+            ({ id, keeps_answer_out }) => keeps_answer_out === 1 || isOffTheRecord(id),
+          ),
           finalAssistantMessage: finalAssistant,
         });
       }
@@ -1552,6 +1576,7 @@ export const syncBotThreadStatesPass = Effect.fn("ThreadStateSync.pass")(functio
           ordinal: run.ordinal,
           completedAt: run.completedAt!,
           userMessages,
+          offTheRecord: runItems.some(mayBeOffTheRecordThere),
           finalAssistantMessage: fullText,
         });
       }
