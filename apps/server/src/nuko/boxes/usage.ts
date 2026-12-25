@@ -78,6 +78,16 @@ export const ensureUsageTables = Effect.fn("Nuko.boxEnsureUsageTables")(function
   if (!columns.includes("observed"))
     yield* sql`ALTER TABLE nuko_box_usage ADD COLUMN observed INTEGER NOT NULL DEFAULT 1`;
   yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_box_usage_live
+    ON nuko_box_usage (observed, created_ms, box_id)
+    WHERE gone_ms IS NULL
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_box_usage_gone
+    ON nuko_box_usage (gone_ms, created_ms, box_id)
+    WHERE observed = 1 AND gone_ms IS NOT NULL
+  `;
+  yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_box_runs (
       box_id TEXT NOT NULL,
       started_ms INTEGER NOT NULL,
@@ -86,6 +96,9 @@ export const ensureUsageTables = Effect.fn("Nuko.boxEnsureUsageTables")(function
       PRIMARY KEY (box_id, started_ms)
     )
   `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_runs_started ON nuko_box_runs (started_ms)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_runs_ended ON nuko_box_runs (ended_ms, started_ms, open, box_id)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_box_runs_open ON nuko_box_runs (started_ms, ended_ms, box_id) WHERE open = 1`;
   initialized.add(sql);
 });
 
@@ -289,16 +302,39 @@ export const readSpend = Effect.fn("Nuko.boxReadSpend")(function* (
   window: { readonly fromMs: number; readonly toMs: number; readonly nowMs: number },
   orgWide: boolean,
 ) {
-  const scope = orgWide ? 1 : 0;
-  const usages = yield* sql<UsageRow>`
-    SELECT * FROM nuko_box_usage
-    WHERE observed = 1
-      AND (${scope} = 1 OR box_id IN (SELECT box_id FROM nuko_boxes WHERE box_id IS NOT NULL))
-      AND created_ms < ${window.toMs} AND (gone_ms IS NULL OR gone_ms > ${window.fromMs})
-  `;
+  const usages = orgWide
+    ? yield* sql<UsageRow>`
+        SELECT * FROM nuko_box_usage
+        WHERE rowid IN (
+          SELECT rowid FROM nuko_box_usage
+          WHERE observed = 1 AND gone_ms IS NULL AND created_ms < ${window.toMs}
+          UNION ALL
+          SELECT rowid FROM nuko_box_usage
+          WHERE observed = 1 AND gone_ms IS NOT NULL AND gone_ms > ${window.fromMs}
+            AND created_ms < ${window.toMs}
+        )
+        ORDER BY rowid
+      `
+    : yield* sql<UsageRow>`
+        SELECT * FROM nuko_box_usage
+        WHERE rowid IN (
+          SELECT rowid FROM nuko_box_usage
+          WHERE observed = 1 AND gone_ms IS NULL AND created_ms < ${window.toMs}
+            AND box_id IN (SELECT box_id FROM nuko_boxes WHERE box_id IS NOT NULL)
+          UNION ALL
+          SELECT rowid FROM nuko_box_usage
+          WHERE observed = 1 AND gone_ms IS NOT NULL AND gone_ms > ${window.fromMs}
+            AND created_ms < ${window.toMs}
+            AND box_id IN (SELECT box_id FROM nuko_boxes WHERE box_id IS NOT NULL)
+        )
+        ORDER BY rowid
+      `;
   const runs = yield* sql<RunRow>`
-    SELECT * FROM nuko_box_runs WHERE started_ms < ${window.toMs}
-      AND (open = 1 OR ended_ms > ${window.fromMs})
+    SELECT box_id, started_ms, ended_ms, open FROM nuko_box_runs
+    WHERE open = 1 AND started_ms < ${window.toMs}
+    UNION ALL
+    SELECT box_id, started_ms, ended_ms, open FROM nuko_box_runs
+    WHERE open != 1 AND ended_ms > ${window.fromMs} AND started_ms < ${window.toMs}
   `;
   const byBox = new Map<string, Array<RunRow>>();
   for (const run of runs) {

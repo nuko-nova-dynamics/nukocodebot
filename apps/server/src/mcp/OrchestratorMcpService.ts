@@ -4,6 +4,7 @@ import { nukoIsBot } from "@t3tools/contracts/nuko"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts/nuko/botTurnNote"; // nuko:
 import { NUKO_BOT_REPLY_NAMESPACE } from "../nuko/botChat/linkedReply.ts"; // nuko:
 import { nukoToOwnWorker } from "../nuko/botChat/ownWorkerLine.ts"; // nuko:
+import { NUKO_AGENT_FORCE_STOP_REASON } from "../nuko/ownerRunsNext.ts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
@@ -4965,7 +4966,11 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
       return yield* threadManagement
-        .forceStopThread({ threadId: input.threadId, runId: input.runId })
+        .forceStopThread({
+          threadId: input.threadId,
+          runId: input.runId,
+          nukoReason: NUKO_AGENT_FORCE_STOP_REASON, // nuko:
+        })
         .pipe(
           Effect.provideService(DispatchModeLimit, { ...limits, refused }),
           Effect.catch((error) =>
