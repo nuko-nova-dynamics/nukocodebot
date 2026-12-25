@@ -1,9 +1,7 @@
-import {
-  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
-  ProviderInstanceId,
-  ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION } from "@t3tools/contracts/nuko/skillListingBudget";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "@effect/vitest";

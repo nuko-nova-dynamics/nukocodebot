@@ -1,11 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
+import { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_RSI_MEMORY_POLICY,
-  MessageId,
   RsiMemoryPolicy,
   type RsiTelemetrySummary,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/rsi";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

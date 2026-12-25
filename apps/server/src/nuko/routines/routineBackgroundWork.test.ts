@@ -1,12 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EventId,
-  type MilestoneEvent,
-  type OrchestrationV2DomainEvent,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { EventId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

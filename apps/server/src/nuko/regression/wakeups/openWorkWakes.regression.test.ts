@@ -6,15 +6,17 @@ import { assert, beforeEach, it } from "@effect/vitest";
 import {
   EventId,
   GitRefName,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
   ProjectId,
-  ProviderInstanceId,
   RunId,
-  SourceControlProviderKind,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

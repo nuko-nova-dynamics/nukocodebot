@@ -1,13 +1,15 @@
 import {
   NUKO_STANDBY_WS_METHODS,
+  StandbyError,
+  type StandbyGetInput,
+  type StandbySetInput,
+} from "@t3tools/contracts/nuko/standby";
+import {
   NUKO_STANDBY_CHAT_WS_METHODS,
   type StandbyChatGetInput,
   type StandbyChatSendInput,
   type StandbyEnrollmentDecision,
-  StandbyError,
-  type StandbyGetInput,
-  type StandbySetInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/standbyChat";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

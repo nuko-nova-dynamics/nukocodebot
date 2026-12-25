@@ -3,7 +3,8 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { EnvironmentId, type NukoBotTools, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotTools } from "@t3tools/contracts/nuko/botTools";
 
 import {
   nukoCodexConfigServers,

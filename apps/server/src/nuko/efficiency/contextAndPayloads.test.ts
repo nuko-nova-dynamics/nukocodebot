@@ -4,18 +4,14 @@ import * as NodeOS from "node:os";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds temp fixture paths.
 import * as NodePath from "node:path";
 
-import {
-  EnvironmentId,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
-  type ThreadBotConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

@@ -1,16 +1,18 @@
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isOrchestrationV2WorkActive,
-  MessageId,
   type OrchestrationV2Notification,
-  type PullRequestComment,
-  type PullRequestDetail,
-  type PullRequestRef,
-  type PullRequestThreadCommentsResult,
-  type ThreadPullRequestLink,
-  type ThreadId,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  PullRequestComment,
+  PullRequestDetail,
+  PullRequestRef,
+  PullRequestThreadCommentsResult,
+} from "@t3tools/contracts/pullRequest";
+import type {
+  ThreadPullRequestLink,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import {
@@ -36,7 +38,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
-import { SqlClient } from "effect/sql/SqlClient"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import {
@@ -54,6 +56,7 @@ import { withoutOutdatedBotFindings } from "../nuko/pullRequestWatchRemarks.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -280,9 +283,10 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.passedChecks.join("\n") === right.passedChecks.join("\n") &&
     (left.owedChecks ?? []).join("\n") === (right.owedChecks ?? []).join("\n") &&
     (left.awaitingApproval ?? []).join("\n") === (right.awaitingApproval ?? []).join("\n") &&
-    (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
     left.remarksThrough === right.remarksThrough &&
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
+    left.reportedPreMergeFailures?.remarkId === right.reportedPreMergeFailures?.remarkId &&
+    left.reportedPreMergeFailures?.digest === right.reportedPreMergeFailures?.digest &&
     left.conflicting === right.conflicting &&
     left.rebaseRequired === right.rebaseRequired &&
     left.mergeQueueRemovalId === right.mergeQueueRemovalId &&
@@ -290,6 +294,7 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
+    left.checksExpected === right.checksExpected &&
     (left.nukoReviewRunningOn ?? null) === (right.nukoReviewRunningOn ?? null) && // nuko:
     (left.nukoHeldPass?.since ?? null) === (right.nukoHeldPass?.since ?? null) &&
     left.until === right.until
@@ -327,7 +332,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
-  const nukoNews = makePullRequestWatchNews(yield* SqlClient); // nuko: drops news the thread has
+  const nukoNews = makePullRequestWatchNews(yield* SqlClient.SqlClient); // nuko: drops news the thread has
   const nukoWatched = ({ thread, link, watch }: WatchTarget) => ({
     threadId: thread.id,
     repository: link.repository,
@@ -390,16 +395,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   // A pass reads watches and records new ones, so passes must not overlap.
   const passes = Semaphore.makeUnsafe(1);
   const lastReads = new Map<string, LastRead>();
-  /**
-   * Each thread's merge and close commands, by item, with the pull requests each names. One counts
-   * while it runs and, if it succeeded, until the read at its end is done.
-   */
-  const agentEnds = new Map<ThreadId, Map<string, ReadonlySet<number> | "any">>();
-  // The agent needs no wake for a merge or close it made itself. Anything ending later, as a
-  // `--auto` merge does, is news.
-  const endedByAgent = (target: WatchTarget) =>
-    [...(agentEnds.get(target.thread.id)?.values() ?? [])].some(
-      (named) => named === "any" || named.has(target.link.number),
+  const { byThread: agentEnds } = yield* AgentPullRequestEnds.AgentPullRequestEnds;
+  const agentEndsOf = (target: WatchTarget) =>
+    [...(agentEnds.get(target.thread.id)?.values() ?? [])].filter((end) =>
+      AgentPullRequestEnds.endsPullRequest(end, target.link.number),
     );
   const threadTails = new Map<
     string,
@@ -637,15 +636,25 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
   });
 
-  const finished = (
+  const finished = Effect.fnUntraced(function* (
     groupKey: string,
     target: WatchTarget,
     detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy"> &
       Partial<Pick<PullRequestDetail, "viewer">>, // nuko:
-  ) => {
+  ) {
     const reason = detail.state === "merged" ? "merged" : "closed";
-    const endQuietly = record(target, null).pipe(Effect.tap(() => ended(target, reason)));
-    const tell = hold({
+    const agentCommands = agentEndsOf(target);
+    // The agent needs no wake for a merge or close it made itself. Anything ending later, as a
+    // `--auto` merge does, is news.
+    const endedByAgent = agentCommands.some(({ succeeded }) => succeeded);
+    // A running command can still fail because someone else ended it first. Its end reads again.
+    if (!endedByAgent && agentCommands.length > 0) return;
+    // nuko: what the thread or its Bot did itself wakes nobody.
+    if (endedByAgent || (yield* nukoNews.endsQuietly(nukoWatched(target), detail))) {
+      yield* record(target, null);
+      return yield* ended(target, reason);
+    }
+    yield* hold({
       groupKey,
       target,
       next: null,
@@ -656,11 +665,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }),
       reason,
     });
-    // nuko: what the thread or its Bot did itself wakes nobody.
-    return Effect.flatMap(nukoNews.endsQuietly(nukoWatched(target), detail), (quietly) =>
-      quietly || endedByAgent(target) ? endQuietly : tell,
-    );
-  };
+  });
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
   const endsWithoutRead = ({ thread }: WatchTarget): WatchEndReason | undefined =>
@@ -896,7 +901,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
-      inFlight: detail.mergeability === "unknown" || running,
+      // GitHub's rollup can miss approval changes until the workflow creates jobs.
+      inFlight:
+        detail.mergeability === "unknown" ||
+        running ||
+        detail.checks.some((check) => check.status === "action-required" && !check.placeholder),
       ...(running &&
         pullRequests.pollsChecks(detail.provider) && {
           pendingChecks: checksFingerprint(detail.checks),
@@ -1187,7 +1196,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         }
         const commands = agentEnds.get(event.threadId) ?? new Map();
         agentEnds.set(event.threadId, commands);
-        commands.set(item.id, closes);
+        // Some providers report a command that failed as completed.
+        const succeeded =
+          item.status === "completed" &&
+          !(item.type === "command_execution"
+            ? commandIndicatesFailure(item)
+            : item.type === "dynamic_tool" &&
+              compactDynamicToolOutput(item.output, item.toolName)?.isError === true);
+        commands.set(item.id, { named: closes, succeeded });
         if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
         finished.add(item.id);
         const done = Effect.sync(() => {
@@ -1196,15 +1212,8 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
             agentEnds.delete(event.threadId);
           }
         });
-        // Some providers report a command that failed as completed.
         return Effect.andThen(
-          item.status === "completed" &&
-            !(item.type === "command_execution"
-              ? commandIndicatesFailure(item)
-              : item.type === "dynamic_tool" &&
-                compactDynamicToolOutput(item.output, item.toolName)?.isError === true)
-            ? Effect.void
-            : done,
+          succeeded ? Effect.void : done,
           FiberMap.run(
             agentReads,
             item.id,

@@ -1,8 +1,8 @@
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
-  type OrchestrationProjectShell,
   type SourceControlProviderInfo,
   SourceControlProviderKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/sourceControl";
 import { repositoryPushLookup } from "@t3tools/source-control-github/server/driver";
 import * as Effect from "effect/Effect";
 import type { PullRequestProviderRegistry } from "../pullRequest/PullRequestProviderRegistry.ts";

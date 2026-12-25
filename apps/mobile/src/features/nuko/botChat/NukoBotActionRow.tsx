@@ -6,12 +6,8 @@ import {
   nukoWorkerLineState,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
 import { routineApprovalCardState } from "@t3tools/client-runtime/nuko/routines";
-import type {
-  EnvironmentId,
-  NukoBotChatEvent,
-  NukoInstructionsProposal,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBotChatEvent, NukoInstructionsProposal } from "@t3tools/contracts/nuko/botChat";
 import {
   type NukoMemoryOutcome,
   nukoKeyedLines,

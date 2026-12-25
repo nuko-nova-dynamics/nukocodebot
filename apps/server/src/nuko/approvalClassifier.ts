@@ -1,8 +1,8 @@
-import {
-  nukoApprovalIsForPerson,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { nukoApprovalIsForPerson } from "@t3tools/contracts/nuko/notifications";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 
 import {
   commandParts,

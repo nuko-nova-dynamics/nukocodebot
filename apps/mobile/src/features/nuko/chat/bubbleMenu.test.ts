@@ -1,10 +1,8 @@
 import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   AssistantCitation,
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assistantCitations";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { findAssistantCitationText } from "@t3tools/shared/assistantCitations";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";

@@ -1,9 +1,14 @@
-import type { NukoWaitingOnBot, OrchestrationV2DomainEvent, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoWaitingOnBot } from "@t3tools/contracts/nuko/botChat";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
-const readWaitingOnBots = Effect.fn("Nuko.readWaitingOnBots")((sql: SqlClient, asker: ThreadId) => {
+const readWaitingOnBots = Effect.fn("Nuko.readWaitingOnBots")((
+  sql: SqlClient.SqlClient,
+  asker: ThreadId,
+) => {
   const askedHere = sql`EXISTS (
     SELECT 1 FROM json_each(run.payload_json, '$.nukoAskingRuns') AS asking
     WHERE json_extract(asking.value, '$.botThreadId') = ${asker}
@@ -54,7 +59,7 @@ const changesWhoWaits = (event: OrchestrationV2DomainEvent) =>
   (event.type === "message.updated" && event.payload.role === "user");
 
 export const nukoWaitingOnBots = <E>(
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   events: Stream.Stream<OrchestrationV2DomainEvent, E>,
   asker: ThreadId,
 ) =>

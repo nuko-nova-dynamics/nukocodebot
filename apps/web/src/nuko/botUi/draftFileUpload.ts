@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
 import { runAttachmentUploadCycle } from "@t3tools/client-runtime/state/attachments";

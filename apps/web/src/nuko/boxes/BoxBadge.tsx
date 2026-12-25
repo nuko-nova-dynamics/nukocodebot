@@ -1,4 +1,5 @@
-import type { EnvironmentId, NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts/nuko/boxes";
 import { nukoBoxMemoryGib, nukoBoxUsd as usd } from "@t3tools/shared/nuko/boxBadge";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { BoxIcon } from "lucide-react";

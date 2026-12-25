@@ -41,7 +41,7 @@
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
-        "nuko/{catch-up,catch-up-ci,service,windows-serve}.ts", // nuko: maintenance entry points
+        "nuko/{catch-up,catch-up-ci,latest-scripts,service,windows-serve}.ts", // nuko: maintenance entry points
         "nuko/{test-maintenance,test-catch-up-recovery,windows-shutdown}.mjs",
         "nuko/acceptance/rollbackReadinessProof.mjs", // nuko: invoked by maintenance test command
         "nuko/acceptance/migrationBridgeProof.ts", // nuko: two-build migration rollback proof
@@ -200,7 +200,9 @@
     "packages/shared": {
       "includeEntryExports": true,
       // The HTML render generator bundles these entries by path.
-      "entry": ["src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!"],
+      "entry": [
+        "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
+      ],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

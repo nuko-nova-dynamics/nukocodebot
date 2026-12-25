@@ -6,11 +6,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

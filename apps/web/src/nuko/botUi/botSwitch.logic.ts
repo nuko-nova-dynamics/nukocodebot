@@ -1,4 +1,5 @@
-import type { NukoBotToolsInspection, ProviderInstanceId } from "@t3tools/contracts";
+import type { NukoBotToolsInspection } from "@t3tools/contracts/nuko/botTools";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as Cause from "effect/Cause";
 
 /** What the check made for one pick said: the server's answer, or why it failed. */
