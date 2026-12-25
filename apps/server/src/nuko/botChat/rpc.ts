@@ -3,13 +3,6 @@ import {
   NukoBotChatError,
   type NukoBotChatStateInput,
   type NukoListedOpenWorkDismissInput,
-  type NukoBotProjectToolsInput,
-  type NukoBotSecretAddInput,
-  type NukoBotToolsInspectInput,
-  type NukoBotToolsMachineInput,
-  type NukoBotToolsMachinesInput,
-  type NukoBotWorkerToolsInput,
-  type NukoBotToolTryAgainInput,
   type NukoDraftContactsInput,
   type NukoDraftMailboxesInput,
   type NukoMessageSeenInput,
@@ -22,7 +15,16 @@ import {
   type NukoQuestionRetryInput,
   type NukoQuestionStateInput,
   type NukoSidebarLayout,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botChat";
+import type {
+  NukoBotProjectToolsInput,
+  NukoBotSecretAddInput,
+  NukoBotToolsInspectInput,
+  NukoBotToolsMachineInput,
+  NukoBotToolsMachinesInput,
+  NukoBotWorkerToolsInput,
+  NukoBotToolTryAgainInput,
+} from "@t3tools/contracts/nuko/botTools";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

@@ -1,13 +1,13 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- SHA-256 makes one stable key per send.
 import * as NodeCrypto from "node:crypto";
 
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
   nukoBotMessageKind,
-  nukoIsBot,
   nukoNotifyDecision,
   nukoUrgentAlerts,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

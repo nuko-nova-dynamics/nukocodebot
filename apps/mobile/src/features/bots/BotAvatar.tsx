@@ -25,7 +25,7 @@ import {
   botAvatarThinkingBadge,
   createBotAvatarAnimator,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   Animated as NativeAnimated,

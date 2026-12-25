@@ -21,6 +21,7 @@ Keep `apps/server/` tests grouped by kind and named in `PascalCase` so duplicate
 - **Wire & SQL transfer budgets (`apps/server/benchmarks/`):** Real HTTP/WS/SQLite payload and query-count benchmarks gated by `thread-transfer-report.yml` and `vp run report:wire`.
 - **Colocated unit & boundary tests (`apps/server/src/**/<SourceFile>.test.ts`):** Placed beside the source module with exact matching casing. Prefer `Story` in `apps/server/stories/` for multi-step domain behavior rather than adding standalone `*.integration.test.ts` files.
 - **Test infrastructure (`apps/server/testkit/`):** Reusable harnesses, `PascalCase` fixtures, recorded transcript data (`testkit/fixtures/`), and the Story DSL engine (`testkit/story/`). Never put `*.test.ts` files inside `testkit/`.
+- **Invented days (`apps/server/testkit/days/`):** `vp run nuko:days --seeds 1001-1300 --out after.jsonl` plays invented days of an owner, three Bots, their workers and restarts through the real server code and prints the shortest steps to each fault. For a larger change to how Bots message, queue or restart, play them on `main` and on the change while it is in review, then list the new faults with `vp run nuko:days --compare before.jsonl after.jsonl`. It is not a CI check.
 
 ## Async work & browser tests
 

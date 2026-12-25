@@ -1,20 +1,18 @@
 import { assert, it } from "@effect/vitest";
 import {
-  botChatRunIds,
-  botFinalAnswerOnlyRunIds,
   CommandId,
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { botChatRunIds, botFinalAnswerOnlyRunIds } from "@t3tools/contracts/bots";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -33,7 +31,7 @@ import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import { makeNukoBotProgress } from "../../botProgress.ts";
-import { nukoGuardListOnlySend } from "../../notifications/listOnlySend.ts";
+import { nukoGuardPrivateSend } from "../../notifications/listOnlySend.ts";
 import { nukoLoadRunHumanReplies, nukoMessaged } from "../../notifications/messagedKind.ts";
 import { readNukoChatRunIds } from "../../nukoChatRunIds.ts";
 
@@ -411,7 +409,7 @@ it.layer(layerTest)("wakes that report background work from several turns", (it)
     assert.isTrue(shown.inServerChat);
     const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(bot);
     assert.equal(runs.find((run) => run.id === wake)?.backgroundContinuationOfRunId, owner);
-    return yield* nukoGuardListOnlySend("The backup disk is 81% full.").pipe(
+    return yield* nukoGuardPrivateSend("The backup disk is 81% full.", true).pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),
       Effect.provideService(McpInvocationContext.McpInvocationContext, {

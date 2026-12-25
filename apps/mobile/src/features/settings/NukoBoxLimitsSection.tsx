@@ -1,4 +1,4 @@
-import type { ServerSettingsPatch } from "@t3tools/contracts";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";

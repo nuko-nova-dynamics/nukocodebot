@@ -1,4 +1,4 @@
-import type { NukoBotQuestionAnswer, NukoBotQuestionOption } from "@t3tools/contracts";
+import type { NukoBotQuestionAnswer, NukoBotQuestionOption } from "@t3tools/contracts/nuko/botChat";
 
 import { nukoClip } from "./clip.ts";
 

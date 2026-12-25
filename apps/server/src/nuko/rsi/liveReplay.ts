@@ -1,11 +1,11 @@
-import {
-  type RsiBehaviorPolicy,
-  type RsiBudgetConfig,
-  type RsiDomain,
-  type RsiEvalSplit,
-  type RsiMemoryPolicy,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  RsiBehaviorPolicy,
+  RsiBudgetConfig,
+  RsiDomain,
+  RsiEvalSplit,
+  RsiMemoryPolicy,
+} from "@t3tools/contracts/nuko/rsi";
 
 import { clipMemoryText } from "../memory/hygiene.ts";
 import { ownerWords } from "../owner.ts";

@@ -29,23 +29,20 @@ import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import {
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
-  type EnvironmentId,
   type NukoBotToolCheck,
   nukoBotToolCheckState,
   type NukoBotToolChoice,
   type NukoBotToolsChange,
   type NukoBotToolSource,
   type NukoBotToolsInspection,
-  nukoIsBot,
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ProviderThreadId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Redacted from "effect/Redacted";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {

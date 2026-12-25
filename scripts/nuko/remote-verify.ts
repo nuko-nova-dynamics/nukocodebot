@@ -19,9 +19,9 @@ import {
   boxRepo,
   Boxes,
   cleanupLater,
+  copySeed,
   describeResults,
   findSnapshot,
-  forkBoxes,
   hasUnhandledError,
   instabox,
   instaboxRetry,
@@ -492,8 +492,8 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
       return false;
     };
 
-    // One seed box takes the candidate and installs; forks copy its disks on its host in seconds,
-    // so the other boxes skip that work and instabox sees far fewer calls.
+    // One seed box takes the candidate and installs; the other boxes start from a
+    // snapshot of its disks, so they skip that work and instabox sees far fewer calls.
     const prepareOnce = (name: string) =>
       prepareBox({
         boxes,
@@ -526,14 +526,13 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     }
     const seedReady = Promise.resolve(seedBox);
     const needed = testPlan.length + botPlan.length + 4;
-    const forkStarted = Date.now();
-    const forkedBoxes = await forkBoxes(boxes, seedBox, needed, deleteAfter, log);
+    const copyStarted = Date.now();
+    const copies = await copySeed(boxes, seedBox, needed, env, deleteAfter);
     // Quota or capacity ran out after the seed started: the checks run on this host.
-    if (forkedBoxes.length === 0) return await onThisHost("no box could be forked from the seed");
+    if (copies.length === 0) return await onThisHost("no box started from the seed");
     log(
-      `forked ${forkedBoxes.length} of ${needed} boxes in ${secondsSince(forkStarted)}; ${boxes.starts} box starts`,
+      `started ${copies.length} of ${needed} boxes in ${secondsSince(copyStarted)}; ${boxes.starts} box starts`,
     );
-    const forked = Promise.resolve(forkedBoxes);
     // The seed's disks become the new snapshot when the lockfile or toolchain changed.
     const refresh = (async () => {
       if (snapshots.exact) return;
@@ -553,20 +552,19 @@ export async function verifyOnBoxes(options: RemoteVerifyOptions): Promise<boole
     })();
     let next = 0;
     let replacements = 0;
-    /** The next forked box, or a new fork when they ran out (a replacement). */
+    /** The next box, or a new one when they ran out (a replacement). */
     const prepare = async (name: string) => {
-      const list = await forked;
-      const box = list[next++];
+      const box = copies[next++];
       if (box) return { box };
-      const [extra] = await forkBoxes(
+      const [extra] = await copySeed(
         boxes,
         await seedReady,
         1,
+        env,
         deleteAfter,
-        log,
         `${runId}-r${++replacements}`,
       );
-      if (!extra) throw new Error(`${name}: no box could be forked`);
+      if (!extra) throw new Error(`${name}: no box started`);
       return { box: extra };
     };
     const boxEnv: Record<string, string> = {

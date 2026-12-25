@@ -1,4 +1,5 @@
-import { NUKO_RSI_WS_METHODS, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NUKO_RSI_WS_METHODS } from "@t3tools/contracts/nuko/rsi";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

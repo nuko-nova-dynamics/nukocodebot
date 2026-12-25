@@ -1,4 +1,4 @@
-import { type NukoBotQuestion, nukoQuestionOptions } from "@t3tools/contracts";
+import { type NukoBotQuestion, nukoQuestionOptions } from "@t3tools/contracts/nuko/botChat";
 import { nukoQuestionAnswerQuestionId, nukoQuestionCardView } from "@t3tools/shared/nuko/chatCards";
 import { nukoDraftCardView } from "@t3tools/shared/nuko/draftCard";
 

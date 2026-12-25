@@ -1,5 +1,5 @@
 import type { NukoPeerConversation } from "@t3tools/client-runtime/nuko/bot-peer-chat";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { BotIdentity } from "../../bots/useBotSenders";

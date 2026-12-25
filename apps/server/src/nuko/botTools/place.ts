@@ -1,13 +1,12 @@
+import { type NukoBotProject, nukoSameProject } from "@t3tools/contracts/nuko/botProjects";
 import {
-  type NukoBotProject,
   type NukoBotToolRef,
   type NukoBotTools,
   type NukoBotToolsChange,
-  type OrchestratorMcpFailure,
   nukoBotToolsEmpty,
-  nukoSameProject,
   nukoSameToolRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/botTools";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

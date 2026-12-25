@@ -1,5 +1,8 @@
-import { EnvironmentId, type NukoWaitingOnBot, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoWaitingOnBot } from "@t3tools/contracts/nuko/botChat";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it } from "vite-plus/test";
 
 import { createWaitingOnBotsAtom } from "./botChat.ts";

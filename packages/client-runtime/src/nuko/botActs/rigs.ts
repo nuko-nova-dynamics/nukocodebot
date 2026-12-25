@@ -1,4 +1,4 @@
-import type { BotAvatarShape } from "@t3tools/contracts";
+import type { BotAvatarShape } from "@t3tools/contracts/bots";
 import type { AvatarDefinition } from "open-bot-avatar";
 
 import { rig as barbell } from "./shapes/barbell.ts";

@@ -1,4 +1,5 @@
-import { CommandId, MessageId, nukoIsBot, type ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 

@@ -1,4 +1,4 @@
-import type { NukoBotQuestion } from "@t3tools/contracts";
+import type { NukoBotQuestion } from "@t3tools/contracts/nuko/botChat";
 
 import { hourlyCostUsd } from "./limits.ts";
 import type { BoxLifetimeRow, BoxPullRequestRow } from "./lifetimeStore.ts";
