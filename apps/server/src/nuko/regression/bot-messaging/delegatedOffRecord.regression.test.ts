@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, type RunId, type ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Effect from "effect/Effect";
 import { FetchHttpClient } from "effect/http";

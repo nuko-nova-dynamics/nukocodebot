@@ -1,11 +1,13 @@
 import {
-  DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION,
   DEFAULT_NUKO_BOX_DAILY_SPEND_STOP_USD,
   DEFAULT_NUKO_BOX_MAX_LIVE,
+} from "@t3tools/contracts/nuko/boxLimits";
+import { DEFAULT_NUKO_BOT_SKILL_LISTING_BUDGET_FRACTION } from "@t3tools/contracts/nuko/skillListingBudget";
+import {
   DEFAULT_NUKO_OWNER,
   NUKO_OWNER_NAME_MAX_LENGTH,
   NukoOwnerPronouns,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
 
 import {

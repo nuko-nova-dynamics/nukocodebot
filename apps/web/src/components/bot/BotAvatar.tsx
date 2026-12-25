@@ -18,7 +18,7 @@ import {
   botAvatarStillSvg,
   botAvatarThinkingBadge,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import type { BotAvatarChoice } from "@t3tools/contracts/bots";
 import type { AvatarMood, AvatarState } from "open-bot-avatar";
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
 import { useEffect, useRef, useState, type CSSProperties } from "react";

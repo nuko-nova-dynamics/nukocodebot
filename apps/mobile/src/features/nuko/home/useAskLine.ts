@@ -7,7 +7,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT } from "gt-react-native";
 
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentThreadDetails } from "../../../state/threads";
 import { useDecisionStatement } from "./useDecisionStatement";

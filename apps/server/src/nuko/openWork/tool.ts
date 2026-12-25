@@ -1,16 +1,18 @@
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
-  managedCapabilityDenial,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  ThreadId,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as BotService from "../../bots/BotService.ts";

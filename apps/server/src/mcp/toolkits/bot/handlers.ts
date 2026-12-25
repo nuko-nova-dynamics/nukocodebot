@@ -1,10 +1,6 @@
-import {
-  type BotError,
-  type BotWatchTarget,
-  type EnvironmentId,
-  OrchestratorMcpFailure,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotError, BotWatchTarget } from "@t3tools/contracts/bots";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

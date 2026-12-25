@@ -1,10 +1,7 @@
-import type {
-  McpServerTransport,
-  McpServerVariable,
-  ProjectId,
-  ProviderInstanceId,
-  ServerSettings,
-} from "@t3tools/contracts";
+import type { McpServerTransport, McpServerVariable } from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

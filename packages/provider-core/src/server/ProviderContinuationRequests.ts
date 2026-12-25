@@ -1,12 +1,12 @@
 import {
-  type OrchestrationV2Notification,
   MessageId,
-  ProviderDriverKind,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

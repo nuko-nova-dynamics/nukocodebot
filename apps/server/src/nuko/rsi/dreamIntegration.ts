@@ -1,10 +1,5 @@
-import type {
-  ProjectId,
-  RsiDreamPolicy,
-  RsiDreamReport,
-  RsiImprovement,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RsiDreamPolicy, RsiDreamReport, RsiImprovement } from "@t3tools/contracts/nuko/rsi";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";

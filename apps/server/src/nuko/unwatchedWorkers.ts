@@ -1,13 +1,13 @@
-import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 interface Worker {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }
 
-export const ensureUnwatchedWorkers = (sql: SqlClient) => sql`
+export const ensureUnwatchedWorkers = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_unwatched_workers (
     bot_thread_id TEXT NOT NULL,
     environment_id TEXT NOT NULL,
@@ -17,12 +17,12 @@ export const ensureUnwatchedWorkers = (sql: SqlClient) => sql`
   )
 `;
 
-const askedAt = (sql: SqlClient) => sql`COALESCE(
+const askedAt = (sql: SqlClient.SqlClient) => sql`COALESCE(
   json_extract(asked.payload_json, '$.startedAt'),
   CASE WHEN asked.status <> 'queued' THEN asked.requested_at END
 )`;
 
-export const makeUnwatchedWorkers = (sql: SqlClient) => {
+export const makeUnwatchedWorkers = (sql: SqlClient.SqlClient) => {
   const row = (botThreadId: ThreadId, worker: Worker) => sql`
     bot_thread_id = ${botThreadId} AND environment_id = ${worker.environmentId}
       AND thread_id = ${worker.threadId}

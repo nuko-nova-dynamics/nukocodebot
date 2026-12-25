@@ -1,4 +1,4 @@
-import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 
 /** The tool's name as each provider reports it: bare, or behind an MCP server prefix. */
 const BOT_IMAGE_TOOL = /(?:^|__|[.:/])t3_bot_(file_read|mcp_call)$/u;

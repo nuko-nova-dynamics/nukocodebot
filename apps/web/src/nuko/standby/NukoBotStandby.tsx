@@ -9,7 +9,9 @@ import {
   standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
 import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
-import { EnvironmentId, type ScopedThreadRef, type StandbyStatus } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { StandbyStatus } from "@t3tools/contracts/nuko/standby";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, MonitorIcon, XIcon } from "lucide-react";

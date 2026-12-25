@@ -1,4 +1,6 @@
-import { EnvironmentId, NukoBotGroupMember, type OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { NukoBotGroupMember } from "@t3tools/contracts/nuko/botGroupChat";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

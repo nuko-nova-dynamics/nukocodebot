@@ -8,12 +8,10 @@ import type { NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
 import type { DeskItem } from "@t3tools/client-runtime/nuko/desk";
 import { setNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  nukoQuestionOptions,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { nukoQuestionOptions } from "@t3tools/contracts/nuko/botChat";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as Haptics from "expo-haptics";
 import * as Option from "effect/Option";
 import { useGT } from "gt-react-native";

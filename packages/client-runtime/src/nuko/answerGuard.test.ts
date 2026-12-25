@@ -41,11 +41,15 @@ describe("the answer guard", () => {
     expect(opened).toEqual(["first", "second"]);
   });
 
-  it("ignores the second half of a double tap on a sleeping request", async () => {
+  it("ignores quick taps on a sleeping request until they pause for half a second", async () => {
     noteAnswer("migrate", went);
+    for (let tap = 0; tap < 4; tap += 1) {
+      expect(tapRequest("refund")).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+    }
     expect(tapRequest("refund")).toBe(false);
     await vi.advanceTimersByTimeAsync(ANSWER_WAKE_MS - 1);
-    expect(tapRequest("refund")).toBe(false);
+    expect(requestSleeps("refund")).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(tapRequest("refund")).toBe(true);
     expect(tapRequest("erase")).toBe(false);

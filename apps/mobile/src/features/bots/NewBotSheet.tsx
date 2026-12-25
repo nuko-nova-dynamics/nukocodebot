@@ -6,16 +6,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthSettingsWriteScope,
-  DEFAULT_RUNTIME_MODE,
-  type EnvironmentId,
-  type ModelSelection,
-  NUKO_BOT_TITLE_MAX_CHARS,
-  type ProjectId,
-  nukoHomeProjectOptions,
-  nukoIsBot,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { NUKO_BOT_TITLE_MAX_CHARS, nukoIsBot } from "@t3tools/contracts/nuko";
+import { nukoHomeProjectOptions } from "@t3tools/contracts/nuko/botProjects";
+import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import { useGT, useMessages } from "gt-react-native";

@@ -1,12 +1,7 @@
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  isBotChatReplyInput,
-  MessageId,
-  RunId,
-  ThreadId,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isBotChatReplyInput } from "@t3tools/contracts/bots";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { swapNukoOwner } from "../owner.ts";

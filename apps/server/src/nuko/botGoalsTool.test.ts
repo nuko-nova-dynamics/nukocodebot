@@ -1,4 +1,5 @@
-import type { NukoBotGoal, NukoNamedChainBot } from "@t3tools/contracts";
+import type { NukoNamedChainBot } from "@t3tools/contracts/nuko";
+import type { NukoBotGoal } from "@t3tools/contracts/nuko/botGoals";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { nukoMemoryReadGoals } from "./botGoals.ts";

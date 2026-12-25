@@ -1,10 +1,10 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause"; // nuko:
 import type * as Duration from "effect/Duration";
@@ -51,7 +51,11 @@ export type Step =
       readonly label: string;
       readonly effect: Effect.Effect<void, StepFailed, StoryServices>;
     }
-  | { readonly _tag: "When"; readonly commands: ReadonlyArray<CommandBuilder> }
+  | {
+      readonly _tag: "When";
+      readonly commands: ReadonlyArray<CommandBuilder>;
+      readonly beforeEffects?: ProviderEventBuilder;
+    }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
   | {
@@ -116,6 +120,13 @@ export const perform = <A, E>(label: string, effect: Effect.Effect<A, E, StorySe
     Effect.asVoid,
     Effect.catchCause((cause) => Effect.fail(new StepFailed({ message: Cause.pretty(cause) }))),
   ),
+});
+
+/** Emits `event` after `command` commits and before any effect it queued, such as a turn start, runs. */
+export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventBuilder): Step => ({
+  _tag: "When",
+  commands: [command],
+  beforeEffects: event,
 });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */

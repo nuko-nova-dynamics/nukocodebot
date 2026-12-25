@@ -1,22 +1,25 @@
 import {
   EnvironmentId,
   MessageId,
-  type NukoBotGroupMeta,
-  type OrchestrationV2ThreadShell,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  OrchestratorMcpThreadSendResult,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
-  nukoIsBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { nukoIsBot } from "@t3tools/contracts/nuko";
+import type { NukoBotGroupMeta } from "@t3tools/contracts/nuko/botGroupChat";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+  OrchestratorMcpThreadSendResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";

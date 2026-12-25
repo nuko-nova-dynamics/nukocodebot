@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses SHA-256 for deterministic control-rule identifiers.
 import * as NodeCrypto from "node:crypto";
 
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -196,9 +196,12 @@ export function resetMemoryControlStoreForTest(): void {
   attachedSql = undefined;
 }
 
+export const incognitoDirectiveWords = (messageText: string): string | undefined =>
+  INCOGNITO_DIRECTIVE_RE.exec(messageText)?.[0].replace(/\s+/gu, " ");
+
 /** Detects explicit inline incognito directives (English & Spanish) in an owner message. */
 export function detectIncognitoDirective(messageText: string): boolean {
-  return INCOGNITO_DIRECTIVE_RE.test(messageText);
+  return incognitoDirectiveWords(messageText) !== undefined;
 }
 
 const makeControlRuleId = (

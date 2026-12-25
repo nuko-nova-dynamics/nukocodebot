@@ -1,11 +1,11 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   NUKO_OPTIONAL_SERVICES_WS_METHODS,
   type NukoOptionalServices,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/optionalServices";
 import { useAtomValue } from "@effect/atom-react";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, useGT, useMessages } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
