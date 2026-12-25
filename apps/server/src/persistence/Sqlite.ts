@@ -1,3 +1,6 @@
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePathX from "node:path";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -213,7 +216,16 @@ export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
 export const layerMemory = Layer.provideMerge(
   layerSetup,
-  NodeSqliteClient.layer({ filename: ":memory:" }),
+  Layer.unwrap(
+    Effect.sync(() => {
+      const dir = NodeFs.mkdtempSync(NodePathX.join(NodeOs.tmpdir(), "pool-db-"));
+      return NodeSqliteClient.layer({
+        filename: NodePathX.join(dir, "t.sqlite"),
+        readerWorker: true,
+        writerWorker: true,
+      });
+    }),
+  ),
 );
 
 const makeLayerConfig = <E, R>(
