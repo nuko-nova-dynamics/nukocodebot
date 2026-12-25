@@ -1,10 +1,11 @@
-import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 export type NoticeFate = "wake" | "later" | "never";
 
@@ -19,7 +20,7 @@ const KEEP_TOLD_MS = 24 * 60 * 60_000;
 
 export const DISMISSED_CARD_NOTICE = "nuko-card-dismissed:";
 
-export const ensureLaterNotices = (sql: SqlClient) => sql`
+export const ensureLaterNotices = (sql: SqlClient.SqlClient) => sql`
   CREATE TABLE IF NOT EXISTS nuko_later_notices (
     thread_id TEXT NOT NULL,
     subject TEXT NOT NULL,
@@ -31,7 +32,7 @@ export const ensureLaterNotices = (sql: SqlClient) => sql`
 `;
 
 export const noticeForLater = Effect.fn("Nuko.noticeForLater")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threadId: ThreadId,
   subject: string,
   text: string,
@@ -49,21 +50,21 @@ export interface NukoQuietNotices {
     threadId: ThreadId,
     subject: string,
     text: string,
-  ) => Effect.Effect<void, SqlError>;
+  ) => Effect.Effect<void, SqlError.SqlError>;
   readonly find: (
     threadId: ThreadId,
     subjects: ReadonlyArray<string>,
   ) => Effect.Effect<
     ReadonlyArray<{ readonly subject: string; readonly toldRunId: RunId | null }>,
-    SqlError
+    SqlError.SqlError
   >;
   readonly forgetUnread: (
     threadId: ThreadId,
     subjects: ReadonlyArray<string>,
-  ) => Effect.Effect<void, SqlError>;
+  ) => Effect.Effect<void, SqlError.SqlError>;
 }
 
-export const makeNukoQuietNotices = (sql: SqlClient): NukoQuietNotices => ({
+export const makeNukoQuietNotices = (sql: SqlClient.SqlClient): NukoQuietNotices => ({
   add: Effect.fn("Nuko.addQuietNotice")(function* (threadId, subject, text) {
     yield* sql`
       INSERT INTO nuko_later_notices (thread_id, subject, text, noted_at)
@@ -82,20 +83,21 @@ export const makeNukoQuietNotices = (sql: SqlClient): NukoQuietNotices => ({
     `.pipe(Effect.asVoid),
 });
 
-export const forgetLaterNotice = (sql: SqlClient, threadId: ThreadId, subject: string) =>
+export const forgetLaterNotice = (sql: SqlClient.SqlClient, threadId: ThreadId, subject: string) =>
   sql`
     DELETE FROM nuko_later_notices WHERE thread_id = ${threadId} AND subject = ${subject}
   `.pipe(Effect.asVoid);
 
-export const toldNothing = (sql: SqlClient) => sql`('failed', 'cancelled', 'interrupted')`;
+export const toldNothing = (sql: SqlClient.SqlClient) =>
+  sql`('failed', 'cancelled', 'interrupted')`;
 
-const untold = (sql: SqlClient) => sql`(told_run_id IS NULL OR EXISTS (
+const untold = (sql: SqlClient.SqlClient) => sql`(told_run_id IS NULL OR EXISTS (
   SELECT 1 FROM orchestration_v2_projection_runs AS told
   WHERE told.run_id = told_run_id AND told.status IN ${toldNothing(sql)}
 ))`;
 
 export const nukoLaterNotices = Effect.fn("Nuko.laterNotices")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   run: Pick<OrchestrationV2Run, "id" | "threadId" | "userMessageId">,
   commandMessageIds: ReadonlySet<string>,
 ) {
@@ -133,7 +135,7 @@ export const LATER_NOTICES_WAKE =
   "Updates have waited 30 minutes for your next turn. The note in this message has them.";
 
 export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotices")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
 ) {
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
@@ -157,7 +159,7 @@ export const threadsWithOverdueNotices = Effect.fn("Nuko.threadsWithOverdueNotic
 });
 
 export const noticesWaitAgain = Effect.fn("Nuko.noticesWaitAgain")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threadId: ThreadId,
 ) {
   yield* sql`
@@ -166,10 +168,13 @@ export const noticesWaitAgain = Effect.fn("Nuko.noticesWaitAgain")(function* (
   `;
 });
 
-export const forgetLaterNotices = (sql: SqlClient, threadId: ThreadId) =>
+export const forgetLaterNotices = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   sql`DELETE FROM nuko_later_notices WHERE thread_id = ${threadId}`.pipe(Effect.asVoid);
 
-export const nukoLeadOf = Effect.fn("Nuko.leadOf")(function* (sql: SqlClient, threadId: ThreadId) {
+export const nukoLeadOf = Effect.fn("Nuko.leadOf")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
   const [row] = yield* sql<{ readonly here: ThreadId | null; readonly linked: string | null }>`
     SELECT lead.thread_id AS here,
       json_extract(thread.payload_json, '$.linkOrigin.nukoBotThreadId') AS linked
@@ -206,7 +211,7 @@ const saysItMerged = (output: unknown, { repository, number }: PullRequestName) 
 };
 
 export const nukoMergedPullRequestItself = Effect.fn("Nuko.mergedPullRequestItself")(function* (
-  sql: SqlClient,
+  sql: SqlClient.SqlClient,
   threadIds: ReadonlyArray<ThreadId>,
   pullRequest: PullRequestName,
   since: string,

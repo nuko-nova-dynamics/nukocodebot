@@ -1,10 +1,8 @@
-import {
-  type ModelSelection,
-  type ProviderOptionDescriptor,
-  type StandbyError,
-  textGeneratorForSelection,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { StandbyError } from "@t3tools/contracts/nuko/standby";
+import { textGeneratorForSelection } from "@t3tools/contracts/settings";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Effect from "effect/Effect";

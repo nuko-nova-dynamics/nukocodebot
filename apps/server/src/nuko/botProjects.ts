@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  type NukoBotProject,
-  type NukoNamedChainBot,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { NukoNamedChainBot } from "@t3tools/contracts/nuko";
+import type { NukoBotProject } from "@t3tools/contracts/nuko/botProjects";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

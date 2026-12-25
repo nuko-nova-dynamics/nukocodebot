@@ -1,6 +1,5 @@
+import { type AuthEnvironmentScope, AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  type AuthEnvironmentScope,
-  AuthOrchestrationOperateScope,
   NUKO_ROUTINE_WS_METHODS,
   type RoutineListInput,
   RoutineError,
@@ -8,7 +7,7 @@ import {
   type RoutineDecideInput,
   type RoutineResolveAwayPauseInput,
   type RoutineSaveInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/routines";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

@@ -1,30 +1,36 @@
+import type {
+  EnvironmentId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   applyNukoBotChainUpdate,
   type NukoBotChainUpdate,
   type NukoBotTreeEntry,
+  nukoIsBot,
+  nukoReportsTo,
+} from "@t3tools/contracts/nuko";
+import type { NukoQuestionsWaiting } from "@t3tools/contracts/nuko/botChat";
+import type {
+  NukoBotToolCheck,
+  NukoBotToolsMachineInspection,
+} from "@t3tools/contracts/nuko/botTools";
+import {
   nukoApprovalIsForPerson,
   nukoApprovalOffers,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoNotifyLevel,
-  nukoIsBot,
-  nukoReportsTo,
-  type EnvironmentId,
-  type NukoBotToolCheck,
-  type NukoBotToolsMachineInspection,
-  type NukoQuestionsWaiting,
-  type RuntimeRequestId,
-  type ScheduledTaskId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/notifications";
 import * as DateTime from "effect/DateTime";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operations/commands.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import type { NukoRoutineApproval } from "./routines.ts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { AtomCommand } from "../state/runtime.ts";
 import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
@@ -424,7 +430,7 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
 }
 
 /** Shorter would flash rows the Bot handles. The rule lives with the notification settings. */
-export { NUKO_BOT_APPROVAL_GRACE_MS } from "@t3tools/contracts";
+export { NUKO_BOT_APPROVAL_GRACE_MS } from "@t3tools/contracts/nuko/notifications";
 
 /** A worker's open approval, with the Bot it belongs to. */
 export interface NukoBotWorkerRequest {

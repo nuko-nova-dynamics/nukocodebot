@@ -1,5 +1,5 @@
 import type { BotAvatarStatus } from "@t3tools/client-runtime/state/bot-avatar";
-import type { NukoMenuBarBotState } from "@t3tools/contracts";
+import type { NukoMenuBarBotState } from "@t3tools/contracts/nuko/menuBar";
 
 /** A Bot's state on the menu bar: waiting on the owner or stopped, else working, else idle. */
 export function nukoMenuBarBotState(status: BotAvatarStatus): NukoMenuBarBotState {

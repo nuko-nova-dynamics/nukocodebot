@@ -1,11 +1,7 @@
 import { assert, it } from "@effect/vitest";
-import {
-  AuthSessionId,
-  type OrchestrationV2TurnItem,
-  type OrchestratorMcpThreadTimelineItem,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { AuthSessionId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadTimelineItem } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 

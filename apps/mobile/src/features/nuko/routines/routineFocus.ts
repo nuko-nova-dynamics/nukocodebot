@@ -1,6 +1,7 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import type { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts/nuko";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ScheduledTaskId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import type { ScrollViewInstance } from "react-native";
 

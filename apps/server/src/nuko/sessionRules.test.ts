@@ -1,12 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  DEFAULT_RSI_BEHAVIOR_POLICY,
-  MessageId,
-  NodeId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_RSI_BEHAVIOR_POLICY } from "@t3tools/contracts/nuko/rsi";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

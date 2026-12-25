@@ -1,11 +1,8 @@
-import {
-  type MessageId,
-  OrchestrationV2ConversationMessageJson,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2ConversationMessageJson } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SqlClient } from "effect/sql/SqlClient";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 const decodeMessage = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
@@ -16,7 +13,7 @@ const decodeMessage = Schema.decodeUnknownEffect(
  * and memory needs the exchange before it: the owner's previous message and the Bot's reply to it.
  */
 export const recentMessagesBefore = Effect.fn("NukoMemory.recentMessagesBefore")(
-  function* (sql: SqlClient, threadId: ThreadId, messageId: MessageId, limit = 20) {
+  function* (sql: SqlClient.SqlClient, threadId: ThreadId, messageId: MessageId, limit = 20) {
     const rows = yield* sql<{ readonly payload_json: string }>`
       SELECT payload_json FROM (
         SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages

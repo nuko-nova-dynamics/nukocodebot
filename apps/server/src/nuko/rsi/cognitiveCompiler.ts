@@ -1,4 +1,5 @@
-import { NukoRsiError, type RsiRecipeStatus, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NukoRsiError, type RsiRecipeStatus } from "@t3tools/contracts/nuko/rsi";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 
 export const linkedAttachmentError = (toolName: string) =>
   new OrchestratorMcpFailure({

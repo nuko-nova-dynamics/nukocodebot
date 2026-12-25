@@ -1,4 +1,4 @@
-import type { RsiDomain } from "@t3tools/contracts";
+import type { RsiDomain } from "@t3tools/contracts/nuko/rsi";
 
 import { ownerRegExp, ownerWords } from "../owner.ts";
 import { holdsSecret } from "./secrets.ts";

@@ -1,7 +1,7 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import type { NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts";
+import type { NukoBoxBadgeState, NukoBoxSummary } from "@t3tools/contracts/nuko/boxes";
 import { nukoBoxMemoryGib, nukoBoxUsd } from "@t3tools/shared/nuko/boxBadge";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";

@@ -3,7 +3,7 @@ import {
   DEFAULT_NUKO_BOX_MAX_LIVE,
   NukoBoxDailySpendStopUsd,
   NukoBoxMaxLive,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nuko/boxLimits";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

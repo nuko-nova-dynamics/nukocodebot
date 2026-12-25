@@ -1,4 +1,4 @@
-import type { MilestoneEvent } from "@t3tools/contracts";
+import type { MilestoneEvent } from "@t3tools/contracts/milestones";
 import * as Effect from "effect/Effect";
 
 import { pullRequestWakeMessageId } from "../milestones/OrchestrationMilestones.ts";

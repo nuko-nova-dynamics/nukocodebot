@@ -2,14 +2,15 @@ import {
   EnvironmentId,
   IsoDateTime,
   ProjectId,
-  ProviderInstanceId,
-  RoutineResult,
   ScheduledTaskId,
-  ScheduledTaskSchedule,
   ThreadId,
-  type Routine,
+} from "@t3tools/contracts/baseSchemas";
+import { RoutineResult, type Routine } from "@t3tools/contracts/nuko/routines";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ScheduledTaskSchedule,
   type ScheduledTaskUpsertSchedule,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 
 export const Selection = Schema.Struct({ instanceId: ProviderInstanceId, model: Schema.String });

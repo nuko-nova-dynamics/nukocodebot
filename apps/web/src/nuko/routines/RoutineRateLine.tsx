@@ -1,5 +1,5 @@
 import { routineRunsFast } from "@t3tools/client-runtime/nuko/routines";
-import { ROUTINE_UNAPPROVED_MIN_INTERVAL_MS, type Routine } from "@t3tools/contracts";
+import { ROUTINE_UNAPPROVED_MIN_INTERVAL_MS, type Routine } from "@t3tools/contracts/nuko/routines";
 import { T, useMessages } from "gt-react";
 
 import { webhookRateLabel } from "./routineTrigger.logic";

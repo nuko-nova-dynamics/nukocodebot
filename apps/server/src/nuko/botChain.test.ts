@@ -1,16 +1,10 @@
 import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  type NukoBotChainUpdate,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ThreadBotConfig,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadBotConfig } from "@t3tools/contracts/bots";
+import type { NukoBotChainUpdate } from "@t3tools/contracts/nuko";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";

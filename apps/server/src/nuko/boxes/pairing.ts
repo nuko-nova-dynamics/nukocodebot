@@ -2,7 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
-import { McpSchema } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
 
 /** The internal peer tool that hands a box a new child box to link. */
 export const NUKO_PEER_BOX_ATTACH = "t3_peer_box_attach";

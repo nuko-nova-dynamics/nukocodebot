@@ -4,7 +4,7 @@ import {
   botAvatarColorName,
   botAvatarFor,
 } from "@t3tools/client-runtime/state/bot-avatar";
-import type { BotAvatarChoice, BotAvatarShape } from "@t3tools/contracts";
+import type { BotAvatarChoice, BotAvatarShape } from "@t3tools/contracts/bots";
 import { useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

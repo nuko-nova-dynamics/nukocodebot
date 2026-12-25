@@ -1,4 +1,4 @@
-import type { PullRequestComment, PullRequestReviewThread } from "@t3tools/contracts";
+import type { PullRequestComment, PullRequestReviewThread } from "@t3tools/contracts/pullRequest";
 
 const loginOf = (remark: PullRequestComment) =>
   remark.author?.login.toLowerCase().replace(/\[bot\]$/u, "");
